@@ -2,7 +2,7 @@
 
 调研日期：2026-10-23。
 
-关联文档：[符号学讨论备忘](../SEMIOTIC-DESIGN-NOTES.md)、[符号学与精神分析调研](SEMIOTICS-AND-RETRIEVAL.md)。
+关联文档：[符号学讨论备忘](../others/SEMIOTIC-DESIGN-NOTES.md)、[符号学与精神分析调研](SEMIOTICS-AND-RETRIEVAL.md)。
 
 ## 1. 调研问题与证据范围
 

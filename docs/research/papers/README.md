@@ -25,7 +25,7 @@
 | [sem-g-rag-taln-2026.pdf](../../../.agents/papers/sem-g-rag-taln-2026.pdf) | https://hal.science/hal-05708371/file/30.pdf | 20 |
 | [bonomo-wunderblock-2026-v1.pdf](../../../.agents/papers/bonomo-wunderblock-2026-v1.pdf) | https://www.preprints.org/manuscript/202606.1752/v1 | 13 |
 | [bonomo-encyclopaedia-vector-2026-v1.pdf](../../../.agents/papers/bonomo-encyclopaedia-vector-2026-v1.pdf) | https://www.preprints.org/manuscript/202606.1698/v1 | 13 |
-| [althusser-philosophy-encounter-2006.pdf](../../../.agents/papers/althusser-philosophy-encounter-2006.pdf) | https://kokkinogati.files.wordpress.com/2015/05/philosophy-of-the-encounter.pdf | 整本文集，实际核读范围见 [叙事草案](../../KNOWLEDGE-ORGANIZATION-NARRATIVE.md) |
+| [althusser-philosophy-encounter-2006.pdf](../../../.agents/papers/althusser-philosophy-encounter-2006.pdf) | https://kokkinogati.files.wordpress.com/2015/05/philosophy-of-the-encounter.pdf | 整本文集，实际核读范围见 [叙事草案](../../others/KNOWLEDGE-ORGANIZATION-NARRATIVE.md) |
 
 文件保持原始论文内容，各自版权及许可见原文。下载和读取不代表已经运行其代码或复现实验。
 

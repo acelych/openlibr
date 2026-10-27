@@ -1,8 +1,10 @@
 # 对外叙事：让知识系统能够修订自己的问题式
 
+本文保留为背景论述与引文材料。当前操作原则及七步流程以 [主设计](../DESIGN.md) 为准。
+
 知识组织决定经验如何被理解，也决定什么能够被提出为问题。一个能够持续学习的知识系统，需要让这种组织本身接受经验的检验。
 
-关联设计：[标签—经验网络](TAG-EXPERIENCE-NETWORK.md)。
+关联设计：[主设计](../DESIGN.md)、[数据结构](../DATA.md)。
 
 ## 1. 知识组织与问题的形成
 
@@ -78,5 +80,5 @@
 
 [N1]: https://www.marxists.org/reference/subject/philosophy/works/fr/saussure.htm
 [N2]: https://www.marxists.org/reference/archive/althusser/1968/reading-capital/ch01.htm
-[N3]: ../.agents/papers/althusser-philosophy-encounter-2006.pdf
+[N3]: ../../.agents/papers/althusser-philosophy-encounter-2006.pdf
 [N4]: https://pages.gseis.ucla.edu/faculty/bates/berrypicking.html

@@ -2,7 +2,7 @@
 
 调研日期：2026-10-23。
 
-关联文档：[讨论备忘](../SEMIOTIC-DESIGN-NOTES.md)、[前沿 RAG 调研](RAG-FRONTIERS.md)、[结构主义／后结构主义与精神分析全文补读](STRUCTURALISM-PSYCHOANALYSIS-AND-INDEXING.md)。
+关联文档：[讨论备忘](../others/SEMIOTIC-DESIGN-NOTES.md)、[前沿 RAG 调研](RAG-FRONTIERS.md)、[结构主义／后结构主义与精神分析全文补读](STRUCTURALISM-PSYCHOANALYSIS-AND-INDEXING.md)。
 
 **后续研究更新：** 本文 S09 的 Bonomo 语料管线论文已取得 PDF，FRS、Sem-G-RAG 两个版本及 Wunderblock 论文亦已取得并核读相关正文，见 [综合结论](SEMIOTIC-RETRIEVAL-CONCLUSIONS.md) 与 [获取补记](RAG-SEMIOTICS-COVERAGE-ADDENDUM.md)。本文此前的 403 与摘要阅读说明保留为历史记录，新增全文的分析与实际阅读范围另载综合结论，不与旧版本混同。
 
