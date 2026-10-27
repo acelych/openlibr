@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openlibr"
+version = "0.1.0"
+description = "Fact-first experience organization and retrieval"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+openlibr = "openlibr.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["openlibr*"]
+
+[tool.setuptools.package-data]
+openlibr = ["prompts/*.md", "prompts/methods/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
