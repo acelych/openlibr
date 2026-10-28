@@ -1,14 +1,10 @@
 """Abstract experience and shared structured fields."""
 
 from abc import ABC, abstractmethod
-from typing import TypeAlias
 
 from .tag import TagAssociation
 
-JsonValue: TypeAlias = (
-    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
-)
-JsonObject: TypeAlias = dict[str, JsonValue]
+from ..json_types import JsonObject, JsonValue
 
 
 class Experience(ABC):
