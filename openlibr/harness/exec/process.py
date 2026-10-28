@@ -1,0 +1,118 @@
+"""Shared subprocess lifetime, cancellation and streaming. No vendor semantics."""
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+from queue import Queue, Empty
+import signal
+import subprocess
+from threading import Thread
+from time import monotonic
+from typing import Callable, Mapping
+
+from .environment import RunEnvironment
+
+
+@dataclass(frozen=True)
+class ProcessExecution:
+    status: str
+    returncode: int | None
+    stdout: str = ""
+    stderr: str = ""
+    error: str | None = None
+
+
+class ProcessRunner:
+    def run(
+        self, command: list[str], *, cwd: Path, environment: Mapping[str, str],
+        input: str, timeout: float, cancellation: Callable[[], bool] | None = None,
+        onLine: Callable[[str], None] | None = None,
+        runEnvironment: RunEnvironment | None = None,
+    ) -> ProcessExecution:
+        if cancellation is not None and cancellation():
+            return ProcessExecution("cancelled", None)
+        try:
+            if runEnvironment is not None:
+                command, cwd, environment = runEnvironment.launch(command, cwd, environment)
+            process = subprocess.Popen(
+                command, cwd=cwd, env=dict(environment), stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", start_new_session=True,
+            )
+        except OSError as error:
+            return ProcessExecution("failed", None, error=str(error))
+        queue = Queue()
+        stdout, stderr = [], []
+
+        def read(stream, destination, notify):
+            try:
+                for line in stream:
+                    destination.append(line)
+                    if notify:
+                        queue.put(line)
+            finally:
+                stream.close()
+                if notify:
+                    queue.put(None)
+
+        def write():
+            try:
+                process.stdin.write(input)
+                process.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+
+        readers = [
+            Thread(target=read, args=(process.stdout, stdout, True), daemon=True),
+            Thread(target=read, args=(process.stderr, stderr, False), daemon=True),
+            Thread(target=write, daemon=True),
+        ]
+        for thread in readers:
+            thread.start()
+        deadline = monotonic() + timeout
+        status, error, drained = "exited", None, False
+        try:
+            while not drained or process.poll() is None:
+                if cancellation is not None and cancellation():
+                    status = "cancelled"
+                    break
+                if monotonic() >= deadline:
+                    status = "timed_out"
+                    break
+                try:
+                    line = queue.get(timeout=min(0.05, max(0.001, deadline - monotonic())))
+                except Empty:
+                    continue
+                if line is None:
+                    drained = True
+                elif onLine is not None:
+                    onLine(line)
+        except KeyboardInterrupt:
+            status = "cancelled"
+        except Exception as exception:
+            status, error = "failed", str(exception)
+        finally:
+            if status != "exited":
+                self._terminate(process)
+            process.wait()
+            for thread in readers:
+                thread.join(timeout=2)
+        if status == "exited" and process.returncode != 0:
+            error = f"Process exited with code {process.returncode}"
+        return ProcessExecution(status, process.returncode, "".join(stdout), "".join(stderr), error)
+
+    @staticmethod
+    def _terminate(process: subprocess.Popen) -> None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        # Descendants can keep pipes open after the parent has exited.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
