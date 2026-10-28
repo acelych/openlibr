@@ -8,7 +8,7 @@
 | --- | --- |
 | **本文** | 系统做什么，遵循什么原则，更新和检索怎样运行 |
 | [数据结构与经验文件](DATA.md) | Tag、Exp、Graph 的类图、接口、JSON 和材料目录怎样组织 |
-| [Agent 与 CLI 交互](AGENT.md) | 上下文如何进入 harness，模型如何使用工具和提交结果 |
+| [配置、Agent 与 CLI 交互](AGENT.md) | Config 如何管理资源，上下文如何进入 harness，模型如何使用工具和提交结果 |
 
 文献证据在 [research/](research/)，背景及不宜混入当前设计的材料在 [others/](others/README.md)。本文区分已确认规则与待定实现；设计不等于已经实现的代码。合并前检查点为 `eaa756f`，旧文档去向见本文末尾。
 
@@ -155,11 +155,12 @@ CRUD 指允许对象与范围内的操作，不取消事实不可整体删除的
 
 ### 3.3 整体活动图
 
-入口按明确业务分派，不先让模型猜“是否需要 Agent”。绿色动作由 AgentExecutor 承载；其正常返回均表示本次已由 CLI 成功提交。工具往返和错误处理见 AGENT。
+启动先加载或创建 Config，由它提供资源位置与环境设置，再按明确业务分派，不先让模型猜“是否需要 Agent”。绿色动作由 AgentExecutor 承载；其正常返回均表示本次已由 CLI 成功提交。工具往返和错误处理见 AGENT。
 
 ```mermaid
 flowchart TB
-    S((开始)) --> INPUT["接收请求和项目位置<br/>加载经验与 graph"]
+    S((开始)) --> CONFIG["加载或创建 Config<br/>取得资源位置与环境设置"]
+    CONFIG --> INPUT["接收请求和项目位置<br/>加载经验与 graph"]
     INPUT --> TYPE{"明确的业务入口"}
     TYPE -->|精确操作和参数| CLI["CLI 调用 graph／exp"]
     CLI --> RETURN["返回实际结果与未完成事项"]
