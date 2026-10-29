@@ -120,3 +120,26 @@ def test_initialization_race_preserves_file_created_by_another_writer(tmp_path, 
     monkeypatch.setattr(os, "link", another_writer)
     assert Config.load(path).getPath("library") == tmp_path / "other-writer"
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("settings", [None, [], {"level": "invalid"}, {"level": 20}, {"file": "elsewhere"}])
+def test_logging_settings_are_validated_before_update(tmp_path, settings):
+    config = Config.load(tmp_path / "config.json")
+    before = config.toDict()
+    with pytest.raises(ValueError, match="logging"):
+        config.update({"logging": settings})
+    assert config.toDict() == before
+
+
+def test_legacy_config_gains_logging_defaults_without_rewrite(tmp_path):
+    path = tmp_path / "config.json"
+    original = '{"paths":{"library":"library"}}'
+    path.write_text(original)
+    config = Config.load(path)
+    assert config.getPath("logs") == tmp_path / "logs"
+    assert config.getPath("state") == tmp_path / "state.json"
+    settings = config.getLoggingSettings()
+    settings["level"] = "DEBUG"
+    assert config.getLoggingSettings() == {"level": "INFO"}
+    assert path.read_text() == original
+    assert list(tmp_path.iterdir()) == [path]

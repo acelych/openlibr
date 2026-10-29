@@ -32,7 +32,10 @@ class Config:
                 "opencodeDatabase": "sessions/opencode.db",
                 "temporary": "tmp",
                 "artifacts": "artifacts",
+                "logs": "logs",
+                "state": "state.json",
             },
+            "logging": {"level": "INFO"},
             "environment": {"common": {}, "opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}},
             "executionEnvironment": {
                 "mode": "sandbox", "backendExecutable": "bwrap",
@@ -120,6 +123,9 @@ class Config:
     def getExecutionEnvironment(self) -> dict:
         return deepcopy(self._values["executionEnvironment"])
 
+    def getLoggingSettings(self) -> dict:
+        return deepcopy(self._values["logging"])
+
     def update(self, patch: dict) -> None:
         """Merge object keys, replace scalar/list values, then validate atomically."""
         candidate = self._merge(self._values, patch)
@@ -173,14 +179,19 @@ class Config:
 
     @staticmethod
     def _validate(values: dict) -> dict:
-        allowed = {"defaultHarness", "paths", "environment", "harnesses", "executionEnvironment"}
+        allowed = {"defaultHarness", "paths", "environment", "harnesses", "executionEnvironment", "logging"}
         if set(values) != allowed:
             raise ValueError(f"unknown or missing configuration sections: {set(values) ^ allowed}")
         # Reject non-JSON objects and non-finite numbers, including update() input.
         json.dumps(values, allow_nan=False)
-        for section in ("paths", "environment", "harnesses", "executionEnvironment"):
+        for section in ("paths", "environment", "harnesses", "executionEnvironment", "logging"):
             if not isinstance(values[section], dict):
                 raise ValueError(f"{section} must be an object")
+        settings = values["logging"]
+        if set(settings) != {"level"} or settings["level"] not in (
+            "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL",
+        ):
+            raise ValueError("logging must contain a valid level: DEBUG, INFO, WARNING, ERROR or CRITICAL")
         for name, path in values["paths"].items():
             if not isinstance(name, str) or not name or name in {"configFile", "configDirectory"}:
                 raise ValueError("paths keys must name resources, not configuration location")

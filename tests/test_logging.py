@@ -1,0 +1,299 @@
+"""Run records: lifecycle, atomic snapshots, isolation and storage failures."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import json
+import logging
+import os
+import stat
+import subprocess
+import sys
+from threading import Event, Thread
+
+import pytest
+
+from openlibr import Config
+from openlibr.logging import RunAlreadyActive, RunLog, RunLogError
+
+
+def records(run):
+    return [json.loads(line) for line in run.logFile.read_text().splitlines()]
+
+
+def test_run_records_are_config_relative_and_finish_after_scope_exit(tmp_path, monkeypatch):
+    config = Config.load(tmp_path / "settings" / "config.json")
+    config.update({"paths": {"logs": "records", "state": "live/current.json"}})
+    monkeypatch.chdir(tmp_path)
+    assert not config.getPath("logs").exists()
+    root_handlers = list(logging.getLogger().handlers)
+    with RunLog.open(config, "organize") as run:
+        assert run.state["status"] == "initializing"
+        assert run.logFile.parent == config.configDirectory / "records"
+        assert run.stateFile == config.configDirectory / "live/current.json"
+        assert stat.S_IMODE(run.logFile.stat().st_mode) == 0o600
+        assert stat.S_IMODE(run.stateFile.stat().st_mode) == 0o600
+        run.publish("running", activity="question_fact", action="executing", trigger="fact_selected",
+                    current={"factId": "F-1", "invocationId": "I-1", "submitted": False},
+                    progress={"checkedFactCount": 0})
+        exported = run.state
+        exported["current"]["factId"] = "not-the-original"
+        assert run.state["current"]["factId"] == "F-1"
+        snapshot = json.loads(run.stateFile.read_text())
+        event = records(run)[snapshot["lastEventSeq"] - 1]
+        assert event["data"]["revision"] == snapshot["revision"]
+        assert event["data"]["to"]["activity"] == "question_fact"
+        assert event["data"]["current"] == snapshot["current"]
+        run.finish("succeeded")
+        assert json.loads(run.stateFile.read_text())["status"] == "finalizing"
+    assert not run.stateFile.exists()
+    assert run.state["status"] == "succeeded"
+    assert records(run)[-1]["event"] == "run_finished"
+    assert records(run)[-1]["data"]["durationSeconds"] >= 0
+    assert logging.getLogger().handlers == root_handlers
+    with pytest.raises(ValueError, match="reused"):
+        with run:
+            pass
+
+
+@pytest.mark.parametrize("outcome", ["succeeded", "incomplete", "failed", "cancelled"])
+def test_all_controlled_outcomes_remove_state_and_keep_the_log(tmp_path, outcome):
+    with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
+        run.finish(outcome)
+    assert not run.stateFile.exists()
+    assert run.logFile.exists()
+    assert run.state["status"] == outcome
+
+
+def test_exit_never_assumes_success_and_an_exception_overrides_requested_success(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    with RunLog.open(config, "test") as unfinished:
+        pass
+    assert unfinished.state["status"] == "incomplete"
+    assert unfinished.state["reason"]["code"] == "finish_not_requested"
+    with pytest.raises(RuntimeError, match="private payload"):
+        with RunLog.open(config, "test") as failed:
+            failed.finish("succeeded")
+            raise RuntimeError("private payload")
+    assert failed.state["status"] == "failed"
+    assert "private payload" not in failed.logFile.read_text()
+    assert not failed.stateFile.exists()
+    with pytest.raises(KeyboardInterrupt):
+        with RunLog.open(config, "test") as cancelled:
+            raise KeyboardInterrupt()
+    assert cancelled.state["status"] == "cancelled"
+
+
+def test_logging_levels_module_ownership_and_explicit_thread_binding(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({"logging": {"level": "ERROR"}})
+    with RunLog.open(config, "test") as run:
+        logger = run.logger("openlibr.test", invocationId="I-1")
+        logger.info("filtered out")
+        logger.error("first line\nsecond line", extra={"event": "test_error", "data": {"returncode": 7}})
+        logger.exception("safe summary")
+        run.publish("running", activity="read", trigger="request_ready")
+        run.finish("succeeded")
+    lines = records(run)
+    assert "filtered out" not in run.logFile.read_text()
+    diagnostic = next(line for line in lines if line["event"] == "test_error")
+    assert diagnostic["owner"] == "openlibr.test"
+    assert diagnostic["invocationId"] == "I-1"
+    assert diagnostic["message"] == "first line\nsecond line"
+    assert diagnostic["level"] == "ERROR"
+    assert diagnostic["data"] == {"returncode": 7}
+    assert {line["event"] for line in lines} >= {"run_started", "state_changed", "run_finished"}
+
+    with RunLog.open(config, "parallel") as parallel:
+        bound = parallel.logger("openlibr.worker", invocationId="thread-invocation")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda number: bound.error("worker %d", number), range(80)))
+        parallel.finish("succeeded")
+    lines = records(parallel)
+    assert [line["seq"] for line in lines] == list(range(1, len(lines) + 1))
+    assert len([line for line in lines if line["invocationId"] == "thread-invocation"]) == 80
+
+
+def test_invalid_transitions_and_payloads_never_publish_and_new_work_replaces_old(tmp_path):
+    with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
+        before = run.state
+        with pytest.raises(ValueError, match="finish"):
+            run.publish("succeeded", trigger="wrong")
+        with pytest.raises(ValueError, match="identifiers"):
+            run.publish("running", current={"payload": "forbidden"}, trigger="wrong")
+        with pytest.raises(ValueError, match="counters"):
+            run.publish("running", progress={"count": True}, trigger="wrong")
+        assert run.state == before
+        run.publish("running", current={"invocationId": "old", "submitted": True, "complete": False},
+                    trigger="receipt_received")
+        run.publish("running", current={"invocationId": "new"}, trigger="work_selected")
+        assert run.state["current"] == {"invocationId": "new"}
+        run.finish("incomplete")
+        with pytest.raises(ValueError, match="transition"):
+            run.publish("running", trigger="too_late")
+
+
+def test_atomic_snapshots_are_readable_during_publication(tmp_path):
+    failures = []
+    stop = Event()
+    with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
+        def read_snapshots():
+            while not stop.is_set():
+                try:
+                    snapshot = json.loads(run.stateFile.read_text())
+                    assert snapshot["runId"] == run.runId
+                    assert isinstance(snapshot["revision"], int)
+                except BaseException as error:
+                    failures.append(error)
+                    return
+        reader = Thread(target=read_snapshots)
+        reader.start()
+        try:
+            for count in range(30):
+                run.publish("running", progress={"count": count}, trigger="progress_updated")
+        finally:
+            stop.set()
+            reader.join(timeout=5)
+        run.finish("succeeded")
+    assert not reader.is_alive()
+    assert not failures
+
+
+def test_lock_excludes_another_process_without_touching_the_active_snapshot(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    script = """
+import sys
+from openlibr import Config
+from openlibr.logging import RunLog, RunAlreadyActive
+try:
+    with RunLog.open(Config.load(sys.argv[1]), 'competitor'):
+        pass
+except RunAlreadyActive:
+    sys.exit(23)
+"""
+    with RunLog.open(config, "owner") as run:
+        before = run.stateFile.read_bytes()
+        child = subprocess.run([sys.executable, "-c", script, str(config.configFile)], capture_output=True)
+        assert child.returncode == 23, child.stderr
+        assert run.stateFile.read_bytes() == before
+        assert len(list(config.getPath("logs").glob("*.log"))) == 1
+        with pytest.raises(RunAlreadyActive):
+            with RunLog.open(config, "same-process-competitor"):
+                pass
+        run.finish("succeeded")
+    with RunLog.open(config, "next") as next_run:
+        next_run.finish("succeeded")
+
+
+def test_crash_leaves_state_and_next_run_reports_only_safe_previous_metadata(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    script = """
+import os, sys
+from openlibr import Config
+from openlibr.logging import RunLog
+with RunLog.open(Config.load(sys.argv[1]), 'crash') as run:
+    run.publish('running', activity='question_fact', trigger='fact_selected')
+    os._exit(17)
+"""
+    child = subprocess.run([sys.executable, "-c", script, str(config.configFile)], capture_output=True)
+    assert child.returncode == 17, child.stderr
+    previous = json.loads(config.getPath("state").read_text())
+    assert previous["status"] == "running"
+    with RunLog.open(config, "next") as run:
+        recovered = next(line for line in records(run) if line["event"] == "previous_state_found")
+        assert recovered["data"]["runId"] == previous["runId"]
+        assert run.state["runId"] != previous["runId"]
+        assert run.state["activity"] is None
+        run.finish("succeeded")
+
+
+def test_state_write_failure_preserves_last_snapshot_releases_lock_and_stops_logging(tmp_path, monkeypatch, capsys):
+    config = Config.load(tmp_path / "config.json")
+    with pytest.raises(RunLogError, match="persist"):
+        with RunLog.open(config, "test") as run:
+            before = run.stateFile.read_bytes()
+            with monkeypatch.context() as patch:
+                def fail(*args):
+                    raise OSError("private storage details")
+                patch.setattr(os, "replace", fail)
+                run.publish("running", trigger="ready")
+    assert run.stateFile.read_bytes() == before
+    assert run.state["status"] == "initializing"
+    assert "private storage details" not in capsys.readouterr().err
+    assert list(tmp_path.glob(".state.json.*")) == [tmp_path / ".state.json.lock"]
+    with RunLog.open(config, "next") as next_run:
+        next_run.finish("succeeded")
+
+
+def test_log_write_failure_is_not_swallowed_or_retried_on_exit(tmp_path, capsys):
+    class BrokenStream:
+        def __init__(self, stream):
+            self.stream = stream
+        def write(self, text):
+            raise OSError("private native output")
+        def close(self):
+            self.stream.close()
+    with pytest.raises(RunLogError):
+        with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
+            before = run.stateFile.read_bytes()
+            run._stream = BrokenStream(run._stream)
+            run.logger("openlibr.worker").error("safe message")
+    assert run.stateFile.read_bytes() == before
+    assert "private native output" not in capsys.readouterr().err
+
+
+def test_timestamp_collisions_never_overwrite_a_log(tmp_path, monkeypatch):
+    from openlibr import logging as run_logging
+    monkeypatch.setattr(run_logging, "_now", lambda: datetime(2026, 10, 28, tzinfo=timezone.utc))
+    config = Config.load(tmp_path / "config.json")
+    with RunLog.open(config, "one") as first:
+        first.finish("succeeded")
+    original = first.logFile.read_bytes()
+    with RunLog.open(config, "two") as second:
+        second.finish("succeeded")
+    assert first.logFile != second.logFile
+    assert first.logFile.read_bytes() == original
+
+
+def test_catching_a_storage_failure_cannot_turn_scope_exit_into_success(tmp_path, monkeypatch):
+    config = Config.load(tmp_path / "config.json")
+    with pytest.raises(RunLogError, match="no longer writable"):
+        with RunLog.open(config, "test") as run:
+            with monkeypatch.context() as patch:
+                def fail(*args):
+                    raise OSError("write failed")
+                patch.setattr(os, "replace", fail)
+                with pytest.raises(RunLogError):
+                    run.publish("running", trigger="ready")
+    assert run.stateFile.exists()
+    assert run.state["status"] == "initializing"
+
+
+def test_failed_initial_publication_releases_the_run_lock(tmp_path, monkeypatch):
+    config = Config.load(tmp_path / "config.json")
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError("initial write failed")
+        patch.setattr(os, "replace", fail)
+        with pytest.raises(RunLogError):
+            with RunLog.open(config, "test"):
+                pytest.fail("Initialization must not succeed")
+    with RunLog.open(config, "next") as run:
+        run.finish("succeeded")
+
+
+def test_log_close_failure_does_not_mask_original_business_exception(tmp_path):
+    class CloseFailure:
+        def __init__(self, stream):
+            self.stream = stream
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+        def close(self):
+            self.stream.close()
+            raise OSError("close failed")
+    original = RuntimeError("business failure")
+    with pytest.raises(RuntimeError) as caught:
+        with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
+            run._stream = CloseFailure(run._stream)
+            raise original
+    assert caught.value is original
+    assert run.stateFile.exists()
