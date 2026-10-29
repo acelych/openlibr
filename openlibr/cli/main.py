@@ -15,6 +15,7 @@ from ..agent.submission import submit
 from ..bootstrap import createExecutor
 from ..config import Config
 from ..harness.exec.environment import EnvironmentUnavailable
+from ..logging import RunLog
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -60,7 +61,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             } for descriptor in registry.descriptors()], ensure_ascii=False, indent=2))
             return 0
         if args.command == "chat":
-            return _chat(args, config)
+            with RunLog.open(config, "chat") as run:
+                return _chat(args, config, run)
         parser.print_help()
         print(f"\nConfiguration: {config.configFile}")
         return 0
@@ -69,7 +71,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
 
-def _chat(args: Namespace, config: Config) -> int:
+def _chat(args: Namespace, config: Config, run: RunLog) -> int:
+    run.publish("running", activity="chat", action="assembling", trigger="request_received")
     overrides = {}
     for item in args.harness_option:
         key, separator, value = item.partition("=")
@@ -102,11 +105,27 @@ def _chat(args: Namespace, config: Config) -> int:
     if args.require_submission:
         source = str(Path(__file__).resolve().parents[2])
         environment["PYTHONPATH"] = source + os.pathsep + os.environ.get("PYTHONPATH", "")
+    run.publish("running", activity="chat", action="executing",
+                current={"invocationId": plan.id}, trigger="invocation_prepared")
+    run.logger(__name__, invocationId=plan.id).info(
+        "Starting agent invocation", extra={"event": "invocation_started"})
     result = executor.run(AgentInvocation(
         plan.id, plan, sessionID=args.session, timeout=args.timeout,
         requireSubmission=args.require_submission,
         environment=environment,
     ))
+    run.publish("running", activity="chat", action="result_received", current={
+        "invocationId": result.invocationId, "runtimeStatus": result.status,
+        "submitted": result.submitted, "complete": result.complete,
+    }, trigger="invocation_finished")
+    if result.complete:
+        outcome, reason = "succeeded", None
+    elif result.status == "succeeded":
+        outcome, reason = "incomplete", {"code": "submission_missing"}
+    elif result.status == "cancelled":
+        outcome, reason = "cancelled", {"code": "cancelled"}
+    else:
+        outcome, reason = "failed", {"code": result.status}
     print(json.dumps({
         "status": result.status, "sessionID": result.sessionID,
         "artifacts": {key: str(value) for key, value in result.artifacts.items()},
@@ -115,4 +134,5 @@ def _chat(args: Namespace, config: Config) -> int:
         "submitted": result.submitted, "complete": result.complete,
         "submission": result.submission.toDict() if result.submission is not None else None,
     }, ensure_ascii=False, indent=2))
+    run.finish(outcome, reason=reason)
     return 0 if result.complete else 1

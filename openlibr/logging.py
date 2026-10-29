@@ -261,14 +261,11 @@ class RunLog:
             raise ValueError("trigger must be a nonempty string")
         self._validate_reason(reason)
         if current is not None:
-            if not isinstance(current, dict) or not set(current) <= {
-                "factId", "invocationId", "runtimeStatus", "submitted", "complete",
-            }:
-                raise ValueError("current must contain work identifiers and execution flags only")
-            for key, value in current.items():
-                expected = bool if key in {"submitted", "complete"} else str
-                if not isinstance(value, expected) and not (value is None and expected is str):
-                    raise ValueError(f"Invalid current.{key}")
+            if not isinstance(current, dict) or any(not isinstance(key, str) for key in current):
+                raise ValueError("current must be a JSON object with string keys")
+            invocationId = current.get("invocationId")
+            if invocationId is not None and not isinstance(invocationId, str):
+                raise ValueError("current.invocationId must be a string or null")
         if progress is not None and (
             not isinstance(progress, dict) or any(
                 not isinstance(key, str) or type(value) is not int or value < 0

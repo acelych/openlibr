@@ -118,11 +118,14 @@ def test_invalid_transitions_and_payloads_never_publish_and_new_work_replaces_ol
         before = run.state
         with pytest.raises(ValueError, match="finish"):
             run.publish("succeeded", trigger="wrong")
-        with pytest.raises(ValueError, match="identifiers"):
-            run.publish("running", current={"payload": "forbidden"}, trigger="wrong")
+        with pytest.raises(ValueError, match="JSON object"):
+            run.publish("running", current=["not-an-object"], trigger="wrong")
         with pytest.raises(ValueError, match="counters"):
             run.publish("running", progress={"count": True}, trigger="wrong")
         assert run.state == before
+        metadata = {"documentId": "D-1", "references": ["R-1"], "attributes": {"kind": "index"}}
+        run.publish("running", current=metadata, trigger="document_selected")
+        assert json.loads(run.stateFile.read_text())["current"] == metadata
         run.publish("running", current={"invocationId": "old", "submitted": True, "complete": False},
                     trigger="receipt_received")
         run.publish("running", current={"invocationId": "new"}, trigger="work_selected")

@@ -32,7 +32,7 @@
 
 Config 的路径规则、默认配置与接口统一见 [DESIGN 第 8.1 节](DESIGN.md#81-统一配置与资源管理已实现)。Agent／Harness 只消费全局配置，不拥有另一套配置生命周期。启动装配与产品配置消费见本文 2.3、2.7、6.1。
 
-运行日志与 state.json 由 `openlibr/logging.py` 的 RunLog 管理，业务入口尚未接入。它们属于整次程序运行，不归 Agent 或 harness 所有；路径、格式、生命周期和接口见 [DESIGN 第 8 节](DESIGN.md#8-全局配置资源与运行记录)。Config 只管理其资源设置，不在 load 时启动日志运行。业务入口需要显式建立运行作用域；一次运行可以包含多次 Agent 调用，分别以 runId 和 invocationId 关联。
+运行日志与 state.json 由 `openlibr/logging.py` 的 RunLog 管理。顶层业务入口拥有记录作用域，chat 由 CLI 建立，Python 调用方显式建立。它们属于整次程序运行，不归 Agent 或 harness 所有；路径、格式、生命周期和接口见 [DESIGN 第 8 节](DESIGN.md#8-全局配置资源与运行记录)。Config 只管理其资源设置，不在 load 时启动日志运行；一次运行可以包含多次 Agent 调用，分别以 runId 和 invocationId 关联。
 
 AgentExecutor／SubmissionChannel 及 HarnessRuntime／entry／exec 内部事件尚未埋点。后续接入仅记录所选元数据，不转储 payload、不把日志当作回执；执行设施不读写 state.json，不决定业务活动转换。运行绑定的 LoggerAdapter 可供组件和线程使用，日志接入不增加 Runtime.run 的通信参数、不改变既有资源所有权。
 
@@ -50,6 +50,7 @@ flowchart TB
     C[Config]
     B[bootstrap 装配函数]
     L[CLI]
+    R[logging.RunLog 全局运行记录]
     K[core 知识模型]
     A --> H
     A --> K
@@ -62,6 +63,8 @@ flowchart TB
     L --> B
     L --> A
     L --> C
+    L --> R
+    R --> C
 ```
 
 图中箭头只表示使用依赖；子类继承关系只在 2.1 的类图中表达。Execution 在职责上独立，代码收在 `harness/exec/`；OpenCode 属于 `harness/entry/`。Config、CLI 和普通装配函数是已有支撑入口，不另造 Composition／Assembly 子系统。
@@ -89,7 +92,8 @@ openlibr/harness/
 | agent | HarnessRuntime、core | harness 其他类型、Execution 运行资源、具体产品类、原生事件字典 |
 | bootstrap | agent、产品注册入口、执行设施、Config | 业务规则、会话状态、模型调用 |
 | config | 标准库 | agent、harness、bootstrap |
-| cli | bootstrap、config、agent 的提交入口 | 具体产品细节、直接构造 Runtime |
+| logging | Config、标准库 | agent、harness、core、业务字段和提交语义 |
+| cli | bootstrap、config、logging、agent 的提交入口 | 具体产品细节、直接构造 Runtime |
 
 约束的含义：
 
@@ -165,6 +169,14 @@ classDiagram
         class ProcessExecution
     }
     class Config
+    class RunLog {
+        +state : dict
+        +open(config, operation) RunLog
+        +logger(owner, invocationId) LoggerAdapter
+        +publish(status, ...) void
+        +finish(outcome, reason) void
+    }
+    RunLog ..> Config : 读取全局资源设置
     OpenCodeRuntime --|> HarnessRuntime
     OpenCodeRuntime --> OpenCodeConfig : 受保护的原生配置
 
@@ -202,6 +214,8 @@ classDiagram
 ```
 
 run 的内容和控制参数、查询属性、取消操作都属于 HarnessRuntime 的同一份公共契约。内部请求、能力表、事件记录和原生执行对象若有实现需要，可以私有保存，但不能重新成为 Agent 的成员、参数或返回类型。ContextAssembler 不认识 Runtime；它的材料选择和装配校验不会随产品内部对象结构而修改。
+
+RunLog 与 Config 是分区外的全局设施。CLI 在 AgentExecutor 外层拥有记录作用域，根据 AgentResult 解释本次执行与提交的完成情况，再发布观测元数据并请求终态。RunLog 不导入 AgentResult，不校验事实或提交字段，不进入 Agent／Harness 的通信契约。
 
 新增产品增加一个 HarnessRuntime 具体子类和普通 entry 构造函数即可。公共 run 流程不由产品重写，原生投递、启动与解析放在受保护的 `_executeNative` 实现中；内部无状态辅助步骤使用函数，不拆成平行抽象类。这里明确不采用抽象工厂。
 
@@ -466,6 +480,7 @@ sequenceDiagram
     participant V as Execution 运行设施
     participant S as CLI 工具与提交
     participant T as SubmissionChannel
+    Note over U: 顶层业务入口拥有 RunLog，覆盖以下完整调用；不向 Runtime 传递记录对象
     U->>E: run(AgentInvocation, onEvent)
     E->>C: assemble(invocation, profile)
     opt 需要来源解析，完整加载待实现
@@ -528,6 +543,7 @@ sequenceDiagram
             E->>T: 退出并关闭本次通道
         end
         E-->>U: 独立的执行状态与提交状态
+        U->>U: 按 AgentResult 发布安全元数据，映射整次运行结果
     end
 ```
 

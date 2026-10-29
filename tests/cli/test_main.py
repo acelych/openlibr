@@ -7,9 +7,14 @@ from types import SimpleNamespace
 import shutil
 import sys
 
+import pytest
+
 from openlibr import Config
+from openlibr.agent.executor import AgentResult
+from openlibr.agent.submission import SubmissionChannel
 from openlibr.cli.main import main
 from openlibr.harness.exec.process import ProcessExecution, ProcessRunner
+from openlibr.logging import RunLog
 
 
 def test_entry_point_initializes_default_user_config(capsys, monkeypatch, tmp_path):
@@ -57,6 +62,10 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
             return ProcessExecution("exited", 0, stdout="1.19.4")
         seen.update(kwargs)
         seen["command"] = command
+        snapshot = json.loads(config.getPath("state").read_text())
+        assert snapshot["status"] == "running"
+        assert snapshot["activity"] == "chat"
+        assert snapshot["action"] == "executing"
         overlay = json.loads(kwargs["environment"]["OPENCODE_CONFIG_CONTENT"])
         seen["contextFile"] = Path(overlay["instructions"][-1])
         seen["contextText"] = seen["contextFile"].read_text()
@@ -79,6 +88,12 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
     assert overlay["instructions"] == [str(seen["contextFile"])]
     assert seen["contextText"] == "Configured always-on text"
     assert not seen["contextFile"].exists()
+    assert not config.getPath("state").exists()
+    log = next(config.getPath("logs").glob("*.log"))
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert records[-1]["data"]["to"]["status"] == "succeeded"
+    assert "Configured always-on text" not in log.read_text()
+    assert "configured reply" not in log.read_text()
 
 
 def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, monkeypatch):
@@ -111,3 +126,72 @@ def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, mo
     assert overlay["agents"]["openlibr"]["system"] == "Replace only"
     assert "instructions" not in overlay
     assert "--agent" in seen["command"]
+
+
+@pytest.mark.parametrize("status,required,accepted,outcome", [
+    ("succeeded", False, False, "succeeded"),
+    ("succeeded", True, False, "incomplete"),
+    ("succeeded", True, True, "succeeded"),
+    ("failed", True, True, "failed"),
+    ("timed_out", False, False, "failed"),
+    ("cancelled", False, False, "cancelled"),
+    ("unsupported", False, False, "failed"),
+])
+def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, capsys, status, required, accepted, outcome):
+    config = Config.load(tmp_path / "config.json")
+
+    def execute(invocation):
+        state = json.loads(config.getPath("state").read_text())
+        assert state["current"] == {"invocationId": invocation.id}
+        receipt = SubmissionChannel(invocation.id).accept(invocation.id, {"private": "submitted content"}) if accepted else None
+        return AgentResult(invocation.id, status, text="private reply", error="private native error",
+                           stderr="private stderr", submission=receipt, requireSubmission=invocation.requireSubmission)
+
+    monkeypatch.setattr("openlibr.cli.main.createExecutor", lambda *args, **kwargs: SimpleNamespace(run=execute))
+    args = ["--config", str(config.configFile), "chat", "--message", "private prompt"]
+    if required:
+        args.append("--require-submission")
+    assert main(args) == (0 if outcome == "succeeded" else 1)
+    output = json.loads(capsys.readouterr().out)
+    assert output["status"] == status
+    assert output["submitted"] == accepted
+    assert not config.getPath("state").exists()
+    log = next(config.getPath("logs").glob("*.log"))
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    final = records[-1]
+    assert final["event"] == "run_finished"
+    assert final["data"]["to"]["status"] == outcome
+    assert final["data"]["current"]["submitted"] == accepted
+    assert final["data"]["current"]["complete"] == output["complete"]
+    assert any(line["owner"] == "openlibr.cli.main" for line in records)
+    for private in ("private prompt", "private reply", "private native error", "private stderr", "submitted content"):
+        assert private not in log.read_text()
+
+
+def test_submit_can_use_channel_while_parent_owns_run_state(tmp_path, monkeypatch, capsys):
+    config = Config.load(tmp_path / "config.json")
+    with RunLog.open(config, "parent") as run, SubmissionChannel("current") as channel:
+        for name, value in channel.environment().items():
+            monkeypatch.setenv(name, value)
+        before = run.stateFile.read_bytes()
+        assert main(["--config", str(config.configFile), "submit", "--json", '{"result":4}']) == 0
+        assert json.loads(capsys.readouterr().out)["invocationId"] == "current"
+        assert run.stateFile.read_bytes() == before
+        assert len(list(config.getPath("logs").glob("*.log"))) == 1
+        assert channel.environment()["OPENLIBR_SUBMISSION_TOKEN"] not in run.logFile.read_text()
+        run.finish("succeeded")
+
+
+def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys):
+    def fail(*args, **kwargs):
+        raise ValueError("private initialization detail")
+    monkeypatch.setattr("openlibr.cli.main.createExecutor", fail)
+    config = Config.load(tmp_path / "config.json")
+    assert main(["--config", str(config.configFile), "chat", "--message", "hello"]) == 1
+    assert "initialization detail" in capsys.readouterr().err
+    assert not config.getPath("state").exists()
+    log = next(config.getPath("logs").glob("*.log"))
+    final = json.loads(log.read_text().splitlines()[-1])
+    assert final["data"]["to"]["status"] == "failed"
+    assert final["data"]["reason"] == {"code": "ValueError"}
+    assert "private initialization detail" not in log.read_text()
