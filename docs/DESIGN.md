@@ -2,13 +2,13 @@
 
 **从这份文档开始阅读。** 当前设计只有三个主文件：
 
-第一次先看第 1 节原则、3.1 七步顺序和 3.3 整体活动图；需要实现细节时再查 DATA、AGENT。第 8 节是合并核对记录，不必作为入门材料阅读。
+第一次先看第 1 节原则、3.3 整体活动图及其转换条件；运行生命周期见 3.5 状态图。需要实现细节时再查 DATA、AGENT。第 8 节统一说明全局配置、资源与运行记录，区分已有设施和待实现的业务接入；第 9 节是合并核对记录。
 
 | 文档 | 回答的问题 |
 | --- | --- |
-| **本文** | 系统做什么，遵循什么原则，更新和检索怎样运行 |
+| **本文** | 系统原则与控制流，以及全局配置、资源、日志和运行状态 |
 | [数据结构与经验文件](DATA.md) | Tag、Exp、Graph 的类图、接口、JSON 和材料目录怎样组织 |
-| [配置、Agent 与 CLI 交互](AGENT.md) | Config 如何管理资源，上下文如何进入 harness，模型如何使用工具和提交结果 |
+| [Agent、Harness 与 CLI 交互](AGENT.md) | 上下文如何进入 harness，模型如何使用工具和提交结果，调用如何消费全局设施 |
 
 文献证据在 [research/](research/)，背景及不宜混入当前设计的材料在 [others/](others/README.md)。本文区分已确认规则与待定实现；设计不等于已经实现的代码。合并前检查点为 `eaa756f`，旧文档去向见本文末尾。
 
@@ -113,32 +113,36 @@ CRUD 指允许对象与范围内的操作，不取消事实不可整体删除的
 
 ## 3. 更新流程：先发现范围，再重组和解释
 
-### 3.1 输入准备与七步顺序
+### 3.1 业务活动及其约束
 
-新输入先整理为事实记录和初始可编辑描述，按 DATA 文档形成 base.json、desc.json 与材料。这是七步流程的输入准备；也可以从已有事实发起整理。
+控制流由 3.3 的活动图定义：活动之间有带条件的转换，范围发现有循环，失败与未完成有退出路径。下表说明各活动所需的材料、职责和结果。
 
-| 步骤 | 管理员材料 | 任务及结果 |
+新输入先整理为事实记录和初始可编辑描述，按 DATA 文档形成 base.json、desc.json 与材料；也可以从已有事实发起整理，跳过输入准备。
+
+| 活动 | 所需材料 | 任务及结果 |
 | --- | --- | --- |
-| 1. 事实贴标签 | 当前事实、现有标签和事实关联 | 暂定标签及关系理由 |
-| 2. 质疑并标记 | 当前事实和不变的既有组织 | 标记问题 tag；不决定或执行重组 |
-| 3. 相关事实入队 | 新标记 tag 的事实邻接，由程序读取 | 未查且未入队的事实去重加入队列 |
-| 4. 出队继续质疑 | 一条待查事实、同一份既有组织 | 扩大问题标记并加入新相关事实；仍不重组和改写 |
-| 5. tag 重组 | 标记集合、收集的事实与硬边界 | 检查完成后重组标签；仍不可见派生 |
-| 6. 派生维护 | 此时首次加载相关旧派生，附事实与重组结果 | 先判断并修正、补充、增删内容，再贴标签 |
-| 7. 事实维护 | 受影响事实、新标签和必要后置认识 | 先更新标签关联，再修改可编辑描述；base 不变 |
+| 事实贴标签 | 当前事实、现有标签和事实关联 | 提出暂定标签及关系理由，由程序应用 |
+| 质疑当前事实 | 当前事实和不变的既有组织 | 提交问题 tag；入口事实与后续出队事实使用同一活动 |
+| 扩展问题范围 | 有效质疑结果、新标记 tag 的事实邻接 | 程序记已查、扩大标记，未查且未入队的事实去重入队 |
+| 出队 | 去重队列、已查集合及可用预算 | 有待查且预算允许时取下一事实，返回质疑活动 |
+| tag 重组 | 闭合范围内的事实、标记集合与硬边界 | 检查完成后重组标签，或确认无需改组；仍不可见派生 |
+| 派生内容维护 | 此时首次加载相关旧派生，附事实与重组结果 | 修正、补充、新建或删除内容 |
+| 派生贴标签 | 已维护的保留及新建派生内容、新组织 | 内容维护后再更新关联；删除的派生不再贴标签 |
+| 事实贴新标签 | 受影响事实及新组织 | 先更新事实标签关联 |
+| 事实描述维护 | 已贴新标签的事实、必要后置认识 | 后修改可编辑描述；base 不变 |
 
-标记为空时可以确认无需实际重组，之后仍可根据新事实判断是否需要更新解释。删除的派生不再贴标签。步骤 6、7 不倒回本轮步骤 2—4；新问题可留为后续工作。
+标记为空时可以确认无需实际重组，之后仍可根据新事实判断是否需要更新解释。派生与事实的后置维护不倒回本轮问题范围发现；新问题可留为后续工作。
 
-派生不是低价值内容，而是后置解释。相关派生的索引和迁移信息可以由程序保存，但在阶段 1—5 不向管理员展示内容或摘要。程序初始化完整 graph 不等于模型获得完整库。
+派生不是低价值内容，而是后置解释。相关派生的索引和迁移信息可以由程序保存，但从事实初步贴标签到 tag 重组完成，均不向管理员展示派生内容或摘要。程序初始化完整 graph 不等于模型获得完整库。
 
 ### 3.2 事实队列如何终止
 
 本轮程序保存问题标签集合、待查事实集合、已成功检查记录，不增加 Tag 的问题标志、版本或自判断成员。
 
-1. 问题标记只增加；旧组织和事实在步骤 2—4 不改写。
+1. 问题标记只增加；旧组织和事实在问题范围发现循环中不改写。
 2. 一个 tag 第一次被标记时，只加入相关的未查事实；待查项不重复加入。
-3. 一条事实成功提交质疑结果后记为已查。第二步已经质疑的入口也计入。
-4. 质疑根据这条事实与固定旧组织发现更多问题；综合整批材料如何改组留到第五步。
+3. 一条事实的质疑调用完成且有效结果被程序消费后记为已查；入口事实也计入。
+4. 质疑根据这条事实与固定旧组织发现更多问题；综合整批材料如何改组，只能在范围检查完成后决定。
 5. 未提交、失败或预算中断不能算已检查。范围未闭合时不提前重组。
 
 例如，e1 连 a、b，e2 连 b、c，e3 连 c：
@@ -155,7 +159,7 @@ CRUD 指允许对象与范围内的操作，不取消事实不可整体删除的
 
 ### 3.3 整体活动图
 
-启动先加载或创建 Config，由它提供资源位置与环境设置，再按明确业务分派，不先让模型猜“是否需要 Agent”。绿色动作由 AgentExecutor 承载；其正常返回均表示本次已由 CLI 成功提交。工具往返和错误处理见 AGENT。
+本图定义业务活动、分支及转换条件。启动先加载或创建 Config，由它提供资源位置与环境设置，再按明确业务分派，不先让模型猜“是否需要 Agent”。绿色活动包含 Agent 调用；沿正常边推进必须满足本次调用完成、有所需有效提交，且程序已应用该活动要求的变更。工具往返和错误处理见 AGENT。
 
 ```mermaid
 flowchart TB
@@ -165,23 +169,26 @@ flowchart TB
     TYPE -->|精确操作和参数| CLI["CLI 调用 graph／exp"]
     CLI --> RETURN["返回实际结果与未完成事项"]
     TYPE -->|迭代上下文和文件索引| AUTHOR[["输入准备：经验化方法＋迭代材料<br/>通过 CLI 提交 base／desc 候选"]]
-    AUTHOR --> RECEIPT{"本次成功提交？"}
+    AUTHOR --> RECEIPT{"本次调用完成且有有效提交？"}
     RECEIPT -->|否| STOP["保留错误或未处理工作"]
     RECEIPT -->|是| CREATE["创建事实经验"]
-    CREATE --> TAG[["① 事实贴标签<br/>事实＋现有标签＋管理方法；无派生"]]
-    TAG --> CURRENT["固定旧组织，将入口事实作为当前项"]
-    CURRENT --> QUESTION[["②／④ 质疑当前事实与关联<br/>只提交问题 tag，不重组"]]
-    QUESTION --> MARK["③ 记为已查，扩标记<br/>相关未查事实去重入队"]
+    CREATE --> TAG[["事实贴暂定标签<br/>事实＋现有标签＋管理方法；无派生"]]
+    TYPE -->|已有事实和整理范围| TAG
+    TAG -->|暂定关联已应用| CURRENT["固定旧组织，将入口事实作为当前项"]
+    CURRENT --> QUESTION[["质疑当前事实与关联<br/>只提交问题 tag，不重组"]]
+    QUESTION -->|本次调用完成且有效结果可消费| MARK["消费有效质疑结果，记为已查<br/>扩大标记，相关未查事实去重入队"]
     MARK --> QUEUE{"待查事实与预算"}
     QUEUE -->|有待查且预算允许| TAKE["出队下一条事实"]
     TAKE --> QUESTION
     QUEUE -->|有未查但预算不足| STOP
-    QUEUE -->|已知待查均检查完成| REORG[["⑤ 依据标记范围的事实重组 tag<br/>仍不可见派生经验"]]
-    REORG --> DERIVED[["⑥ 首次加载相关派生<br/>先改内容／增删，再贴标签"]]
-    DERIVED --> FACTUAL[["⑦ 相关事实先贴新标签<br/>再改可编辑描述；base 不变"]]
-    FACTUAL --> RETURN
+    QUEUE -->|已知待查均检查完成| REORG[["依据标记范围的事实重组 tag<br/>或确认无需改组；仍不可见派生"]]
+    REORG -->|重组已应用或确认无需改组| DERIVED_CONTENT[["首次加载相关派生<br/>修改／增删内容"]]
+    DERIVED_CONTENT -->|内容维护已应用| DERIVED_TAGS[["为保留及新建派生贴标签"]]
+    DERIVED_TAGS -->|派生关联已应用| FACTUAL_TAGS[["相关事实贴新标签"]]
+    FACTUAL_TAGS -->|事实关联已应用| FACTUAL_DESC[["修改事实可编辑描述<br/>base 不变"]]
+    FACTUAL_DESC -->|描述已应用| RETURN
     TYPE -->|问题和参考目录| SEARCH[["检索：问题＋资料＋索引<br/>CLI 沿经验探索，提交条目与摘要"]]
-    SEARCH --> SEARCHDONE{"本次成功提交？"}
+    SEARCH --> SEARCHDONE{"本次调用完成且有有效提交？"}
     SEARCHDONE -->|是| RETURN
     SEARCHDONE -->|否| STOP
     QUESTION -.->|无成功提交| STOP
@@ -190,11 +197,11 @@ flowchart TB
     RETURN --> END((结束))
     classDef agent fill:#ecfdf5,stroke:#059669,color:#0f172a
     classDef tool fill:#fff7ed,stroke:#ea580c,color:#0f172a
-    class AUTHOR,TAG,QUESTION,REORG,DERIVED,FACTUAL,SEARCH agent
+    class AUTHOR,TAG,QUESTION,REORG,DERIVED_CONTENT,DERIVED_TAGS,FACTUAL_TAGS,FACTUAL_DESC,SEARCH agent
     class CLI tool
 ```
 
-所有 Agent 动作都必须成功提交才能沿正常边继续；图不重复画每一步的同一错误出口。第五步无需实际改组时确认当前组织不变；重组受阻时不进入后置维护。
+所有需要 Agent 的活动都必须完成本次调用并有有效提交，涉及写入的活动还须实际应用后才能沿正常边继续；图不重复画各活动的同一错误出口。无需实际改组时确认当前组织不变；重组受阻时不进入后置维护。队列分支是守卫条件，不是必须单独持久化的程序状态。
 
 ### 3.4 更新交互时序
 
@@ -208,15 +215,15 @@ sequenceDiagram
     participant C as 提交 CLI
     participant G as graph／经验存储
     U->>P: 已准备事实或迭代材料
-    P->>A: 1. 事实＋已有标签；仅事实可读
+    P->>A: 为事实贴暂定标签；仅事实可读
     A->>C: 提交暂定标签
     C-->>P: 成功提交
     P->>G: 应用初始事实关联
-    P->>A: 2. 质疑事实及旧组织
+    P->>A: 质疑入口事实及旧组织
     A->>C: 提交问题 tag
     C-->>P: 成功提交
-    P->>P: 3. 标记并将未查事实入队
-    loop 4. 有待查事实且预算允许
+    P->>P: 消费结果，记已查、扩大标记并去重入队
+    loop 有待查事实且预算允许
         P->>A: 出队事实＋固定旧组织；无派生
         A->>C: 提交质疑结果与新增标记
         C-->>P: 成功提交
@@ -226,7 +233,7 @@ sequenceDiagram
         P-->>U: 保留未完成状态，不重组
     else 范围检查完成
         opt 需要重组
-            P->>A: 5. 标记范围的事实与标签；仍无派生
+            P->>A: 重组标记范围的标签；仍无派生
             A->>C: 提交重组结果
             C-->>P: 成功提交
             P->>G: 建立新标签组织，保留迁移依据
@@ -234,14 +241,14 @@ sequenceDiagram
         alt 重组受阻
             P-->>U: 保留冲突，不继续后置维护
         else 重组完成或确认无需改组
-            G-->>A: 6. 首次加载相关派生，附事实与重组结果
+            G-->>A: 首次加载相关派生，附事实与重组结果
             A->>C: 提交派生内容修改、增删
             C-->>P: 成功提交
             P->>G: 先应用派生内容
             A->>C: 为新内容提交派生标签
             C-->>P: 成功提交
             P->>G: 后应用派生关联
-            P->>A: 7. 相关事实与更新后的标签
+            P->>A: 维护相关事实，提供更新后的标签
             A->>C: 提交事实新标签
             C-->>P: 成功提交
             P->>G: 先应用事实关联
@@ -253,22 +260,80 @@ sequenceDiagram
     end
 ```
 
-第 5—7 步需保持引用可用。旧标签清理时机、跨文件一致发布和恢复协议尚未确定，不能把这个时序视为已经实现的事务系统。
+标签重组及后置内容维护需保持引用可用。旧标签清理时机、跨文件一致发布和恢复协议尚未确定，不能把这个时序视为已经实现的事务系统。
+
+### 3.5 运行状态图与日志快照
+
+一次顶层业务运行对应一份持久日志和一份临时 `state.json`；其中可以包含多次 Agent 调用。日志保存事件历史，状态文件只保存最近一次已发布的运行快照。`openlibr/logging.py` 已实现运行记录和下图的生命周期校验；业务入口接入、知识控制流与恢复协议尚未实现。路径、格式和接口见本文第 8 节。
+
+程序生命周期与业务活动分开：状态图表达整次运行如何启动、执行、收尾和结束；3.3 活动图表达运行中如何工作。日志快照用 `status` 表达生命周期、`activity` 定位当前业务活动、`action` 说明装配／执行／应用等内部动作。HarnessRuntime.status 只描述一次模型调用，不替代顶层运行状态。
+
+```mermaid
+stateDiagram-v2
+    [*] --> initializing
+    initializing --> running : 资源与初始快照就绪
+    initializing --> finalizing : 初始化失败或取消
+    running --> running : 活动转换或进度变化
+    running --> finalizing : 完成、未完成、失败或取消
+    finalizing --> succeeded : 业务完成且资源回收成功
+    finalizing --> incomplete : 尚有未完成工作
+    finalizing --> failed : 执行或收尾失败
+    finalizing --> cancelled : 已响应取消且停止执行
+    succeeded --> [*]
+    incomplete --> [*]
+    failed --> [*]
+    cancelled --> [*]
+```
+
+| 状态 | 判定依据 |
+| --- | --- |
+| initializing | 已取得本次运行所有权，正在建立日志、状态和业务资源；Config 加载失败时尚不能保证存在日志 |
+| running | 正在装配、调用 Agent、执行程序操作或应用结果；活动中等待提交也属于运行中 |
+| finalizing | 已停止发起新动作，正在关闭通道、回收执行资源并整理最终结果；此时不能提前报告成功 |
+| succeeded | 入口要求的业务动作确已完成；需要写入的结果已经实际应用，不只是模型运行成功或收到回执 |
+| incomplete | 没有成功提交、预算不足、范围未闭合或业务受阻；保存未完成原因，不执行后续业务活动 |
+| failed | 配置后的初始化、调用、存储、记录或收尾发生执行错误；保留失败活动及原因 |
+| cancelled | 取消请求已经被落实，运行中的动作已停止；若回收本身失败则报告 failed |
+
+强制终止、断电等异常不一定有机会写终态；遗留的 running 不能被当成“进程仍活着”。`state.json` 的存在、更新时间或 PID 都不能单独作为活性证明。日志／状态是观测记录，不保证和知识库写入跨文件原子提交。
+
+### 3.6 活动转换与观测记录的对应（设计草案）
+
+日志与 state.json 记录 3.3 活动图的执行情况。控制流根据转换条件选择后续活动；程序负责分支判断、队列操作和结果应用。
+
+下表是拟议活动标识与完成条件的对应，便于记录当前工作；它不是新的控制流，也不意味着需要给每行新增一个类或固定阶段枚举。检索、精确操作和 chat 使用对应入口的活动名称。
+
+| activity 建议值 | 对应活动／正常转换条件 |
+| --- | --- |
+| prepare_input | 输入候选已有效提交并创建事实后，进入事实暂定标签活动；已有事实可跳过 |
+| tag_fact | 暂定关联已应用后，固定旧组织并开始质疑入口事实 |
+| question_fact | 调用完成且有效质疑结果可消费后，进入范围扩展；入口与出队事实共用此活动 |
+| expand_scope | 程序记已查、扩大标记并去重入队后，按队列与预算决定循环、重组或未完成退出 |
+| take_fact | 有待查且预算允许时取下一事实，再进入 question_fact |
+| reorganize_tags | 仅在范围检查完成后进入；实际重组或确认无需改组后，才允许加载相关派生 |
+| edit_derived | 内容修改／增删完成后，才为保留及新建派生贴标签 |
+| tag_derived | 派生关联已应用后，进入事实后置维护 |
+| tag_facts | 事实新标签已应用后，才修改可编辑描述 |
+| edit_facts | 可编辑描述已应用后结束业务；固定 base 不变 |
+
+失败、取消、预算不足或未成功提交时，经 3.5 的统一收尾出口结束，保留最后的 activity／action，不以“尝试过”代替完成条件。普通日志不推进活动；工具事件和模型文本不能触发正常转换。派生、事实的后置维护没有返回本轮 question_fact 的边，日志系统也不自动触发重查。
+
+临时状态只记录当前活动、工作项和计数，不承担完整标记集合、队列、已查记录或回执的恢复存储。持久检查点、写入事务和重启恢复仍需后续控制流设计确定，不能凭 state.json 自动续跑。
 
 ## 4. 可见范围与操作边界
 
-| 阶段 | 可读经验 | 可修改内容 |
+| 当前活动／条件 | 可读经验 | 可修改内容 |
 | --- | --- | --- |
-| 1 | 事实与实际关联 | 入口事实的暂定标签 |
-| 2—4 | 事实与旧组织 | 只修改程序的标记、待查和已查状态 |
-| 5 | 收集的事实与标签 | 标记范围的组织；不读派生 |
-| 6 | 此时加载相关派生，附事实和新组织 | 派生先内容后关联，允许新增与删除 |
-| 7 | 相关事实与新组织、必要后置认识 | 事实先关联后描述，base 不变 |
+| 事实暂定标签 | 事实与实际关联 | 入口事实的暂定标签 |
+| 质疑与范围发现循环 | 事实与旧组织 | 只修改程序的标记、待查和已查状态 |
+| 范围已闭合，正在重组标签 | 收集的事实与标签 | 标记范围的组织；不读派生 |
+| 重组完成后的派生维护 | 此时加载相关派生，附事实和新组织 | 派生先内容后关联，允许新增与删除 |
+| 事实后置维护 | 相关事实与新组织、必要后置认识 | 事实先关联后描述，base 不变 |
 | 检索 | 两类经验及依据 | 不因检索而写库 |
 
 过滤覆盖上下文、查询、按 id 读取、全文／向量召回、文件索引及会话恢复。程序可以持有完整图，但模型不能通过普通文件工具绕过阶段范围读取派生 JSONL。具体限制方式须按 harness 能力落实，不能只靠“忽略派生”的提示词。详见 AGENT。
 
-阶段 6、7 的新认识不自动倒回本轮范围发现。后续工作调度、涉及派生的索引规则和标记状态存储尚未确定。
+后置维护中的新认识不自动倒回本轮范围发现。后续工作调度、涉及派生的索引规则和标记状态存储尚未确定。
 
 ## 5. 检索：回溯形成当前回答
 
@@ -347,31 +412,250 @@ RSI 可演化的是知识文本、软组织与管理员指导；固定流程、�
 
 - 首次建库、没有现有标签时的入口，以及无法初步归类的记录。
 - 外界信息的接入范围、是否主动采集，以及内部行为记忆、方法自改、多职责和主动维护的首期范围。
-- 标记、队列、已查状态和暂停恢复的保存方式。
+- 标记、队列、已查状态和暂停恢复的保存方式；3.5—3.6 的观测记录不充当恢复检查点，运行记录的实现及业务接入边界见第 8 节。
 - 重组结果的具体格式、旧标签清理和跨文件提交、并发及恢复。
-- 第 6 步派生涉及范围的索引、后续任务调度，以及派生正文的专有字段。
+- 派生维护涉及范围的索引、后续任务调度，以及派生正文的专有字段。
 - 入口召回、索引规模、预算、排序和最终返回协议。
 - 对外最终交付是条目、组织后的上下文或综合回答，以及是否提供 Skill 等导出；Skill 不作为当前两类经验之外的新数据类型。
 - harness 原生指令载体、文件与工具范围、提交关联本次调用的具体方式。
 - 固定事实录入错误的更正协议、历史追溯粒度；不把它混入日常可编辑补丁。
 
-## 8. 合并对照与背景材料
+## 8. 全局配置、资源与运行记录
+
+Config、资源路径、日志和运行状态都是程序级设施，覆盖确定性操作、业务控制流和 Agent 调用，不归某个 Agent 或 harness 所有。Config 与 RunLog 已实现，业务入口和组件内部事件的接入仍待实现。业务转换以 3.3 活动图为准，运行生命周期与观测对应见第 3.5—3.6 节；调用侧使用边界见 [AGENT 第 1.1 节](AGENT.md#11-全局设施的使用边界)。
+
+### 8.1 统一配置与资源管理（已实现）
+
+`openlibr/config.py` 的 Config 是项目资源管家。正常启动时读取 `~/.config/openlibr/config.json`；目录或文件不存在时创建，并将完整默认配置写入 JSON。可通过 CLI 全局 `--config FILE` 或 `Config.load(FILE)` 指定另一位置。默认定位规则是启动入口，实际加载的 configFile／configDirectory 由实例保管，不在 JSON 内再保存一份可冲突的自身位置。
+
+Config.load 不启动 harness，也不创建全部资源目录。已有文件先解析校验，错误时报告位置并保留原文。缺少的已知项在内存中补默认值，不自动改写已有文件；save 才持久化当前完整配置。首次创建采用完整文件的原子发布且不覆盖并发创建的文件，save 采用同目录临时文件原子替换；这只是配置写入方式，不是会话沙箱或额外运行记录。配置文件可能包含环境变量凭据，创建和保存后的权限为 0600，不通过日志或错误信息输出配置值。
+
+| Config 成员／接口 | 类型或返回值 |
+| --- | --- |
+| 私有 `_configFile`、`_values` | Path、dict |
+| configFile、configDirectory、defaultHarness | Path、Path、String |
+| load(configFile) | Config，类方法 |
+| getPath(name)、resolvePath(value)、ensureDirectory(name) | Optional Path、Path、Path |
+| getEnvironment(scope)、getHarnessSettings(name)、toDict() | dict |
+| getLoggingSettings() | dict，返回日志设置的独立副本 |
+| update(patch)、save() | void |
+
+load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。路径解析统一展开 `~`，相对资源路径以配置文件所在目录为基准，不随进程 cwd 改变。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。
+
+当前默认配置全文如下：
+
+```json
+{
+  "defaultHarness": "opencode",
+  "paths": {
+    "library": "library",
+    "workDirectory": null,
+    "alwaysOn": null,
+    "opencodeAlwaysOn": null,
+    "opencodeConfig": null,
+    "opencodeDatabase": "sessions/opencode.db",
+    "temporary": "tmp",
+    "artifacts": "artifacts",
+    "logs": "logs",
+    "state": "state.json"
+  },
+  "logging": {"level": "INFO"},
+  "environment": {
+    "common": {},
+    "opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}
+  },
+  "executionEnvironment": {
+    "mode": "sandbox",
+    "backendExecutable": "bwrap",
+    "workspaceAccess": "read-only",
+    "inheritEnvironment": ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"],
+    "readOnlyPaths": [],
+    "writablePaths": [],
+    "bindings": [],
+    "runtimePaths": ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl/certs", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime"],
+    "network": true,
+    "persistSessions": true,
+    "retainOnFailure": false
+  },
+  "harnesses": {
+    "opencode": {
+      "executable": "opencode",
+      "model": null,
+      "timeout": 120,
+      "agent": "openlibr",
+      "promptMode": "append",
+      "permissions": null
+    }
+  }
+}
+```
+
+paths 支持额外的命名资源路径，值为非空路径字符串或 null；library 是知识库根位置，alwaysOn 是可选的默认 UTF-8 上下文源文件，opencodeAlwaysOn 是 append 模式可选的 AGENTS.md 输出位置（null 时使用本次运行的 context 目录），temporary 是运行临时根，artifacts 是显式产物导出根。workDirectory 为 null 时，由本次显式项目目录或进程当前目录提供。默认只创建 config.json，不立即创建 library、sessions 或上下文文件。
+
+environment 按使用范围保存字符串变量。getEnvironment(scope) 先取 common，再用对应 scope 覆盖，不修改宿主 os.environ；环境层只从 executionEnvironment.inheritEnvironment 白名单继承宿主变量，再应用配置和本次调用覆盖。特殊环境变量如 `OPENCODE_DISABLE_PROJECT_CONFIG`、`OPENCODE_PURE`、`OPENCODE_CONFIG_CONTENT` 可以直接配置，没有隐藏的固定开关。变量值按原文传递，不做通用字符串模板替换。
+
+executionEnvironment 是构建时绑定的运行边界，不是每次请求的自由参数：它声明后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。ExecutionEnvironment／RunEnvironment 位于 `harness/exec/`，由 HarnessRuntime 基类管理本次使用；实际文件投影、临时 HOME／TMP 和回收由这些设施落实，详见 [AGENT 第 2.7 节](AGENT.md#27-执行环境策略与资源生命周期)。产品装配、配置覆盖优先级和 CLI 消费方式见 AGENT 第 2.3 节。
+
+### 8.2 日志文件与 Config 的关系
+
+运行记录的资源路径由 Config 管理，默认在用户配置目录下保存 `logs/<timestamp>.log`，同时维护临时 `state.json`。日志包含时间戳、等级、归属和内容，并记录程序状态转换。
+
+日志相关配置如下，完整默认配置见 8.1。logging.level 接受 DEBUG、INFO、WARNING、ERROR、CRITICAL；加载旧配置时在内存补充默认值，保存前不改写原文件。
+
+```json
+{
+  "paths": {
+    "logs": "logs",
+    "state": "state.json"
+  },
+  "logging": {
+    "level": "INFO"
+  }
+}
+```
+
+默认目录关系：
+
+```text
+~/.config/openlibr/
+  config.json
+  logs/
+    20261028T102030.123456Z.log
+  state.json                         # 运行期间的最新快照
+```
+
+- 所有路径通过 Config 解析；使用 `--config /somewhere/config.json` 时，相对 logs／state 跟随该配置目录，不跟随 cwd。state 是文件路径，不能传给 ensureDirectory 当目录创建。
+- Config.load 仍只加载／创建配置。开始顶层运行时才建立日志目录与临时状态；知识库、原生会话和临时 HOME 保持各自的生命周期。
+- 一次顶层运行分配一个 runId、一份日志；同一轮业务运行中的多次 invocationId 共用它。日志文件名采用 UTC、微秒精度的启动时间，排他创建；时间戳冲突时重新取值，不能覆盖旧日志。
+- 日志持久保留，首版不自动清理或按大小轮转。文件采用 UTF-8；日志及状态文件创建权限为 0600。
+- 受控退出时先记录终态、刷新并关闭日志，再删除本次 state.json；成功、未完成、可控失败和取消都遵循该流程。异常崩溃或记录故障可能遗留 state.json，保留为诊断线索。
+
+### 8.3 日志记录格式与归属
+
+`.log` 使用每行一个 JSON 对象的结构化格式，便于 CLI、测试和后续界面使用同一份记录，不靠拆分自然语言恢复字段。例如：
+
+```json
+{"timestamp":"2026-10-28T10:20:30.123Z","level":"INFO","owner":"openlibr.workflow","message":"开始质疑当前事实","event":"activity_started","runId":"run-example","invocationId":"invoke-example","seq":12,"data":{"activity":"question_fact","factId":"E-123","revision":4}}
+```
+
+| 字段 | 契约 |
+| --- | --- |
+| timestamp | UTC ISO 8601 时间，带毫秒及 Z；耗时使用单调时钟计算，不能用墙上时间差判断超时 |
+| level | DEBUG、INFO、WARNING、ERROR、CRITICAL，沿用 Python logging 语义 |
+| owner | 稳定的模块／职责名称，例如 openlibr.workflow、openlibr.agent.executor、openlibr.harness.runtime、openlibr.harness.entry.opencode、openlibr.harness.exec.process |
+| message | 面向人的简短事件说明，不靠它作为业务协议 |
+| event | 运行设施使用 run_started、state_changed、previous_state_found、run_finished；调用方可用 extra 指定自己的事件名 |
+| runId、invocationId | 顶层运行标识和可空的本次 Agent 调用标识；原生 sessionID 不代替二者 |
+| seq | 在本次日志中单调递增的记录序号；由日志写入端统一分配，不能靠时间戳排序并发事件 |
+| data | 已明确允许记录的结构化元数据，例如当前活动、工作项 ID、计数、退出码和耗时；没有附加数据时为空对象 |
+
+DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成功提交和实际应用；WARNING 记录可修正的提交拒绝或业务未完成；ERROR 记录执行／写入失败；CRITICAL 记录无法继续维持运行的故障。没有成功提交通常是未完成，不能一律写成系统崩溃。
+
+等级阈值只过滤普通诊断。状态转换及 run_started／run_finished 是必要运行记录，即使阈值为 ERROR 也保留，不能形成“state 已前进但转换日志被等级过滤”的空洞。每条记录必须单行序列化，内容中的换行留在 JSON 字符串内。
+
+生命周期或业务活动发生转换时，必要记录还应包含 data 中的 from、to、trigger：分别说明原状态／活动、新状态／活动以及哪项条件已满足，例如“当前事实质疑完成且结果已消费”“队列非空且预算允许”。记录的是程序确认的转换，不是模型声称的完成。state.json 保存转换后的快照，日志保留如何走到这里的历史；普通诊断没有转换就不伪造这些字段。
+
+默认只记录控制元数据，不转储提示词、经验正文、推理、工具输入输出、提交 payload、环境变量、认证头、提交 token 或完整配置。异常记录也只选择安全的类型、错误码和摘要，不能把含原始材料的 exception／stderr 无条件输出。日志和状态不作为事实暂定标签、问题范围发现与标签重组活动的模型材料，不把用户配置根目录整体挂入沙箱来取得日志。
+
+### 8.4 state.json 的快照契约
+
+快照格式如下；字段用于观测，不写入 Tag、Experience 或 HarnessRuntime 的业务模型：
+
+```json
+{
+  "schemaVersion": 1,
+  "runId": "run-example",
+  "pid": 12345,
+  "operation": "organize",
+  "status": "running",
+  "activity": "question_fact",
+  "action": "executing",
+  "startedAt": "2026-10-28T10:20:30.123Z",
+  "updatedAt": "2026-10-28T10:20:32.100Z",
+  "logFile": "logs/20261028T102030.123456Z.log",
+  "revision": 4,
+  "lastEventSeq": 12,
+  "current": {
+    "factId": "E-123",
+    "invocationId": "invoke-example",
+    "runtimeStatus": "running",
+    "submitted": false,
+    "complete": false
+  },
+  "progress": {
+    "markedTagCount": 2,
+    "pendingFactCount": 3,
+    "checkedFactCount": 1
+  },
+  "reason": null
+}
+```
+
+- operation 说明顶层入口，例如 ingest、organize、retrieve、precise、chat。status 使用本文 3.5 的生命周期；activity 对应 3.3 活动图中正在进行的工作，action 记录其装配、执行或应用等内部动作。没有对应值时使用 null。
+- current 为可空的当前工作项；runtimeStatus 来自 Runtime 的实际状态，submitted 来自本次有效回执，complete 来自 AgentResult 的完成判定，不能互相推断。调用结束后可保留该工作项的最后结果，切换工作项时整组替换，防止串用旧回执。
+- pendingFactCount 只计仍在队列中的待查项，不含已出队的当前项；checkedFactCount 只计有效质疑结果已消费、程序已记为已查的事实。提交被接收时不能提前增加已查计数。
+- progress 只记录适用入口的统计；不保存完整标签、队列、材料或 payload。检索／chat 没有事实队列时使用空对象，不把活动编号换算成完成百分比。
+- revision 每发布一个新快照递增；lastEventSeq 指向描述这份快照的日志记录。普通日志可以继续增加 seq，而不改 revision；updatedAt 是状态最后变更时间，不是心跳，长调用中不更新不等于卡死。
+- logFile 默认相对 Config.configDirectory 表达；配置到目录外时使用绝对路径。reason 是可空的受控原因码及简短说明，终态或受阻时说明原因；不包含原始材料。
+
+### 8.5 写入顺序、所有权与异常
+
+同一个 Config 状态路径只允许一个顶层业务运行写入。RunLog 在进入作用域时取得该状态路径对应的独立文件锁，默认锁文件为同目录 `.state.json.lock`；自定义状态文件时，锁名为 `.<状态文件名>.lock`。锁不会绑定到被原子替换的 state.json 本身。竞争者立即抛出 RunAlreadyActive，不覆盖活动快照。锁文件仅作互斥，进程退出自动释放操作系统锁，不因遗留空文件判定仍在运行。
+
+运行锁只在显式建立 RunLog 作用域时取得。config、harnesses、submit 不开启顶层运行；submit 只向已有 SubmissionChannel 提交，不争抢该锁。读取状态也不取写锁。未来若要同时执行多个顶层任务，需重新设计状态聚合，不能让多个进程交替覆盖同一文件。
+
+状态变化由拥有该状态的程序逻辑显式报告，统一写入端用进程内锁串行发布：
+
+1. 取得运行所有权后检查遗留快照；若前次非正常结束，先在新日志中记录旧 runId、日志位置及最后活动，再建立本次初始快照。不能从遗留快照自动继续写库。
+2. 确认本次真实发生的状态变化，构造完整新快照并分配 revision。
+3. 先追加对应日志记录，刷新并同步该必要记录；取得 seq，作为新快照的 lastEventSeq。
+4. 在 state 文件同目录写 0600 临时文件，刷新后原子替换 state.json；读者只会得到旧版或完整新版。发布失败时不得将新快照标为已发布。
+5. 业务资源在 finalizing 中回收完毕后才判定终态；终态发布后刷新并关闭日志，按 8.2 清理临时状态。删除前核对仍属于本次 runId，最后释放运行锁。收尾失败不得先发布 succeeded 再靠删除状态掩盖错误。
+
+日志追加与状态替换不是一个磁盘事务。崩溃可能出现“日志已有新事件、state 仍是上一版”；用 runId／revision／lastEventSeq 识别这一窗口，不声称恰好一次或自动恢复。知识操作也不是由日志驱动重放。
+
+必要日志或状态发布失败时，报告记录故障，停止发起下一业务动作，并走资源回收。不能静默忽略故障后继续宣称状态已可靠记录；已经发生的知识写入不因此被宣称回滚。日志本身不可写时，向 stderr 输出最小诊断并返回非零，不递归调用故障 logger。普通 DEBUG／INFO 诊断写入失败也应显式暴露故障；不由观察回调抛错来间接修改提交协议。
+
+### 8.6 模块接口与接入
+
+`openlibr/logging.py` 的 RunLog 使用标准库 logging 处理等级与模块归属，以运行作用域协调文件、序号与快照。它不增加 harness 抽象产品，不进入 Runtime.run 的通信参数，也不决定业务下一步。
+
+| 接入位置 | 职责与实现状态 |
+| --- | --- |
+| 顶层 CLI／Python 业务入口 | 尚未接入；调用方应在 Config.load 后显式使用 RunLog.open 建立作用域。配置加载前的错误输出 stderr |
+| 后续业务控制流 | 尚未实现；应依据活动图发布 activity、action、当前事实与进度，确认实际应用后才推进，不用读取日志来调度 |
+| AgentExecutor／SubmissionChannel | 内部事件尚未接入；接入时只记录调用与有效提交的元数据，不记录提交正文、不替代回执 |
+| HarnessRuntime／entry／exec | 内部事件尚未接入；后续使用运行绑定的命名 logger，不认识业务活动转换、不读写 state.json |
+| core／Config | core 保持无 I/O；Config 只管理资源设置，不因 load／getPath 自动启动日志运行 |
+
+RunLog.open(config, operation) 构造上下文管理器，进入时取得运行锁并发布 initializing。logger(owner, invocationId=None) 返回运行绑定的 LoggerAdapter；publish(status, *, activity, action, current, progress, reason, trigger) 发布完整快照，其中 trigger 必填，其他关键字参数默认为 None。finish(outcome, reason=None) 请求终态并进入 finalizing，退出作用域时才发布终态；未请求结果记为 incomplete，KeyboardInterrupt 记为 cancelled，其他异常记为 failed。state 返回最后成功发布快照的独立副本。记录故障抛出 RunLogError，保留诊断快照并释放锁。调用方负责业务条件与资源回收，publish 不执行 graph 操作。
+
+run.logger 返回的适配器显式绑定 runId／invocationId，可以传入服务线程使用；普通 logging.getLogger 不会自动写入该运行文件。每次日志与快照发布由进程内锁串行执行，避免全局 logger 状态把不同运行混在一起。记录设施不根据工具文本切换业务活动，也不把文本当作有效回执。
+
+### 8.7 验证与待实现接入
+
+模块测试已覆盖配置路径与旧配置补默认值、等级过滤及必需记录、工作项替换、生命周期与终态清理、跨线程连续序号、并发原子读取、跨进程运行锁、崩溃后的遗留快照，以及记录故障的停止与锁释放。日志使用 JSON Lines，受控退出清理快照，强制终止和记录故障保留诊断状态。
+
+业务入口接入、知识活动的转换埋点、组件内部调用／提交事件，以及业务顺序验证尚未实现。日志保留周期、并行任务聚合和持久恢复检查点后续单独设计。
+
+## 9. 合并对照与背景材料
 
 本次合并以 `eaa756f` 的完整文件为核对源。九份设计原稿原样移入 `others/originals/`，先留底再合并；它们与检查点中的 Git 内容哈希逐项一致。两份背景材料保留在 others/，调整入口链接并标明早期流程的背景地位。表中“替代”表示旧提案不再作为当前流程，不表示丢失原文；原始版本还保存在 Git 检查点。
 
 | 原文件／章节 | 当前去向 |
 | --- | --- |
-| PRD：定位、R-01—05、角色、用例及交互 | 本文第 2、3、5 节，保留用例图；旧“先查既有结论”的归纳顺序由七步替代 |
+| PRD：定位、R-01—05、角色、用例及交互 | 本文第 2、3、5 节，保留用例图；旧“先查既有结论”的归纳顺序由当前活动图替代 |
 | PRD：演化候选、验收与未定问题 | 本文第 6、7 节 |
 | DESIGN-PRINCIPLES：解释地位、七步、材料范围、边界 | 本文第 1、3、4 节；接入落实见 AGENT |
 | TAG-EXPERIENCE-NETWORK：对象、多元关系、联系类型、视图 | DATA 第 1、2 节及本文第 1、6 节 |
 | TAG-EXPERIENCE-NETWORK：重组、递归、检索、例子 | 本文第 3、5 节 |
 | DYNAMIC-WORKFLOWS：七步、队列、更新及访问时序 | 本文第 3—5 节 |
-| AGENT-ACTIVITIES：整体入口、职责输入与提交状态 | 本文第 3 节整体图；AGENT 第 1、2、4 节；旧即时重组分支由七步替代 |
-| REORGANIZATION-ACTIVITY：候选 B／D 往返、重新检查 | 已被七步流程替代；当前终止依据和例子在本文 3.2；不保留为另一种现行算法 |
+| AGENT-ACTIVITIES：整体入口、职责输入与提交状态 | 本文第 3 节整体图；AGENT 第 1、2、4 节；旧即时重组分支由当前范围发现循环替代 |
+| REORGANIZATION-ACTIVITY：候选 B／D 往返、重新检查 | 已被当前活动图替代；终止依据和例子在本文 3.2；不保留为另一种现行算法 |
 | CLASS-MODEL：核心类图、字段、补丁、关联变更、经验工厂 | DATA 第 1—4 节 |
 | CLASS-MODEL：harness 工厂与执行器 | AGENT 第 2 节 |
 | EXPERIENCE-CONTENT：固定事实、引用、desc、补丁、目录、JSONL及初始化 | DATA 第 3—7 节 |
+| AGENT 原 1.1 全局配置（原文保存在提交 ecafd2e） | 本文 8.1 保留 Config 接口、完整默认 JSON、路径与环境规则；产品装配、覆盖优先级和 CLI 消费说明移至 AGENT 2.3 |
 | CONTEXT-ASSEMBLY：阶段可见性、常驻内容、启动消息、引用、预算、装配图、恢复及接入待核验项 | AGENT 第 3—6 节 |
 | KNOWLEDGE-ORGANIZATION-NARRATIVE | [背景论述](others/KNOWLEDGE-ORGANIZATION-NARRATIVE.md)，保留原文与引文，不作为操作流程 |
 | SEMIOTIC-DESIGN-NOTES | [早期问题备忘](others/SEMIOTIC-DESIGN-NOTES.md)，保留研究线索，当前规则以本文为准 |

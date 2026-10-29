@@ -1,8 +1,8 @@
-# OpenLibr：配置、Agent 与 CLI 交互
+# OpenLibr：Agent、Harness 与 CLI 交互
 
-业务顺序以 [DESIGN.md](DESIGN.md) 为准；字段、存储和 graph／exp 接口见 [DATA.md](DATA.md)。本文说明配置、调用编排、harness 执行边界、上下文装配、CLI 工具、提交和会话恢复。接口草图不代表已经核验各 harness 的 SDK、CLI 或原生协议。
+业务顺序、全局配置与运行设施以 [DESIGN.md](DESIGN.md) 为准；字段、存储和 graph／exp 接口见 [DATA.md](DATA.md)。本文说明调用编排、harness 执行边界、上下文装配、CLI 工具、提交和会话恢复。接口草图不代表已经核验各 harness 的 SDK、CLI 或原生协议。
 
-全文只保留三张图：2.0 模块依赖 flowchart、2.1 唯一类图、4.3 完整调用时序。先看三张图理解结构与流程，再按章节查字段和接口表。类图表达同一个模型，每个类只声明一次；后文不再另画局部类图。
+全文只保留三张图：2.0 模块依赖 flowchart、2.1 唯一类图、4.3 完整调用时序。先看三张图理解结构与流程，再按章节查字段和接口表。类图表达同一个模型，每个类只声明一次；后文不再另画局部类图。全局日志与临时状态设计统一见 DESIGN 第 8 节；业务控制流以其第 3.3 节活动图为准，运行生命周期见第 3.5 节状态图。
 
 **实现状态：已迁移为单一抽象基类 HarnessRuntime，不采用抽象工厂。** `harness/entry/` 放原生对接和普通构造入口，`harness/exec/` 放执行环境与进程设施，基类位于 `harness/runtime.py`。Agent 只导入 HarnessRuntime，旧三件套和公共请求／执行实体已移除；迁移对照见 2.6。来源加载、预算估算和阶段专用提交 schema 仍未实现，不能由本次结构迁移推断这些业务能力已经完成。
 
@@ -18,89 +18,23 @@
 | 调用任务 | 调用前已经具备的材料 | 判断与产出 |
 | --- | --- | --- |
 | 事实整理 | 经验化方法、项目背景、全部迭代上下文与文件索引 | 候选 base／desc 和材料定位 |
-| 第 1 步贴标签 | 入口事实、现有标签与管理方法 | 暂定关联、六种关系及一句话理由 |
-| 第 2／4 步质疑 | 当前事实、不变的旧组织、必要事实与反例 | 问题 tag；不决定最终重组，不改写经验 |
-| 第 5 步重组 | 检查完成后的问题标记与相关事实 | 标签重组结果；仍不可见派生 |
-| 第 6 步解释维护 | 此时首次加载旧派生，附事实和重组结果 | 先修正／补充／增删内容，再贴标签 |
-| 第 7 步事实维护 | 事实与更新后的组织、必要后置认识 | 先标签关联，再可编辑描述；base 不变 |
+| 事实暂定标签 | 入口事实、现有标签与管理方法 | 暂定关联、六种关系及一句话理由 |
+| 质疑当前事实 | 当前事实、不变的旧组织、必要事实与反例 | 问题 tag；入口及出队事实共用此任务，不决定最终重组、不改写经验 |
+| 标签重组 | 检查完成后的问题标记与相关事实 | 标签重组结果；仍不可见派生 |
+| 派生维护 | 此时首次加载旧派生，附事实和重组结果 | 先修正／补充／增删内容，再贴标签 |
+| 事实后置维护 | 事实与更新后的组织、必要后置认识 | 先标签关联，再可编辑描述；base 不变 |
 | 检索 | 问题、参考目录、项目与检索方法、标签入口 | 经经验探索的条目、摘要、依据状态和未覆盖范围 |
 | 精确工具调用 | 确定的操作、目标与参数 | 程序执行并返回实际结果，不额外解释意图 |
 
 经验化是更新输入准备，不把后置派生模型提前用于事实划分。上表是逻辑职责，不规定每条记录都创建一个常驻 Agent，也不规定进程数量。
 
-### 1.1 统一配置与资源管理
+### 1.1 全局设施的使用边界
 
-`openlibr/config.py` 的 Config 是项目资源管家。正常启动时读取 `~/.config/openlibr/config.json`；目录或文件不存在时创建，并将完整默认配置写入 JSON。可通过 CLI 全局 `--config FILE` 或 `Config.load(FILE)` 指定另一位置。默认定位规则是启动入口，实际加载的 configFile／configDirectory 由实例保管，不在 JSON 内再保存一份可冲突的自身位置。
+Config 的路径规则、默认配置与接口统一见 [DESIGN 第 8.1 节](DESIGN.md#81-统一配置与资源管理已实现)。Agent／Harness 只消费全局配置，不拥有另一套配置生命周期。启动装配与产品配置消费见本文 2.3、2.7、6.1。
 
-Config.load 不启动 harness，也不创建全部资源目录。已有文件先解析校验，错误时报告位置并保留原文。缺少的已知项在内存中补默认值，不自动改写已有文件；save 才持久化当前完整配置。首次创建采用完整文件的原子发布且不覆盖并发创建的文件，save 采用同目录临时文件原子替换；这只是配置写入方式，不是会话沙箱或额外运行记录。配置文件可能包含环境变量凭据，创建和保存后的权限为 0600，不通过日志或错误信息输出配置值。
+运行日志与 state.json 由 `openlibr/logging.py` 的 RunLog 管理，业务入口尚未接入。它们属于整次程序运行，不归 Agent 或 harness 所有；路径、格式、生命周期和接口见 [DESIGN 第 8 节](DESIGN.md#8-全局配置资源与运行记录)。Config 只管理其资源设置，不在 load 时启动日志运行。业务入口需要显式建立运行作用域；一次运行可以包含多次 Agent 调用，分别以 runId 和 invocationId 关联。
 
-| Config 成员／接口 | 类型或返回值 |
-| --- | --- |
-| 私有 `_configFile`、`_values` | Path、dict |
-| configFile、configDirectory、defaultHarness | Path、Path、String |
-| load(configFile) | Config，类方法 |
-| getPath(name)、resolvePath(value)、ensureDirectory(name) | Optional Path、Path、Path |
-| getEnvironment(scope)、getHarnessSettings(name)、toDict() | dict |
-| update(patch)、save() | void |
-
-load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。路径解析统一展开 `~`，相对资源路径以配置文件所在目录为基准，不随进程 cwd 改变。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。
-
-默认配置全文如下：
-
-```json
-{
-  "defaultHarness": "opencode",
-  "paths": {
-    "library": "library",
-    "workDirectory": null,
-    "alwaysOn": null,
-    "opencodeAlwaysOn": null,
-    "opencodeConfig": null,
-    "opencodeDatabase": "sessions/opencode.db",
-    "temporary": "tmp",
-    "artifacts": "artifacts"
-  },
-  "environment": {
-    "common": {},
-    "opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}
-  },
-  "executionEnvironment": {
-    "mode": "sandbox",
-    "backendExecutable": "bwrap",
-    "workspaceAccess": "read-only",
-    "inheritEnvironment": ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"],
-    "readOnlyPaths": [],
-    "writablePaths": [],
-    "bindings": [],
-    "runtimePaths": ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl/certs", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime"],
-    "network": true,
-    "persistSessions": true,
-    "retainOnFailure": false
-  },
-  "harnesses": {
-    "opencode": {
-      "executable": "opencode",
-      "model": null,
-      "timeout": 120,
-      "agent": "openlibr",
-      "promptMode": "append",
-      "permissions": null
-    }
-  }
-}
-```
-
-paths 支持额外的命名资源路径，值为非空路径字符串或 null；library 是知识库根位置，alwaysOn 是可选的默认 UTF-8 上下文源文件，opencodeAlwaysOn 是 append 模式可选的 AGENTS.md 输出位置（null 时使用本次运行的 context 目录），temporary 是运行临时根，artifacts 是显式产物导出根。workDirectory 为 null 时，由本次显式项目目录或进程当前目录提供。默认只创建 config.json，不立即创建 library、sessions 或上下文文件。
-
-environment 按使用范围保存字符串变量。getEnvironment(scope) 先取 common，再用对应 scope 覆盖，不修改宿主 os.environ；环境层只从 executionEnvironment.inheritEnvironment 白名单继承宿主变量，再应用配置和本次调用覆盖。特殊环境变量如 `OPENCODE_DISABLE_PROJECT_CONFIG`、`OPENCODE_PURE`、`OPENCODE_CONFIG_CONTENT` 可以直接配置，没有隐藏的固定开关。变量值按原文传递，不做通用字符串模板替换。
-
-executionEnvironment 是构建时绑定的运行边界，不是每次请求的自由参数：它声明后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。ExecutionEnvironment／RunEnvironment 位于 `harness/exec/`，由 HarnessRuntime 基类管理本次使用；实际文件投影、临时 HOME／TMP 和回收由这些设施落实，详见 2.7。
-
-启动装配位于 `openlibr/bootstrap.py`，通过 `harness/entry/` 中的注册信息选择普通构造入口。createExecutor 保存配置与覆盖项的副本，AgentExecutor 每次调用该入口创建新的 HarnessRuntime 具体子类对象，不接收工厂与不透明配置的组合。OpenCode 路径、环境和原生配置转换由 `entry/opencode.py` 完成。当前只注册已实现的 OpenCode，已移除 Claude Code／Pi 的空产品族；新增实现时增加子类与普通入口，不提前建立平行体系。
-
-优先级为：本次显式调用覆盖；环境中 opencode 范围覆盖 common 范围；配置的特殊路径环境变量覆盖对应命名路径。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 中的路径也相对 OpenLibr 配置目录解析，`OPENCODE_DB=:memory:` 保留原生内存库含义。显式项目目录高于配置的工作目录。请求中的 always-on 文本和消息属于本次调用，不写入全局 JSON。
-
-CLI 入口：`python -m openlibr config` 初始化配置；`python -m openlibr harnesses` 查看注册产品及其选项；`python -m openlibr chat --message "问题"` 通过通用执行器运行。产品选项统一用 `--harness-option NAME=JSON`，由描述符校验，例如 `--harness-option promptMode=replace`。通用 CLI 不再预设 OpenCode 的 prompt-mode、native-config、database 或 permission 参数。全局 `--config` 始终指 OpenLibr JSON；原生文件可在产品选项中以 `configFile` 指定。底层对话入口不代表七步知识维护流程已经实现。
+AgentExecutor／SubmissionChannel 及 HarnessRuntime／entry／exec 内部事件尚未埋点。后续接入仅记录所选元数据，不转储 payload、不把日志当作回执；执行设施不读写 state.json，不决定业务活动转换。运行绑定的 LoggerAdapter 可供组件和线程使用，日志接入不增加 Runtime.run 的通信参数、不改变既有资源所有权。
 
 ## 2. 调用编排、Harness 抽象基类与执行设施
 
@@ -180,7 +114,7 @@ openlibr/harness/
 | HarnessRegistry、HarnessDescriptor、HarnessOption | 实现选择与配置细节 | 可按实现需要保留，不提升为主类图中的核心分区 |
 | createExecutor、具体产品 entry | 普通装配函数 | 绑定构造入口，为每次调用创建一个具体 Runtime；不建立工厂继承体系 |
 
-这里的 `agent` 指一次外部 Agent 调用的编排，不是模型本体，也不是知识流程。它负责装配材料、启动提交通道、调用唯一通信对象并合成业务可用结果；运行资源的管理归 Runtime 基类。七步业务规则不因此进入 harness 或 execution 模块。
+这里的 `agent` 指一次外部 Agent 调用的编排，不是模型本体，也不是知识流程。它负责装配材料、启动提交通道、调用唯一通信对象并合成业务可用结果；运行资源的管理归 Runtime 基类。业务控制流不因此进入 harness 或 execution 模块。
 
 迁移状态：三件套、`nativeInput: object`、私有 `_OpenCodeInput` 及 `harness -> agent` 反向导入均已移除。架构测试检查 Agent 的唯一 harness 导入为 HarnessRuntime，并检查 exec 不反向导入 entry、runtime 或 agent；不是仅靠目录命名宣称已经解耦。
 
@@ -295,6 +229,12 @@ run 的内容和控制参数、查询属性、取消操作都属于 HarnessRunti
 ### 2.3 普通构造入口与实现选择
 
 具体产品的 entry 是普通构造函数：解析自己的原生配置、声明所需 Execution 资源，返回一个全新的 HarnessRuntime 具体子类对象。不存在抽象工厂接口，也不返回配套产品或不透明配置让 Agent 继续装配。
+
+启动装配位于 `openlibr/bootstrap.py`，通过 `harness/entry/` 中的注册信息选择普通构造入口。createExecutor 保存配置与覆盖项的副本，AgentExecutor 每次调用该入口创建新的 HarnessRuntime 具体子类对象，不接收工厂与不透明配置的组合。OpenCode 路径、环境和原生配置转换由 `entry/opencode.py` 完成。当前只注册已实现的 OpenCode，已移除 Claude Code／Pi 的空产品族；新增实现时增加子类与普通入口，不提前建立平行体系。
+
+产品配置消费的优先级为：本次显式调用覆盖；环境中 opencode 范围覆盖 common 范围；配置的特殊路径环境变量覆盖对应命名路径。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 中的路径也相对 OpenLibr 配置目录解析，`OPENCODE_DB=:memory:` 保留原生内存库含义。显式项目目录高于配置的工作目录。请求中的 always-on 文本和消息属于本次调用，不写入全局 JSON。
+
+CLI 入口：`python -m openlibr config` 初始化配置；`python -m openlibr harnesses` 查看注册产品及其选项；`python -m openlibr chat --message "问题"` 通过通用执行器运行。产品选项统一用 `--harness-option NAME=JSON`，由描述符校验，例如 `--harness-option promptMode=replace`。通用 CLI 不再预设 OpenCode 的 prompt-mode、native-config、database 或 permission 参数。全局 `--config` 始终指 OpenLibr JSON；原生文件可在产品选项中以 `configFile` 指定。底层对话入口不代表知识维护活动图所定义的控制流已经实现。
 
 createExecutor 绑定所选产品的普通构造入口和 ContextAssembler；每次 AgentExecutor.run 使用该入口取得本次 Runtime。Agent 只依赖构造函数返回的基类类型，不依赖 OpenCodeRuntime 或 OpenCodeConfig。资源范围在装配时声明，Runtime.run 再负责打开并关闭自己的本次作用域。
 
@@ -430,11 +370,11 @@ Execution 是 `harness/exec/` 内的独立职责，提供 ExecutionEnvironment�
 
 ### 3.2 阶段性材料范围
 
-| 阶段 | 模型可见材料 |
+| 当前活动／条件 | 模型可见材料 |
 | --- | --- |
-| 1—5 | 项目与职责方法、标签、事实记录及其关联、必要原始材料；不含派生正文、标题、cue、摘要、转述和相关会话历史 |
-| 6 | 首次允许加载相关旧派生，附事实与重组结果；先内容后标签 |
-| 7 | 事实、新标签与必要后置认识；先标签后描述 |
+| 事实暂定标签、问题范围发现与标签重组 | 项目与职责方法、标签、事实记录及其关联、必要原始材料；不含派生正文、标题、cue、摘要、转述和相关会话历史 |
+| 重组完成后的派生维护 | 首次允许加载相关旧派生，附事实与重组结果；先内容后标签 |
+| 事实后置维护 | 事实、新标签与必要后置认识；先标签后描述 |
 | 检索 | 可读两类，区分观察与解释，必要时追到事实 |
 
 程序初始化持有全部数据不等于模型可读全部库。阶段范围由程序选择，不给 Tag 添加开关，不让模型自愿决定是否使用“仅事实”参数。
@@ -499,7 +439,7 @@ CLI 的目标包括 DATA 已定义的知识操作及任务结果提交。目前 
 
 读取返回可用数据和定位，修改报告实际结果；格式错误可定位配置项。输出应适合程序消费，以明确状态和退出码区分成功与失败，不要求模型解析装饰性终端文本。外部精确操作不额外经过语义判断；阶段内模型则受其材料与修改范围限制。
 
-第 1 步允许保存入口事实的暂定标签关联；第 2—4 步质疑只提交标记，不再修改关联或重组。之后由流程调度第 5—7 步的实际修改。结果提交成功不等于已经批准全部 graph 写入，不能把初步贴标签扩大为提前完成整轮改组。
+事实暂定标签活动允许保存入口事实的暂定关联；问题范围发现循环中的质疑只提交问题标记，不修改关联或重组。范围检查完成后才能进入标签重组和后置维护，具体转换以 DESIGN 活动图为准。结果提交成功不等于已经批准全部 graph 写入，不能把初步贴标签扩大为提前完成整轮改组。
 
 ### 4.2 两类失败不能混用
 
@@ -595,7 +535,7 @@ Runtime 公共流程的异常退出也必须回收已打开的运行作用域；
 
 ### 4.4 本次调用的提交通道
 
-SubmissionChannel 在要求提交的 AgentExecutor.run 期间启动本机回环 HTTP 服务。它保存当前 invocationId、随机调用凭据、确定性 validator 和最新有效回执；不新增磁盘日志或旁路结果文件。服务随本次调用结束而关闭。
+SubmissionChannel 在要求提交的 AgentExecutor.run 期间启动本机回环 HTTP 服务。它保存当前 invocationId、随机调用凭据、确定性 validator 和最新有效回执；不自行建立提交专用磁盘日志或旁路结果文件。服务随本次调用结束而关闭。DESIGN 第 8 节的统一运行日志只记录状态及所选元数据，不把日志当作回执存储；submit 不开启独立运行记录作用域。
 
 AgentExecutor 把 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 作为本次环境值传给 Runtime.run，不传通道对象。它们不是持久偏好，不写入全局 Config。当前会话调用 `python -m openlibr submit --json '{"result":4}'`，也可用 --file 或 stdin 提交 JSON。
 
@@ -620,17 +560,17 @@ CLI 客户端发送 invocationId 与 payload，通道核对凭据和调用身份
 
 阶段进度及恢复不能仅依赖 4.4 的本次调用临时通道。
 
-先装载常驻上下文，再发送首条用户消息。各职责可以复用同一方法文件，但不默认复用全部历史；阶段 1—5 不续用已读过派生内容的会话，要求“忽略”或删几条消息不等于不可见。
+先装载常驻上下文，再发送首条用户消息。各职责可以复用同一方法文件，但不默认复用全部历史；事实暂定标签、问题范围发现与标签重组活动不续用已读过派生内容的会话，要求“忽略”或删几条消息不等于不可见。
 
 工具往返仍受当前阶段范围约束。压缩或原生启动指令只读一次时，适配必须维持或恢复必需上下文；不能用一份历史摘要假称恢复完整方法和事实。无法在原会话可靠恢复时，用新调用明确装载任务进度。
 
 输入装配状态固定到一次调用；组织或方法变化由后续调用重新装配，不静默替换正在执行的指导。是否中止旧调用及版本校验的实现仍待定。
 
-恢复业务先读程序保存的阶段、标记、待查和已查记录，再组装调用。不能仅凭原生 session id 恢复，也不能把未提交计为检查完成。复用原生会话时发送继续任务消息，不冒称第一条用户消息。阶段 6、7 不回填早期上下文或自动重新扩标记。
+恢复业务先读程序保存的业务活动、标记、待查和已查记录，再组装调用。不能仅凭原生 session id 恢复，也不能把未提交计为检查完成。复用原生会话时发送继续任务消息，不冒称第一条用户消息。派生及事实的后置维护不回填早期上下文或自动重新扩标记。
 
 ## 6. 接入待核验项
 
-对每个 harness 分别核验：原生接入及目标版本；系统／项目指令载体和自动加载范围；材料路径与实际已读内容；首条消息、工具、权限范围；结构化成果与产物定位；错误、中断、压缩和恢复；上下文上限及估算；阶段 1—5 派生过滤和第 6 步首次加载。
+对每个 harness 分别核验：原生接入及目标版本；系统／项目指令载体和自动加载范围；材料路径与实际已读内容；首条消息、工具、权限范围；结构化成果与产物定位；错误、中断、压缩和恢复；上下文上限及估算；标签组织完成前的派生过滤，以及进入派生维护时的首次加载。
 
 尚未确定阶段专用提示词和提交 schema、原生会话复用策略、预算估算、装配记录持久化、重启恢复，以及无法满足阶段范围的 harness 应如何接入。本次调用与回执的基础绑定已实现。这里不假设三种 harness 同一原生协议，也不新增后台通用审查或无限自动修复链。
 
