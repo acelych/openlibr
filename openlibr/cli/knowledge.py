@@ -1,24 +1,43 @@
-"""Agent-facing CLI clients for the invocation-bound task/seek routes."""
+"""Agent-facing CLI clients for the invocation-bound task and query routes."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
 from ..core.experience import JsonValue
+from ..workflows.controller import SubmissionResult, WorkflowError, WorkflowTask
+
+
+class WorkflowClientError(Exception):
+    """A loopback workflow rejection with its command-segment location."""
+
+    def __init__(
+        self, problem: str, *, stage: int | None = None,
+        command: str | None = None, operation: str | None = None,
+    ) -> None:
+        super().__init__(problem)
+        self.stage = stage
+        self.command = command
+        self.operation = operation
 
 
 def _base(environment: dict[str, str]) -> str:
     value = environment.get("OPENLIBR_SUBMISSION_URL")
     if not value:
-        raise ValueError("No workflow invocation is active (missing OPENLIBR_SUBMISSION_URL)")
+        raise WorkflowClientError(
+            "No workflow invocation is active (missing OPENLIBR_SUBMISSION_URL)",
+            command="workflow", operation="request",
+        )
     return value.rstrip("/")
 
 
-def _request(environment: dict[str, str], path: str, *, body: dict | None = None) -> dict:
+def _request(
+    environment: dict[str, str], path: str, *, body: dict | None = None,
+    operation: str,
+) -> dict:
     headers = {
         "Authorization": "Bearer " + environment.get("OPENLIBR_SUBMISSION_TOKEN", ""),
         "Content-Type": "application/json",
@@ -36,26 +55,67 @@ def _request(environment: dict[str, str], path: str, *, body: dict | None = None
         try:
             value = json.load(error)
         except ValueError:
-            value = {"error": "Workflow request rejected"}
-        raise ValueError(value.get("error", "Workflow request rejected")) from error
+            value = {"error": {"problem": "Workflow request rejected"}}
+        detail = value.get("error") if isinstance(value, dict) else None
+        if isinstance(detail, dict):
+            problem = detail.get("problem")
+            if not isinstance(problem, str) or not problem:
+                problem = "Workflow request rejected"
+            raise WorkflowClientError(
+                problem,
+                stage=detail.get("stage") if isinstance(detail.get("stage"), int) else None,
+                command=detail.get("command") if isinstance(detail.get("command"), str) else None,
+                operation=detail.get("operation") if isinstance(detail.get("operation"), str) else operation,
+            ) from error
+        if isinstance(detail, str) and detail:
+            raise WorkflowClientError(
+                detail, command="workflow", operation=operation,
+            ) from error
+        raise WorkflowClientError(
+            "Workflow request rejected", command="workflow", operation=operation,
+        ) from error
     if not isinstance(value, dict):
-        raise ValueError("Invalid workflow response")
+        raise WorkflowClientError(
+            "Invalid workflow response", command="workflow", operation=operation,
+        )
     return value
 
 
-def taskGet(environment: dict[str, str]) -> str:
-    value = _request(environment, "/task")
-    taskId = value.get("taskId")
+def taskGet(environment: dict[str, str]) -> WorkflowTask | SubmissionResult:
+    value = _request(environment, "/task", operation="task --get")
+    raw = value.get("task")
+    if raw is not None and not isinstance(raw, dict):
+        raise WorkflowClientError(
+            "Invalid task response", command="task", operation="task --get",
+        )
+    stateComplete = bool(value.get("stateComplete", False))
+    finished = bool(value.get("finished", False))
+    if raw is None:
+        if not (stateComplete or finished):
+            raise WorkflowClientError(
+                "Workflow returned no current task",
+                command="task", operation="task --get",
+            )
+        return SubmissionResult(
+            "", stateComplete=stateComplete, finished=finished,
+        )
+    try:
+        task = WorkflowTask.fromDict(raw)
+    except (KeyError, TypeError, ValueError) as error:
+        raise WorkflowClientError(
+            f"Invalid task response: {error}",
+            command="task", operation="task --get",
+        ) from error
     taskFile = environment.get("OPENLIBR_TASK_FILE")
-    if taskFile and isinstance(taskId, str) and taskId:
-        Path(taskFile).write_text(taskId, encoding="utf-8")
-    # A completion query has no next task id, but it must not erase the last
+    if taskFile and task.taskId:
+        Path(taskFile).write_text(task.taskId, encoding="utf-8")
+    # A completion query has no task id, but it must not erase the last
     # submitted task: a retry of that final submission still needs the old
     # binding in order to replay the cached result.
-    return str(value.get("text", ""))
+    return task
 
 
-def taskSet(environment: dict[str, str], payload: JsonValue) -> str:
+def taskSet(environment: dict[str, str], payload: JsonValue) -> SubmissionResult:
     taskFile = environment.get("OPENLIBR_TASK_FILE")
     taskId = None
     if taskFile:
@@ -65,7 +125,10 @@ def taskSet(environment: dict[str, str], payload: JsonValue) -> str:
         except FileNotFoundError:
             taskId = None
     if taskId is None:
-        raise ValueError("No task is bound; run task --get before task --set")
+        raise WorkflowClientError(
+            "No task is bound; run task --get before task --set",
+            command="task", operation="task --set",
+        )
     # Keep the submitted task id in the binding file. A transport retry runs
     # the same command again and must replay the old task instead of consuming
     # the task named in a previously received response. The next task is
@@ -75,15 +138,29 @@ def taskSet(environment: dict[str, str], payload: JsonValue) -> str:
         "invocationId": environment.get("OPENLIBR_INVOCATION_ID"),
         "payload": payload,
         "taskId": taskId,
-    })
-    return str(value.get("text", ""))
+    }, operation="task --set")
+    receipt = value.get("receipt")
+    if not isinstance(receipt, dict):
+        raise WorkflowClientError(
+            "Invalid submission response", command="task", operation="task --set",
+        )
+    try:
+        return SubmissionResult.fromDict(receipt)
+    except (KeyError, TypeError, ValueError, WorkflowError) as error:
+        raise WorkflowClientError(
+            f"Invalid submission response: {error}",
+            command="task", operation="task --set",
+        ) from error
 
 
-def seekTags(environment: dict[str, str], tag: str | None = None) -> str:
-    if tag is None:
-        return str(_request(environment, "/seek/tags").get("text", ""))
-    return str(_request(environment, "/seek/tag?name=" + quote(tag)).get("text", ""))
-
-
-def seekExperience(environment: dict[str, str], expId: str) -> str:
-    return str(_request(environment, "/seek/exp?id=" + quote(expId)).get("text", ""))
+def runQuery(environment: dict[str, str], chain: list[dict]) -> dict:
+    value = _request(environment, "/query", body={
+        "invocationId": environment.get("OPENLIBR_INVOCATION_ID"),
+        "chain": chain,
+    }, operation="query")
+    result = value.get("result")
+    if not isinstance(result, dict):
+        raise WorkflowClientError(
+            "Invalid query response", command="query", operation="query",
+        )
+    return result

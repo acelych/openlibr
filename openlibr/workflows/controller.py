@@ -1,9 +1,11 @@
-"""In-memory workflow control plane for update/organize and retrieval.
+"""In-memory workflow control plane with a durable business checkpoint.
 
 The controller owns the current activity/action, task binding, queue, checked
 set, completion record and stage permissions. Knowledge content remains in the
-storage-backed graph. Nothing here is reconstructed from a model's prose, and
-``state.json`` is not used as a recovery source (v1 does not resume).
+storage-backed graph. ``state.json`` carries an explicit business checkpoint;
+the observation fields remain separate and never include the checkpoint or a
+submission payload. A small write-ahead journal makes the three JSONL files and
+the checkpoint recoverable without re-invoking the model.
 """
 
 from __future__ import annotations
@@ -11,7 +13,11 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
 import json
+import os
+import pathlib
+import stat
 from threading import RLock
 from uuid import uuid4
 
@@ -31,9 +37,105 @@ ANSWER = "answer_question"
 
 _ACTIVITY_ORDER = (INITIALIZE, QUESTION, REORGANIZE, RETAG, EDIT_FACTS)
 
+_ACTIONS_BY_ACTIVITY = {
+    INITIALIZE: {"prepare_input", "tag_fact"},
+    QUESTION: {"judge_current"},
+    REORGANIZE: {"reorganize_tags", "edit_derived"},
+    RETAG: {"tag_derived", "tag_facts"},
+    EDIT_FACTS: {"edit_description"},
+    ANSWER: {"compose_answer"},
+}
+
+_UNSET = object()
+
 
 class WorkflowError(Exception):
-    """A workflow request cannot be completed under the current state."""
+    """A workflow request cannot be completed under the current state.
+
+    ``stage`` and ``command`` locate a read-only query segment when the error
+    crossed the loopback channel; ordinary workflow errors leave them unset.
+    """
+
+    def __init__(
+        self, problem: str, *, stage: int | None = None, command: str | None = None,
+    ) -> None:
+        super().__init__(problem)
+        self.stage = stage
+        self.command = command
+
+
+def _hashFile(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _materialManifest(request: "WorkflowRequest") -> list[dict]:
+    """Hash every regular material file without following symlinks."""
+    manifests: list[dict] = []
+    for value in request.materials:
+        root = pathlib.Path(value).expanduser()
+        try:
+            metadata = root.lstat()
+            for parent in root.parents:
+                if stat.S_ISLNK(parent.lstat().st_mode):
+                    raise ValueError(
+                        f"Material path traverses a symbolic link: {parent}"
+                    )
+        except FileNotFoundError as error:
+            raise ValueError(f"Material directory does not exist: {value}") from error
+        if stat.S_ISLNK(metadata.st_mode):
+            raise ValueError(f"Material directory must not be a symbolic link: {value}")
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError(f"Material entry is not a directory: {value}")
+        entries: list[dict] = []
+
+        def walk(directory: pathlib.Path, relative: pathlib.PurePosixPath) -> None:
+            with os.scandir(directory) as iterator:
+                children = sorted(iterator, key=lambda item: item.name)
+            for child in children:
+                childPath = directory / child.name
+                relativePath = relative / child.name
+                childMetadata = childPath.lstat()
+                if stat.S_ISLNK(childMetadata.st_mode):
+                    raise ValueError(
+                        f"Material contains a symbolic link, refusing to read it: {childPath}"
+                    )
+                if stat.S_ISDIR(childMetadata.st_mode):
+                    walk(childPath, relativePath)
+                elif stat.S_ISREG(childMetadata.st_mode):
+                    entries.append({
+                        "path": relativePath.as_posix(),
+                        "size": childMetadata.st_size,
+                        "sha256": _hashFile(childPath),
+                    })
+                else:
+                    raise ValueError(
+                        f"Material contains an unsupported non-file entry: {childPath}"
+                    )
+
+        walk(root, pathlib.PurePosixPath())
+        manifests.append({"path": str(value), "entries": entries})
+    return manifests
+
+
+def _requestKey(request: "WorkflowRequest", manifest: list[dict]) -> str:
+    payload = {
+        "operation": request.operation,
+        "text": request.text,
+        "materials": manifest,
+        "mergeIds": list(request.mergeIds),
+        "question": request.question,
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def requestKey(request: "WorkflowRequest") -> str:
+    """Stable identity for "the same request" across a crash/retry."""
+    return _requestKey(request, _materialManifest(request))
 
 
 @dataclass(frozen=True)
@@ -56,6 +158,15 @@ class WorkflowRequest:
         if self.operation == "ask" and not (self.question or "").strip():
             raise ValueError("ask requires a nonempty question")
 
+    def toDict(self) -> dict:
+        return {
+            "operation": self.operation,
+            "text": self.text,
+            "materials": list(self.materials),
+            "mergeIds": list(self.mergeIds),
+            "question": self.question,
+        }
+
 
 @dataclass(frozen=True)
 class WorkflowTask:
@@ -67,6 +178,20 @@ class WorkflowTask:
     example: dict | None = None
     details: tuple[str, ...] = ()
 
+    def toDict(self) -> dict:
+        return {
+            "taskId": self.taskId, "activity": self.activity, "action": self.action,
+            "itemId": self.itemId, "instruction": self.instruction,
+            "example": deepcopy(self.example), "details": list(self.details),
+        }
+
+    @classmethod
+    def fromDict(cls, value: dict) -> "WorkflowTask":
+        return cls(
+            value["taskId"], value["activity"], value["action"], value.get("itemId"),
+            value["instruction"], value.get("example"), tuple(value.get("details", ())),
+        )
+
 
 @dataclass(frozen=True)
 class SubmissionResult:
@@ -75,25 +200,112 @@ class SubmissionResult:
     ``stateComplete`` means this business state's work is done. ``finished``
     is reserved for a caller that has already crossed the final state boundary;
     a cached replay returns the original receipt verbatim and must not merge in
-    the controller's later ``finished`` value.
+    the controller's later ``finished`` value. ``nextTask`` is the actual task
+    snapshot selected when this submission was consumed, so a replay is not
+    affected by later task changes and survives checkpoint recovery.
     """
 
     text: str
     stateComplete: bool = False
     finished: bool = False
-    nextTaskId: str | None = None
+    nextTask: WorkflowTask | None = None
+
+    @property
+    def nextTaskId(self) -> str | None:
+        return self.nextTask.taskId if self.nextTask is not None else None
+
+    def toDict(self) -> dict:
+        return {
+            "text": self.text, "stateComplete": self.stateComplete,
+            "finished": self.finished,
+            "nextTask": self.nextTask.toDict() if self.nextTask is not None else None,
+        }
+
+    @classmethod
+    def fromDict(cls, value: dict) -> "SubmissionResult":
+        nextTask = value.get("nextTask")
+        if nextTask is not None and not isinstance(nextTask, dict):
+            raise WorkflowError("Checkpoint receipt.nextTask must be an object or null")
+        return cls(
+            value["text"], value.get("stateComplete", False),
+            value.get("finished", False),
+            WorkflowTask.fromDict(nextTask) if nextTask is not None else None,
+        )
+
+
+def _parseKnowledge(
+    snapshot: dict,
+) -> tuple[set[str], set[str], set[str], dict[str, set[str]], dict[str, str]]:
+    if (
+        not isinstance(snapshot, dict)
+        or set(snapshot) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
+        or any(not isinstance(value, str) for value in snapshot.values())
+    ):
+        raise ValueError("Knowledge snapshot is invalid")
+    known: set[str] = set()
+    facts: set[str] = set()
+    derived: set[str] = set()
+    associations: dict[str, set[str]] = {}
+    tags: dict[str, str] = {}
+    for line in snapshot["tag.jsonl"].splitlines():
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if not isinstance(record, dict) or len(record) != 1:
+            raise ValueError("Knowledge record is invalid")
+        tagId, body = next(iter(record.items()))
+        if not isinstance(tagId, str) or not tagId:
+            raise ValueError("Knowledge record is invalid")
+        if tagId in tags:
+            raise ValueError("Duplicate knowledge id")
+        if not isinstance(body, dict) or set(body) != {"name"}:
+            raise ValueError("Tag record is invalid")
+        name = body["name"]
+        if not isinstance(name, str) or not name:
+            raise ValueError("Tag record is invalid")
+        tags[tagId] = name
+    for name in ("fact.jsonl", "deriv.jsonl"):
+        for line in snapshot[name].splitlines():
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            if not isinstance(record, dict) or len(record) != 1:
+                raise ValueError("Knowledge record is invalid")
+            expId, body = next(iter(record.items()))
+            if not isinstance(expId, str) or not isinstance(body, dict):
+                raise ValueError("Knowledge record is invalid")
+            if expId in known or expId in tags:
+                raise ValueError("Duplicate knowledge id")
+            known.add(expId)
+            if "facts" in body:
+                facts.add(expId)
+            else:
+                derived.add(expId)
+            tagItems = body.get("tagAsso", [])
+            current = associations.setdefault(expId, set())
+            if isinstance(tagItems, list):
+                for item in tagItems:
+                    if isinstance(item, dict) and isinstance(item.get("tag"), str):
+                        current.add(item["tag"])
+    return known, facts, derived, associations, tags
 
 
 class WorkflowController:
-    def __init__(self, library: KnowledgeLibrary, request: WorkflowRequest) -> None:
+    def __init__(
+        self, library: KnowledgeLibrary, request: WorkflowRequest, *,
+        persist=None, baseVersion: str | None | object = _UNSET,
+        checkpointKey: str | None = None,
+    ) -> None:
         self.library = library
         self.request = request
         self._lock = RLock()
         self._task: WorkflowTask | None = None
         self._completed: dict[str, SubmissionResult] = {}
         self._completedPayloads: dict[str, str] = {}
+        self._completedActions: dict[str, str] = {}
         self._counter = 0
         self._stateComplete = False
+        self._stateEndConfirmed = False
         self._finished = False
         self._entryQueue: deque[str] = deque()
         self._entryIds: list[str] = []
@@ -108,6 +320,23 @@ class WorkflowController:
         self._currentItem: str | None = None
         self._derivedVisible = False
         self._answer: dict | None = None
+        self._activity: str | None = None
+        self._action: str | None = None
+        self._persist = persist if persist is not None else (lambda checkpoint: None)
+        self._baseVersion = (
+            library.version() if baseVersion is _UNSET else baseVersion
+        )
+        self._knownKnowledge = library.contents()
+        self._baseKnowledge = deepcopy(self._knownKnowledge)
+        self._materialManifest = _materialManifest(request)
+        self._key = _requestKey(request, self._materialManifest)
+        if checkpointKey is not None and checkpointKey != self._key:
+            raise WorkflowError(
+                "Material inputs changed after the request identity was computed"
+            )
+        self._commit: dict | None = None
+        self._finalize: dict | None = None
+        self._faulted = False
         self._start()
 
     # ------------------------------------------------------------------ state
@@ -124,6 +353,15 @@ class WorkflowController:
         return self._stateComplete
 
     @property
+    def stateEndConfirmed(self) -> bool:
+        return self._stateEndConfirmed
+
+    @property
+    def faulted(self) -> bool:
+        with self._lock:
+            return self._faulted
+
+    @property
     def finished(self) -> bool:
         return self._finished
 
@@ -134,6 +372,14 @@ class WorkflowController:
     @property
     def answer(self) -> dict | None:
         return deepcopy(self._answer)
+
+    @property
+    def baseVersion(self) -> str | None:
+        return self._baseVersion
+
+    @property
+    def checkpointKey(self) -> str:
+        return self._key
 
     def counts(self) -> dict[str, int]:
         return {
@@ -190,13 +436,573 @@ class WorkflowController:
             },
         )
 
+    # ------------------------------------------------------------- checkpoint
+    def _controllerState(self) -> dict:
+        return {
+            "activity": self._activity,
+            "action": self._action,
+            "task": self._task.toDict() if self._task is not None else None,
+            "completed": {
+                taskId: result.toDict() for taskId, result in self._completed.items()
+            },
+            "completedPayloads": dict(self._completedPayloads),
+            "completedActions": dict(self._completedActions),
+            "counter": self._counter,
+            "stateComplete": self._stateComplete,
+            "stateEndConfirmed": self._stateEndConfirmed,
+            "finished": self._finished,
+            "entryQueue": list(self._entryQueue),
+            "entryIds": list(self._entryIds),
+            "pending": list(self._pending),
+            "pendingMembers": sorted(self._pendingMembers),
+            "checked": sorted(self._checked),
+            "marked": list(self._marked),
+            "markedSet": sorted(self._markedSet),
+            "markedReasons": {key: list(value) for key, value in self._markedReasons.items()},
+            "affectedFacts": sorted(self._affectedFacts),
+            "derivedScope": sorted(self._derivedScope),
+            "reservedResourceIds": sorted(self.library.graph.reservedResourceIds()),
+            "currentItem": self._currentItem,
+            "derivedVisible": self._derivedVisible,
+            "answer": deepcopy(self._answer),
+        }
+
+    def _restoreController(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            raise WorkflowError("Checkpoint controller state is invalid")
+
+        def requireBool(name: str) -> bool:
+            value = state.get(name, False)
+            if not isinstance(value, bool):
+                raise WorkflowError(f"Checkpoint field {name} must be a boolean")
+            return value
+
+        def requireStrings(name: str) -> list[str]:
+            value = state.get(name, [])
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise WorkflowError(f"Checkpoint field {name} must be a string array")
+            return list(value)
+
+        def optionalString(name: str) -> str | None:
+            value = state.get(name)
+            if value is not None and not isinstance(value, str):
+                raise WorkflowError(f"Checkpoint field {name} must be text or null")
+            return value
+
+        task = state.get("task")
+        if task is not None:
+            if not isinstance(task, dict):
+                raise WorkflowError("Checkpoint task must be an object or null")
+            for name in ("taskId", "activity", "action", "instruction"):
+                if not isinstance(task.get(name), str) or not task[name]:
+                    raise WorkflowError(f"Checkpoint task.{name} must be nonempty text")
+            itemId = task.get("itemId")
+            if itemId is not None and not isinstance(itemId, str):
+                raise WorkflowError("Checkpoint task.itemId must be text or null")
+            if task.get("example") is not None and not isinstance(task.get("example"), dict):
+                raise WorkflowError("Checkpoint task.example must be an object or null")
+            details = task.get("details", [])
+            if not isinstance(details, list) or any(not isinstance(item, str) for item in details):
+                raise WorkflowError("Checkpoint task.details must be a string array")
+            self._task = WorkflowTask.fromDict(task)
+        else:
+            self._task = None
+
+        completed = state.get("completed", {})
+        if not isinstance(completed, dict):
+            raise WorkflowError("Checkpoint completed receipts must be an object")
+        restored: dict[str, SubmissionResult] = {}
+        for taskId, value in completed.items():
+            if not isinstance(taskId, str) or not isinstance(value, dict):
+                raise WorkflowError("Checkpoint receipt is invalid")
+            text = value.get("text")
+            if not isinstance(text, str):
+                raise WorkflowError("Checkpoint receipt.text must be text")
+            stateComplete = value.get("stateComplete", False)
+            finished = value.get("finished", False)
+            if not isinstance(stateComplete, bool) or not isinstance(finished, bool):
+                raise WorkflowError("Checkpoint receipt flags must be booleans")
+            if "nextTask" not in value and "nextTaskId" in value:
+                raise WorkflowError(
+                    "Checkpoint receipt has no next task snapshot; run task --get again"
+                )
+            restored[taskId] = SubmissionResult.fromDict(value)
+        self._completed = restored
+
+        payloads = state.get("completedPayloads", {})
+        if not isinstance(payloads, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in payloads.items()
+        ):
+            raise WorkflowError("Checkpoint canonical payloads are invalid")
+        self._completedPayloads = dict(payloads)
+        actions = state.get("completedActions", {})
+        if not isinstance(actions, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in actions.items()
+        ):
+            raise WorkflowError("Checkpoint completed actions are invalid")
+        if set(actions) - set(restored):
+            raise WorkflowError("Checkpoint completed actions reference unknown tasks")
+        self._completedActions = dict(actions)
+
+        counter = state.get("counter", 0)
+        if type(counter) is not int or counter < 0:
+            raise WorkflowError("Checkpoint counter must be a nonnegative integer")
+        self._counter = counter
+        self._stateComplete = requireBool("stateComplete")
+        self._stateEndConfirmed = requireBool("stateEndConfirmed")
+        self._finished = requireBool("finished")
+        self._entryQueue = deque(requireStrings("entryQueue"))
+        self._entryIds = requireStrings("entryIds")
+        self._pending = deque(requireStrings("pending"))
+        self._pendingMembers = set(requireStrings("pendingMembers"))
+        self._checked = set(requireStrings("checked"))
+        self._marked = requireStrings("marked")
+        self._markedSet = set(requireStrings("markedSet"))
+        reasons = state.get("markedReasons", {})
+        if not isinstance(reasons, dict) or any(
+            not isinstance(key, str)
+            or not isinstance(value, list)
+            or any(not isinstance(item, str) for item in value)
+            for key, value in reasons.items()
+        ):
+            raise WorkflowError("Checkpoint marked reasons are invalid")
+        self._markedReasons = {key: list(value) for key, value in reasons.items()}
+        self._affectedFacts = set(requireStrings("affectedFacts"))
+        self._derivedScope = set(requireStrings("derivedScope"))
+        self._reservedResourceIds = requireStrings("reservedResourceIds")
+        self._applyReservations()
+        self._currentItem = optionalString("currentItem")
+        self._derivedVisible = requireBool("derivedVisible")
+        self._answer = deepcopy(state.get("answer"))
+        if self._answer is not None and not isinstance(self._answer, dict):
+            raise WorkflowError("Checkpoint answer must be an object or null")
+        self._activity = optionalString("activity")
+        self._action = optionalString("action")
+        self._validateRestoredState()
+
+    def _validateRestoredState(self) -> None:
+        activity, action = self._activity, self._action
+        if activity not in _ACTIONS_BY_ACTIVITY:
+            raise WorkflowError("Checkpoint activity is invalid")
+        if action not in _ACTIONS_BY_ACTIVITY[activity]:
+            raise WorkflowError("Checkpoint activity/action pair is invalid")
+        if self._task is not None:
+            if self._task.activity != activity or self._task.action != action:
+                raise WorkflowError("Checkpoint task does not match activity/action")
+            if self._stateComplete or self._finished:
+                raise WorkflowError("Checkpoint completed state must not have a task")
+        elif not self._stateComplete and not self._finished:
+            raise WorkflowError("Checkpoint has no current task and no completion record")
+        if self._finished and not self._stateComplete:
+            raise WorkflowError("Checkpoint finished state must also be complete")
+        if self._stateEndConfirmed and not self._stateComplete:
+            raise WorkflowError("Checkpoint end confirmation requires state completion")
+        if activity == QUESTION and self._task is not None:
+            if self._currentItem != self._task.itemId:
+                raise WorkflowError("Checkpoint current question item does not match task")
+        if activity == REORGANIZE:
+            expectedDerivedVisible = action == "edit_derived"
+        else:
+            expectedDerivedVisible = activity in {RETAG, EDIT_FACTS, ANSWER}
+        if self._derivedVisible != expectedDerivedVisible:
+            raise WorkflowError(
+                "Checkpoint derived visibility does not match activity/action"
+            )
+        if self._markedSet != set(self._marked):
+            raise WorkflowError("Checkpoint marked tags are inconsistent")
+        self._validateFinishedState()
+        self._validateScopes()
+
+    def _validateFinishedState(self) -> None:
+        if self._finished:
+            if self._activity == EDIT_FACTS:
+                if self._action != "edit_description":
+                    raise WorkflowError(
+                        "Checkpoint finished before final fact description maintenance"
+                    )
+            elif self._activity == ANSWER:
+                if self._action != "compose_answer":
+                    raise WorkflowError(
+                        "Checkpoint finished before compose_answer"
+                    )
+            else:
+                raise WorkflowError("Checkpoint finished before its final state")
+        if self._activity == ANSWER and self._stateComplete:
+            self._validateAnswer()
+
+    def _validateAnswer(self) -> None:
+        answer = self._answer
+        if not isinstance(answer, dict) or set(answer) != {"abstract", "reference"}:
+            raise WorkflowError("Checkpoint answer is invalid")
+        if not isinstance(answer["abstract"], str) or not isinstance(answer["reference"], list):
+            raise WorkflowError("Checkpoint answer is invalid")
+        for item in answer["reference"]:
+            if (
+                not isinstance(item, dict)
+                or set(item) != {"id", "title", "cue"}
+                or any(not isinstance(item[key], str) for key in ("id", "title", "cue"))
+            ):
+                raise WorkflowError("Checkpoint answer reference is invalid")
+
+    def _validateScopes(self) -> None:
+        entry = set(self._entryIds)
+        checked = set(self._checked)
+        if self._activity in {INITIALIZE, ANSWER}:
+            expectedAffected = set()
+        elif self._activity == QUESTION:
+            expectedAffected = entry
+        else:
+            expectedAffected = entry | checked
+        if set(self._affectedFacts) != expectedAffected:
+            raise WorkflowError("Checkpoint affected facts are inconsistent")
+        if (
+            self._activity in {INITIALIZE, QUESTION, ANSWER}
+            or (self._activity == REORGANIZE and self._action == "reorganize_tags")
+        ):
+            if self._derivedScope:
+                raise WorkflowError("Checkpoint derived scope is not open in this stage")
+            return
+        snapshot = getattr(self, "_restoreKnowledge", None)
+        if not isinstance(snapshot, dict):
+            raise WorkflowError("Checkpoint derived scope cannot be verified")
+        base = self._baseKnowledge
+        if not isinstance(base, dict):
+            raise WorkflowError("Checkpoint base knowledge is invalid")
+        try:
+            baseKnown, _baseFacts, baseDerived, baseAssociations, _baseTags = (
+                _parseKnowledge(base)
+            )
+            (
+                currentKnown, _currentFacts, currentDerived,
+                _currentAssociations, currentTags,
+            ) = _parseKnowledge(snapshot)
+        except ValueError as error:
+            raise WorkflowError("Checkpoint knowledge snapshot is invalid") from error
+        if not entry | checked <= currentKnown:
+            raise WorkflowError("Checkpoint fact scope references unknown experiences")
+        if set(self._affectedFacts) - currentKnown:
+            raise WorkflowError("Checkpoint affected facts reference unknown experiences")
+        payloadTags: dict[str, set[str]] = {}
+        for taskId in self._completed:
+            action = self._completedActions.get(taskId)
+            payload = self._completedPayloads.get(taskId)
+            if payload is None:
+                continue
+            try:
+                body = json.loads(payload)
+            except ValueError as error:
+                raise WorkflowError("Checkpoint completed payload is invalid") from error
+            if not isinstance(body, dict):
+                raise WorkflowError("Checkpoint completed payload is invalid")
+            if action is None:
+                # Older checkpoints may not record the action. Reconstruct
+                # conservatively from shape; this can only widen the allowed
+                # historical scope, never grant it to an unknown derived id.
+                if isinstance(body.get("expId"), str) and "connect" in body:
+                    self._applyTagFact(payloadTags, body)
+                elif isinstance(body.get("changes"), list):
+                    self._applyReorganize(payloadTags, body)
+            elif action == "tag_fact":
+                self._applyTagFact(payloadTags, body)
+            elif action == "reorganize_tags":
+                self._applyReorganize(payloadTags, body)
+        namesToIds = {name: tagId for tagId, name in currentTags.items()}
+        allowedTagIds = {
+            namesToIds[name] for name in self._marked if name in namesToIds
+        }
+        for expId in self._affectedFacts:
+            allowedTagIds.update(baseAssociations.get(expId, set()))
+            allowedTagIds.update(
+                namesToIds[name]
+                for name in payloadTags.get(expId, set())
+                if name in namesToIds
+            )
+        allowed = {
+            expId for expId in baseDerived
+            if baseAssociations.get(expId, set()) & allowedTagIds
+        }
+        allowed.update(currentDerived - baseDerived)
+        if not set(self._derivedScope) <= currentDerived:
+            raise WorkflowError("Checkpoint derived scope references unknown experiences")
+        if not set(self._derivedScope) <= allowed:
+            raise WorkflowError("Checkpoint derived scope exceeds the current round")
+
+    @staticmethod
+    def _applyTagFact(factTags: dict[str, set[str]], body: dict) -> None:
+        expId = body.get("expId")
+        if not isinstance(expId, str):
+            return
+        current = factTags.setdefault(expId, set())
+        connect = body.get("connect", [])
+        if isinstance(connect, list):
+            for item in connect:
+                if isinstance(item, dict) and isinstance(item.get("tag"), str):
+                    current.add(item["tag"])
+
+    @staticmethod
+    def _applyReorganize(factTags: dict[str, set[str]], body: dict) -> None:
+        changes = body.get("changes", [])
+        if not isinstance(changes, list):
+            return
+        for change in changes:
+            if not isinstance(change, dict) or not isinstance(change.get("expId"), str):
+                continue
+            current = factTags.setdefault(change["expId"], set())
+            detach = change.get("detach", [])
+            if isinstance(detach, list):
+                current.difference_update(name for name in detach if isinstance(name, str))
+            for key in ("connect", "revise"):
+                items = change.get(key, [])
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("tag"), str):
+                        current.add(item["tag"])
+
+    def _checkpointData(
+        self, pending=_UNSET, *, controller=_UNSET, knowledge=_UNSET,
+    ) -> dict:
+        if pending is _UNSET:
+            pendingValue = None
+            pendingKnowledge = self._knownKnowledge
+        else:
+            pendingValue = deepcopy(pending)
+            pendingKnowledge = (
+                pendingValue["beforeKnowledge"] if pendingValue is not None
+                else self._knownKnowledge
+            )
+        return {
+            "schemaVersion": 1,
+            "key": self._key,
+            "libraryRoot": str(self.library.root),
+            "request": self.request.toDict(),
+            "materialManifest": deepcopy(self._materialManifest),
+            "baseVersion": self._baseVersion,
+            "baseKnowledge": deepcopy(self._baseKnowledge),
+            "knowledge": deepcopy(
+                pendingKnowledge if knowledge is _UNSET else knowledge
+            ),
+            "controller": (
+                self._controllerState() if controller is _UNSET else deepcopy(controller)
+            ),
+            "pending": pendingValue,
+            "finalize": deepcopy(self._finalize),
+            "commit": deepcopy(self._commit),
+        }
+
+    def checkpoint(self) -> dict:
+        with self._lock:
+            return self._checkpointData()
+
+    def _persistCheckpoint(self, pending=_UNSET, *, controller=_UNSET, knowledge=_UNSET) -> None:
+        if self._faulted:
+            raise WorkflowError("Checkpoint can no longer be persisted in this process")
+        checkpoint = self._checkpointData(
+            pending, controller=controller, knowledge=knowledge,
+        )
+        self._persist(checkpoint)
+
+    def _applyReservations(self) -> None:
+        self.library.graph.reserveResourceIds(
+            getattr(self, "_reservedResourceIds", ())
+        )
+
+    def _reserveKnowledgeIds(self, snapshot) -> None:
+        if not isinstance(snapshot, dict):
+            return
+        ids: set[str] = set()
+        for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"):
+            text = snapshot.get(name)
+            if not isinstance(text, str):
+                continue
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and len(record) == 1:
+                    resourceId = next(iter(record))
+                    if isinstance(resourceId, str) and resourceId:
+                        ids.add(resourceId)
+        self.library.graph.reserveResourceIds(ids)
+
+    def _ensureUsable(self) -> None:
+        if self._faulted:
+            raise WorkflowError(
+                "Workflow checkpoint is incomplete; retry after recovery"
+            )
+
+    def _assertKnownKnowledge(self) -> None:
+        if self.library.contents() != self._knownKnowledge:
+            raise WorkflowError(
+                "Knowledge files changed outside this checkpoint; refusing to continue"
+            )
+
+    @classmethod
+    def recover(
+        cls, library: KnowledgeLibrary, request: WorkflowRequest, checkpoint: dict, *,
+        persist=None, checkpointKey: str | None = None,
+    ) -> "WorkflowController":
+        if not isinstance(checkpoint, dict):
+            raise WorkflowError("Workflow checkpoint is invalid")
+        if checkpoint.get("schemaVersion") != 1:
+            raise WorkflowError("Unsupported workflow checkpoint version")
+        if not isinstance(checkpoint.get("key"), str) or not checkpoint["key"]:
+            raise WorkflowError("Workflow checkpoint has no request identity")
+        if not isinstance(checkpoint.get("request"), dict):
+            raise WorkflowError("Workflow checkpoint has no request record")
+        if not isinstance(checkpoint.get("controller"), dict):
+            raise WorkflowError("Workflow checkpoint has no controller state")
+        expectedKnowledge = checkpoint.get("knowledge")
+        if (
+            not isinstance(expectedKnowledge, dict)
+            or set(expectedKnowledge) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
+            or any(not isinstance(value, str) for value in expectedKnowledge.values())
+        ):
+            raise WorkflowError("Workflow checkpoint knowledge snapshot is invalid")
+        if not isinstance(checkpoint.get("materialManifest"), list):
+            raise WorkflowError("Workflow checkpoint has no material manifest")
+        if checkpoint.get("pending") is not None and not isinstance(checkpoint["pending"], dict):
+            raise WorkflowError("Workflow checkpoint journal is invalid")
+        if checkpoint.get("finalize") is not None and not isinstance(checkpoint["finalize"], dict):
+            raise WorkflowError("Workflow checkpoint finalization record is invalid")
+        if checkpoint.get("commit") is not None and not isinstance(checkpoint["commit"], dict):
+            raise WorkflowError("Workflow checkpoint commit record is invalid")
+        if checkpoint.get("libraryRoot") != str(library.root):
+            raise WorkflowError("Checkpoint belongs to a different knowledge library")
+        if checkpoint.get("request") != request.toDict():
+            raise WorkflowError(
+                "A different request has an unfinished checkpoint; refusing to overwrite it"
+            )
+        try:
+            manifest = _materialManifest(request)
+        except (OSError, ValueError) as error:
+            raise WorkflowError(
+                "Checkpoint input materials are unavailable or invalid"
+            ) from error
+        currentKey = _requestKey(request, manifest)
+        if checkpoint.get("key") != currentKey:
+            raise WorkflowError(
+                "Checkpoint material inputs changed; refusing to recover"
+            )
+        if checkpoint.get("materialManifest") != manifest:
+            raise WorkflowError(
+                "Checkpoint material manifest changed; refusing to recover"
+            )
+        if checkpointKey is not None and checkpointKey != currentKey:
+            raise WorkflowError("Checkpoint belongs to a different request identity")
+        if checkpoint.get("baseVersion") != library.version():
+            raise WorkflowError(
+                "Knowledge library Git version changed outside the checkpoint"
+            )
+
+        controller = cls.__new__(cls)
+        controller.library = library
+        controller.request = request
+        controller._lock = RLock()
+        controller._persist = persist if persist is not None else (lambda value: None)
+        controller._baseVersion = checkpoint.get("baseVersion")
+        controller._baseKnowledge = deepcopy(
+            checkpoint.get("baseKnowledge", expectedKnowledge)
+        )
+        controller._knownKnowledge = deepcopy(expectedKnowledge)
+        controller._materialManifest = deepcopy(manifest)
+        controller._key = currentKey
+        controller._commit = deepcopy(checkpoint.get("commit"))
+        controller._finalize = deepcopy(checkpoint.get("finalize"))
+        controller._faulted = False
+        pending = checkpoint.get("pending")
+        restoreKnowledge = expectedKnowledge
+        if isinstance(pending, dict) and isinstance(pending.get("desiredKnowledge"), dict):
+            restoreKnowledge = pending["desiredKnowledge"]
+        controller._restoreKnowledge = deepcopy(restoreKnowledge)
+        try:
+            controller._restoreController(checkpoint.get("controller"))
+        except (KeyError, TypeError, ValueError) as error:
+            raise WorkflowError("Workflow checkpoint controller state is invalid") from error
+
+        if pending is not None:
+            controller._recoverPending(pending)
+        else:
+            expected = checkpoint.get("knowledge")
+            if expected != library.contents():
+                raise WorkflowError(
+                    "Knowledge files changed outside the checkpoint; refusing to recover"
+                )
+            controller._knownKnowledge = deepcopy(expected)
+        # The caller may have opened the library before acquiring its writer
+        # lock; recovery must expose the current persisted graph.
+        library.reload()
+        controller._applyReservations()
+        controller._reserveKnowledgeIds(controller._baseKnowledge)
+        controller._reserveKnowledgeIds(expectedKnowledge)
+        for key in ("beforeKnowledge", "desiredKnowledge"):
+            if isinstance(pending, dict):
+                controller._reserveKnowledgeIds(pending.get(key))
+        return controller
+
+    def _recoverPending(self, pending: dict) -> None:
+        if not isinstance(pending, dict):
+            raise WorkflowError("Checkpoint journal is invalid")
+        before = pending.get("beforeKnowledge")
+        desired = pending.get("desiredKnowledge")
+        if not isinstance(before, dict) or not isinstance(desired, dict):
+            raise WorkflowError("Checkpoint journal has no knowledge snapshots")
+        knowledgeFiles = {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
+        if set(before) != knowledgeFiles or set(desired) != knowledgeFiles:
+            raise WorkflowError("Checkpoint journal knowledge snapshot is invalid")
+        current = self.library.contents()
+        for name in before:
+            if current[name] not in (before[name], desired[name]):
+                raise WorkflowError(
+                    "Knowledge files changed outside the checkpoint; refusing to recover"
+                )
+        if current != desired:
+            self.library.install(desired)
+            self.library.reload()
+        self._restoreController(pending["desired"])
+        self._knownKnowledge = deepcopy(desired)
+        self._faulted = False
+        self._persistCheckpoint(None)
+
+    def prepareFinalize(self, result: dict) -> None:
+        with self._lock:
+            self._ensureUsable()
+            self._assertKnownKnowledge()
+            if not self._finished:
+                raise WorkflowError("Workflow is not finished")
+            self._finalize = {
+                "baseVersion": self._baseVersion,
+                "baseKnowledge": deepcopy(self._baseKnowledge),
+                "snapshot": deepcopy(self._knownKnowledge),
+                "reservedResourceIds": sorted(
+                    self.library.graph.reservedResourceIds()
+                ),
+                "message": f"openlibr {self.request.operation}: {self._key[:12]}",
+                "result": deepcopy(result),
+            }
+            self._persistCheckpoint()
+
+    def recordCommit(self, marker: dict) -> None:
+        with self._lock:
+            self._ensureUsable()
+            self._commit = {**deepcopy(marker), "committed": True}
+            self._persistCheckpoint()
+
     # --------------------------------------------------------------- task I/O
     def task(self) -> WorkflowTask | None:
         with self._lock:
+            self._ensureUsable()
             return self._task
 
     def submit(self, payload: object, taskId: str | None = None) -> SubmissionResult:
         with self._lock:
+            self._ensureUsable()
+            self._assertKnownKnowledge()
             if not isinstance(payload, dict):
                 raise ValueError("任务答案必须是 JSON 对象")
             canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
@@ -219,29 +1025,140 @@ class WorkflowController:
                 raise WorkflowError(
                     "Submission is not bound to the current task; run task --get"
                 )
+            return self._transaction(task, payload, canonical)
+
+    def _transaction(self, task: WorkflowTask, payload: dict, canonical: str) -> SubmissionResult:
+        self._assertKnownKnowledge()
+        before = self._checkpointData()
+        beforeKnowledge = before["knowledge"]
+        beforeCanonical = self.library.serialize()
+        try:
             result = self._apply(task, payload)
+        except BaseException:
+            try:
+                self.library.reload()
+                self._restoreKnowledge = deepcopy(beforeKnowledge)
+                self._restoreController(before["controller"])
+                self._knownKnowledge = deepcopy(beforeKnowledge)
+            except BaseException:
+                self._faulted = True
+            raise
+        try:
+            afterCanonical = self.library.serialize()
+            # Preserve untouched raw files exactly. Canonical text is installed
+            # only for files whose graph representation actually changed.
+            desiredKnowledge = {
+                name: (
+                    afterCanonical[name]
+                    if afterCanonical[name] != beforeCanonical[name]
+                    else beforeKnowledge[name]
+                )
+                for name in beforeKnowledge
+            }
+            desiredController = self._controllerState()
+            desiredController["completed"] = {
+                **desiredController["completed"], task.taskId: result.toDict(),
+            }
+            desiredController["completedPayloads"] = {
+                **desiredController["completedPayloads"], task.taskId: canonical,
+            }
+            desiredController["completedActions"] = {
+                **desiredController["completedActions"], task.taskId: task.action,
+            }
+            journal = {
+                "taskId": task.taskId,
+                "payload": canonical,
+                "before": before["controller"],
+                "beforeKnowledge": deepcopy(beforeKnowledge),
+                "desired": desiredController,
+                "desiredKnowledge": deepcopy(desiredKnowledge),
+            }
+            self._persistCheckpoint(journal)
+        except BaseException:
+            try:
+                self.library.reload()
+                self._restoreKnowledge = deepcopy(beforeKnowledge)
+                self._restoreController(before["controller"])
+                self._knownKnowledge = deepcopy(beforeKnowledge)
+            except BaseException:
+                self._faulted = True
+            raise
+        try:
+            current = self.library.contents()
+        except BaseException:
+            self._faulted = True
+            raise
+        if current != journal["beforeKnowledge"]:
+            self._faulted = True
+            raise WorkflowError(
+                "Knowledge files changed outside this checkpoint; refusing to install"
+            )
+        try:
+            if journal["desiredKnowledge"] != journal["beforeKnowledge"]:
+                self.library.install(journal["desiredKnowledge"])
+        except BaseException:
+            self._faulted = True
+            raise
+        try:
+            # Persist the post-install checkpoint from the desired value, not
+            # from a receipt that has already entered live controller memory.
+            self._persistCheckpoint(
+                None, controller=desiredController, knowledge=desiredKnowledge,
+            )
+        except BaseException:
+            self._faulted = True
+            raise
+        try:
+            self._knownKnowledge = deepcopy(desiredKnowledge)
             self._completed[task.taskId] = result
             self._completedPayloads[task.taskId] = canonical
-            return result
+            self._completedActions[task.taskId] = task.action
+        except BaseException:
+            self._faulted = True
+            raise
+        return result
 
-    def advanceState(self) -> bool:
-        """Cross a state boundary after its work record and agent end agree."""
+    def confirmStateEnd(self) -> None:
+        """Record that the Agent for a completed state ended normally."""
         with self._lock:
+            self._ensureUsable()
+            self._assertKnownKnowledge()
             if not self._stateComplete:
                 raise WorkflowError("Current state has no completion record")
+            if self._finished:
+                return
+            self._stateEndConfirmed = True
+            self._persistCheckpoint()
+
+    def advanceState(self) -> bool:
+        """Cross a state boundary after its work and normal Agent end agree."""
+        with self._lock:
+            self._ensureUsable()
+            self._assertKnownKnowledge()
+            if not self._stateComplete:
+                raise WorkflowError("Current state has no completion record")
+            if not self._stateEndConfirmed:
+                raise WorkflowError(
+                    "Current state completion is not confirmed by a normal Agent end"
+                )
             if self._finished:
                 return False
             if self._activity == ANSWER:
                 self._finished = True
                 self._task = None
+                self._stateEndConfirmed = False
+                self._persistCheckpoint()
                 return False
             index = _ACTIVITY_ORDER.index(self._activity)
             if index + 1 >= len(_ACTIVITY_ORDER):
                 self._finished = True
                 self._task = None
+                self._stateEndConfirmed = False
+                self._persistCheckpoint()
                 return False
             self._activity = _ACTIVITY_ORDER[index + 1]
             self._stateComplete = False
+            self._stateEndConfirmed = False
             if self._activity == QUESTION:
                 self._beginQuestion()
             elif self._activity == REORGANIZE:
@@ -277,6 +1194,7 @@ class WorkflowController:
                     {"changes": [{"expId": "factual-example", "patch": {"title": "Updated title"}}]},
                     self._scopeDetails(),
                 )
+            self._persistCheckpoint()
             return True
 
     # ------------------------------------------------------------- submissions
@@ -308,20 +1226,13 @@ class WorkflowController:
             raise ValueError("prepare_input 只接受 facts 数组")
         if not isinstance(facts, list) or not facts:
             raise ValueError("facts 必须是非空数组")
-        graph = self.library.graph
-        existing = {experience.id for experience in graph.getExperiences()}
-        prepared: list[tuple[str, dict, dict]] = []
-        for index, fact in enumerate(facts, start=1):
+        prepared: list[tuple[str | None, dict, dict]] = []
+        submittedIds: set[str] = set()
+        for fact in facts:
             if not isinstance(fact, dict):
                 raise ValueError("facts 数组每项必须是 JSON 对象")
             body = dict(fact)
             expId = body.pop("id", None)
-            if expId is None:
-                expId = self._nextFactId(index, existing)
-            if not isinstance(expId, str) or not expId:
-                raise ValueError("fact id must be a nonempty string")
-            if expId in existing:
-                raise ValueError(f"Experience id already exists: {expId}")
             if set(body) - {"title", "cue", "conclusion", "tagAsso", "facts"}:
                 raise ValueError("prepare_input 的事实项包含未知字段")
             if "title" not in body or not isinstance(body["title"], str):
@@ -337,28 +1248,32 @@ class WorkflowController:
                 if body["tagAsso"]:
                     raise ValueError("新事实只能提交空 tagAsso；暂定标签在 tag_fact 阶段提交")
             parseFacts(body.get("facts"))
+            if expId is not None:
+                if not isinstance(expId, str) or not expId:
+                    raise ValueError("fact id must be a nonempty string")
+                if expId in submittedIds:
+                    raise ValueError(f"Duplicate fact id: {expId}")
+                submittedIds.add(expId)
             prepared.append((expId, body["facts"], {
                 key: body[key]
                 for key in ("title", "cue", "conclusion", "tagAsso") if key in body
             }))
-            existing.add(expId)
         created: list[str] = []
-        try:
-            builder = graph.createExperienceBuilder()
+
+        def apply():
+            builder = self.library.graph.createExperienceBuilder()
             for expId, factBody, description in prepared:
-                builder.createFactual(expId, factBody, description)
-                created.append(expId)
-            self.library.save()
-        except BaseException:
-            self.library.reload()
-            raise
+                experience = builder.createFactual(expId, factBody, description)
+                created.append(experience.id)
+
+        self._mutate(apply)
         self._entryQueue.extend(created)
         self._entryIds.extend(created)
         self._action = "tag_fact"
         self._setNextTagFact()
         return SubmissionResult(
             "事实已创建：" + ", ".join(created),
-            nextTaskId=self._task.taskId if self._task else None,
+            nextTask=self._task,
         )
 
     def _tagFact(self, task: WorkflowTask, payload: dict) -> SubmissionResult:
@@ -367,7 +1282,11 @@ class WorkflowController:
         expId = payload.get("expId")
         if expId != task.itemId:
             raise ValueError(f"当前对象是 {task.itemId}，提交的 expId 不符")
-        connect = parseAssociations(payload.get("connect", []))
+        pending: dict[str, Tag] = {}
+        connect = parseAssociations(
+            payload.get("connect", []),
+            lambda name: self.library.graph.resolveTagName(name, pending),
+        )
         self._mutate(lambda: self.library.graph.updateTagAssociations(expId, [], connect, []))
         self._setNextTagFact()
         if self._task is None:
@@ -375,7 +1294,7 @@ class WorkflowController:
             return SubmissionResult("初始化经验工作完成。", stateComplete=True)
         return SubmissionResult(
             "暂定标签已应用。",
-            nextTaskId=self._task.taskId,
+            nextTask=self._task,
         )
 
     def _beginQuestion(self) -> None:
@@ -425,10 +1344,11 @@ class WorkflowController:
                 continue
             self._marked.append(tag)
             self._markedSet.add(tag)
-            try:
-                related = self.library.graph.findExperiences(Tag(tag))
-            except KeyError:
-                related = []
+            canonical = self.library.graph.findTag(tag)
+            related = (
+                self.library.graph.findExperiences(canonical)
+                if canonical is not None else []
+            )
             for experience in related:
                 if not isinstance(experience, FactualExperience):
                     continue
@@ -448,7 +1368,7 @@ class WorkflowController:
             )
             return SubmissionResult(
                 "当前判断已消费。",
-                nextTaskId=self._task.taskId,
+                nextTask=self._task,
             )
         self._stateComplete = True
         self._task = None
@@ -496,7 +1416,7 @@ class WorkflowController:
         )
         return SubmissionResult(
             "标签重组已应用；派生读取已开放。",
-            nextTaskId=self._task.taskId,
+            nextTask=self._task,
         )
 
     def _editDerived(self, payload: dict) -> SubmissionResult:
@@ -508,7 +1428,6 @@ class WorkflowController:
         if not isinstance(creates, list) or not isinstance(updates, list) or not isinstance(deletes, list):
             raise ValueError("create、update、delete 必须是数组")
         graph = self.library.graph
-        existing = {experience.id for experience in graph.getExperiences()}
         deletedIds: list[str] = []
         deletedSet: set[str] = set()
         for expId in deletes:
@@ -546,8 +1465,8 @@ class WorkflowController:
             if any(not isinstance(value, str) for value in patch.values()):
                 raise ValueError("update.patch 的值必须是字符串")
             preparedUpdates.append((expId, patch))
-        preparedCreates: list[tuple[str, dict]] = []
-        reserved = set(existing)
+        preparedCreates: list[tuple[str | None, dict]] = []
+        submittedIds: set[str] = set()
         for item in creates:
             if not isinstance(item, dict):
                 raise ValueError("create 每项必须是 JSON 对象")
@@ -558,12 +1477,6 @@ class WorkflowController:
                 if content["tagAsso"]:
                     raise ValueError("派生内容维护阶段先修改内容，不能同时提交非空 tagAsso")
             expId = content.pop("id", None)
-            if expId is None:
-                expId = self._nextDerivedId(reserved)
-            if not isinstance(expId, str) or not expId:
-                raise ValueError("create.id 必须是非空字符串")
-            if expId in reserved:
-                raise ValueError(f"Experience id already exists: {expId}")
             unknown = set(content) - {"title", "cue", "conclusion", "desc", "tagAsso"}
             if unknown:
                 raise ValueError(f"create 包含未知字段: {', '.join(sorted(unknown))}")
@@ -574,8 +1487,15 @@ class WorkflowController:
                 for key in ("cue", "conclusion", "desc") if key in content
             ):
                 raise ValueError("create 的 cue、conclusion、desc 必须是字符串")
+            if expId is not None:
+                if not isinstance(expId, str) or not expId:
+                    raise ValueError("create.id 必须是非空字符串")
+                if expId in submittedIds:
+                    raise ValueError(f"Duplicate create id: {expId}")
+                submittedIds.add(expId)
             preparedCreates.append((expId, content))
-            reserved.add(expId)
+
+        createdIds: list[str] = []
 
         def apply():
             builder = graph.createExperienceBuilder()
@@ -584,11 +1504,12 @@ class WorkflowController:
             for expId, patch in preparedUpdates:
                 graph.updateExperience(expId, patch)
             for expId, content in preparedCreates:
-                builder.createDerived(expId, content)
+                experience = builder.createDerived(expId, content)
+                createdIds.append(experience.id)
 
         self._mutate(apply)
         self._derivedScope.difference_update(deletedSet)
-        self._derivedScope.update(expId for expId, _content in preparedCreates)
+        self._derivedScope.update(createdIds)
         self._stateComplete = True
         self._task = None
         return SubmissionResult("先验知识重组工作完成。", stateComplete=True)
@@ -614,7 +1535,7 @@ class WorkflowController:
         )
         return SubmissionResult(
             "派生关联已应用。",
-            nextTaskId=self._task.taskId,
+            nextTask=self._task,
         )
 
     def _editDescriptions(self, payload: dict) -> SubmissionResult:
@@ -683,37 +1604,231 @@ class WorkflowController:
         self._task = None
         return SubmissionResult("检索任务完成。", stateComplete=True)
 
-    # ------------------------------------------------------------------ seek
-    def seekTags(self) -> str:
+    # ----------------------------------------------------------- read queries
+    def query(self, steps: list[dict]) -> dict:
+        """Execute one read-only query chain with instances kept in memory.
+
+        ``steps`` are already parsed command descriptions. The whole chain
+        runs under the controller lock; intermediate Tag/Experience/Knowledge
+        graph objects never become text or ids between segments. The terminal
+        object is returned to the loopback boundary for structured encoding.
+        """
         with self._lock:
-            return "\n".join(tag.name for tag in self.library.graph.getAllTags()) + (
-                "\n" if self.library.graph.getAllTags() else ""
+            self._ensureUsable()
+            if not isinstance(steps, list) or not steps:
+                raise WorkflowError("查询链不能为空", command="query")
+            self._validateQuerySteps(steps)
+            graph = self.library.graph
+            version: str | None = None
+            target = None
+            output: str | None = None
+            source = self._workingSource()
+            for index, step in enumerate(steps, start=1):
+                command = step.get("command") if isinstance(step, dict) else None
+                try:
+                    if command == "trace":
+                        if index != 1 or output is not None:
+                            raise ValueError("trace 只能位于查询链首段")
+                        value = step.get("hash")
+                        if not isinstance(value, str) or not value:
+                            raise ValueError("trace 需要提交哈希")
+                        if "#" in value:
+                            raise ValueError("trace 提交哈希不带 #")
+                        resolve = getattr(self.library, "resolveCommit", None)
+                        read = getattr(self.library, "readVersion", None)
+                        if not callable(resolve) or not callable(read):
+                            raise WorkflowError(
+                                "History queries are not available in this knowledge library"
+                            )
+                        full = resolve(value)
+                        if not isinstance(full, str) or not full:
+                            raise WorkflowError("提交哈希未解析为完整提交")
+                        graph = read(full)
+                        version = full
+                        source = {"kind": "commit", "short": full[:8]}
+                        output = "version"
+                        if index == len(steps):
+                            raise ValueError("trace 后必须接 seek 或 hist")
+                        continue
+                    if command == "seek":
+                        if output not in (None, "version"):
+                            raise ValueError("seek 只能接在 trace 之后或作为首段")
+                        mode = step.get("mode")
+                        if mode == "tags":
+                            if set(step) != {"command", "mode"}:
+                                raise ValueError("seek --tag 不接受其他参数")
+                            if index != len(steps):
+                                raise ValueError("标签列表只能作为查询链末段")
+                            return {
+                                "kind": "tags", "source": source,
+                                "tags": graph.getAllTags(),
+                            }
+                        if mode == "tag":
+                            if set(step) != {"command", "mode", "value"}:
+                                raise ValueError("seek --tag 参数无效")
+                            name = step.get("value")
+                            if not isinstance(name, str) or not name:
+                                raise ValueError("Tag 名称必须非空")
+                            tag = graph.findTag(name)
+                            if tag is None:
+                                raise WorkflowError(f"Unknown tag: {name}")
+                            experiences = graph.findExperiences(tag)
+                            target = tag
+                            output = "tag"
+                            if index == len(steps):
+                                return {
+                                    "kind": "tag", "source": source, "tag": tag,
+                                    "experiences": [
+                                        experience for experience in experiences
+                                        if self._experienceVisible(experience)
+                                    ],
+                                }
+                            continue
+                        if mode == "exp":
+                            if set(step) != {"command", "mode", "value"}:
+                                raise ValueError("seek --exp 参数无效")
+                            expId = step.get("value")
+                            if not isinstance(expId, str) or not expId:
+                                raise ValueError("经验 id 必须非空")
+                            try:
+                                experience = graph.getExperience(expId)
+                            except KeyError:
+                                raise WorkflowError(f"Unknown experience: {expId}") from None
+                            if not self._experienceVisible(experience):
+                                raise WorkflowError(
+                                    f"Experience is not visible in this stage: {expId}"
+                                )
+                            target = experience
+                            output = "experience"
+                            if index == len(steps):
+                                return {
+                                    "kind": "experience", "source": source,
+                                    "experience": experience,
+                                }
+                            continue
+                        raise ValueError("seek 需要 --tag 或 --exp")
+                    if command == "hist":
+                        if output not in (None, "tag", "experience", "version"):
+                            raise ValueError("hist 只能接在 seek 或 trace 之后或作为首段")
+                        if index != len(steps):
+                            raise ValueError("hist 只能作为查询链末段")
+                        if set(step) != {"command", "limit"}:
+                            raise ValueError("hist 参数无效")
+                        limit = step.get("limit")
+                        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                            raise ValueError("hist 的 N 必须是正整数")
+                        records = self._historyRecords(target, limit, version)
+                        return {
+                            "kind": "history",
+                            "source": source if version is not None else self._historySource(),
+                            "records": records,
+                        }
+                    raise ValueError(f"未知查询命令: {command}")
+                except WorkflowError as error:
+                    if error.stage is not None:
+                        raise
+                    raise WorkflowError(
+                        str(error), stage=index, command=str(command),
+                    ) from error
+                except (ValueError, KeyError, TypeError) as error:
+                    raise WorkflowError(
+                        str(error), stage=index, command=str(command),
+                    ) from error
+                except Exception as error:
+                    raise WorkflowError(
+                        str(error) or type(error).__name__,
+                        stage=index, command=str(command),
+                    ) from error
+            raise WorkflowError("查询链没有末端结果", command="query")
+
+    @staticmethod
+    def _validateQuerySteps(steps: list[dict]) -> None:
+        """Check the whole chain before any repository read or query.
+
+        The loopback client already validates, but the server cannot trust a
+        request body; a later malformed segment must not let earlier segments
+        touch Git or the graph.
+        """
+        output: str | None = None
+        total = len(steps)
+        for index, step in enumerate(steps, start=1):
+            command = step.get("command") if isinstance(step, dict) else None
+            try:
+                if command == "trace":
+                    if set(step) != {"command", "hash"}:
+                        raise ValueError("trace 参数无效")
+                    value = step.get("hash")
+                    if not isinstance(value, str) or not value:
+                        raise ValueError("trace 需要提交哈希")
+                    if "#" in value:
+                        raise ValueError("trace 提交哈希不带 #")
+                    if index != 1 or output is not None:
+                        raise ValueError("trace 只能位于查询链首段")
+                    if index == total:
+                        raise ValueError("trace 后必须接 seek 或 hist")
+                    output = "version"
+                elif command == "seek":
+                    mode = step.get("mode")
+                    if mode == "tags":
+                        if set(step) != {"command", "mode"}:
+                            raise ValueError("seek --tag 不接受其他参数")
+                    elif mode in {"tag", "exp"}:
+                        if set(step) != {"command", "mode", "value"}:
+                            raise ValueError(f"seek --{mode} 参数无效")
+                        value = step.get("value")
+                        if not isinstance(value, str) or not value:
+                            raise ValueError("查询目标必须非空")
+                    else:
+                        raise ValueError("seek 需要 --tag 或 --exp")
+                    if output not in (None, "version"):
+                        raise ValueError("seek 只能接在 trace 之后或作为首段")
+                    output = {"tags": "tags", "tag": "tag", "exp": "experience"}[mode]
+                    if output == "tags" and index != total:
+                        raise ValueError("标签列表只能作为查询链末段")
+                elif command == "hist":
+                    if set(step) != {"command", "limit"}:
+                        raise ValueError("hist 参数无效")
+                    limit = step.get("limit")
+                    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                        raise ValueError("hist 的 N 必须是正整数")
+                    if output not in (None, "tag", "experience", "version"):
+                        raise ValueError("hist 只能接在 seek 或 trace 之后或作为首段")
+                    if index != total:
+                        raise ValueError("hist 只能作为查询链末段")
+                    output = "history"
+                else:
+                    raise ValueError(f"未知查询命令: {command}")
+            except (ValueError, TypeError) as error:
+                raise WorkflowError(
+                    str(error), stage=index, command=str(command),
+                ) from error
+
+    def _historyRecords(self, target, limit: int, startCommit: str | None) -> list[dict]:
+        history = getattr(self.library, "history", None)
+        if not callable(history):
+            raise WorkflowError(
+                "History queries are not available in this knowledge library"
             )
+        records = history(
+            target, limit=limit, startCommit=startCommit,
+            visible=self._experienceVisible,
+        )
+        if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+            raise WorkflowError("History result is invalid")
+        return records
 
-    def seekTag(self, name: str) -> str:
-        with self._lock:
-            if not isinstance(name, str) or not name:
-                raise ValueError("Tag name must be nonempty")
-            try:
-                experiences = self.library.graph.findExperiences(Tag(name))
-            except KeyError:
-                return ""
-            lines = []
-            for experience in experiences:
-                if not self._experienceVisible(experience):
-                    continue
-                lines.append(f"{experience.id}\t{experience.title}\t{experience.cue}")
-            return "\n".join(lines) + ("\n" if lines else "")
+    def _workingSource(self) -> dict:
+        source = {"kind": "working", "label": "当前工作区（可能包含未提交改动）"}
+        head = self.library.version()
+        if head:
+            source["head"] = head[:8]
+        return source
 
-    def seekExperience(self, expId: str) -> str:
-        with self._lock:
-            try:
-                experience = self.library.graph.getExperience(expId)
-            except KeyError:
-                raise WorkflowError(f"Unknown experience: {expId}") from None
-            if not self._experienceVisible(experience):
-                raise WorkflowError(f"Experience is not visible in this stage: {expId}")
-            return experience.toText()
+    def _historySource(self) -> dict:
+        head = self.library.version()
+        if head:
+            return {"kind": "commit", "short": head[:8]}
+        return {"kind": "working", "label": "当前工作区（尚无已提交历史）"}
 
     def _experienceVisible(self, experience) -> bool:
         if not isinstance(experience, DerivedExperience):
@@ -742,6 +1857,8 @@ class WorkflowController:
         graph = self.library.graph
         prepared: list[tuple[str, list[str], list, list]] = []
         connectedByExp: dict[str, set[str]] = {}
+        pendingTags: dict[str, Tag] = {}
+        resolveTag = lambda name: graph.resolveTagName(name, pendingTags)
         for change in changes:
             if not isinstance(change, dict):
                 raise ValueError("changes 每项必须是 JSON 对象")
@@ -758,8 +1875,8 @@ class WorkflowController:
             detach = change.get("detach", [])
             if not isinstance(detach, list) or any(not isinstance(name, str) or not name for name in detach):
                 raise ValueError("detach 必须是标签名称数组")
-            connect = parseAssociations(change.get("connect", []))
-            revise = parseAssociations(change.get("revise", []))
+            connect = parseAssociations(change.get("connect", []), resolveTag)
+            revise = parseAssociations(change.get("revise", []), resolveTag)
             names = detach + [item.tag.name for item in connect] + [item.tag.name for item in revise]
             if len(names) != len(set(names)):
                 raise ValueError("同一标签不能出现在多个关联分组中")
@@ -787,31 +1904,7 @@ class WorkflowController:
         self._mutate(apply)
 
     def _mutate(self, callback) -> None:
-        try:
-            callback()
-            self.library.save()
-        except BaseException:
-            self.library.reload()
-            raise
-
-    def _nextFactId(self, hint: int, reserved: set[str] | None = None) -> str:
-        graph = self.library.graph
-        existing = reserved if reserved is not None else {
-            experience.id for experience in graph.getExperiences()
-        }
-        index = hint
-        while f"factual-{index}" in existing:
-            index += 1
-        return f"factual-{index}"
-
-    def _nextDerivedId(self, reserved: set[str] | None = None) -> str:
-        existing = reserved if reserved is not None else {
-            experience.id for experience in self.library.graph.getExperiences()
-        }
-        index = 1
-        while f"derived-{index}" in existing:
-            index += 1
-        return f"derived-{index}"
+        callback()
 
     def _scopeTagNames(self) -> set[str]:
         names = set(self._marked)
@@ -826,11 +1919,10 @@ class WorkflowController:
     def _collectRelatedDerived(self, tagNames: set[str]) -> set[str]:
         related: set[str] = set()
         for name in tagNames:
-            try:
-                experiences = self.library.graph.findExperiences(Tag(name))
-            except KeyError:
+            tag = self.library.graph.findTag(name)
+            if tag is None:
                 continue
-            for experience in experiences:
+            for experience in self.library.graph.findExperiences(tag):
                 if isinstance(experience, DerivedExperience):
                     related.add(experience.id)
         return related

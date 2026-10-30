@@ -9,16 +9,25 @@
 - 控制流以 DESIGN.md 的活动图、状态图和转换条件为准。事实贴标签后进入质疑与范围扩展循环；相关事实去重入队、出队质疑，范围检查完成后才重组 tag；之后加载派生 exp，先改内容再贴标签；事实 exp 先贴新标签再改可编辑内容。
 - 一个 Agent 承担一个业务状态：初始化经验、经验质疑、先验知识重组、经验再标签化、事实描述维护。状态内可以包含多个阶段；质疑 Agent 通过 CLI 提交当前判断并取得下一经验，不按每条事实重启。先验知识重组内部仍须先应用标签重组，再开放派生读取。
 - 问题范围发现阶段不重组、不改写经验；标记只增加，事实经验去重检查。不能恢复为边检查边重组、候选往返或事后重复检查整个影响范围的旧流程。
-- 派生维护、事实维护中的修改不自动倒回本轮问题发现。Experience 共有 id、title、cue、conclusion 和标签关联，不单列扩展思考。事实子类持有固定事实与内嵌依据，派生子类持有自由撰写的 desc；分别存入 fact.jsonl、deriv.jsonl，不建立经验依据文件树。
+- 派生维护、事实维护中的修改不自动倒回本轮问题发现。Experience 共有 id、title、cue、conclusion 和标签关联，不单列扩展思考。事实子类持有固定事实与内嵌依据，派生子类持有自由撰写的 desc；分别存入 fact.jsonl、deriv.jsonl，标签资源存入 tag.jsonl，不建立经验依据文件树。
+- Tag 是冻结的 `Tag(id, name)` 资源：id 稳定，默认由 graph 的共享分配器按 name 的 SHA-256 前八位生成 `tag-XXXXXXXX`，name 唯一、可为中文。事实和派生共用 `exp-XXXXXXXX` 前缀，原文分别是各自 title；与当前／预留／pending 候选 id 或当前 name／title 冲突时，用原文加纳秒时间戳重新哈希。graph 用统一的 id 资源索引、独立名称查找和 id 邻接；持久化关联只写标签 id，CLI 关联输入仍用名称并在 graph 边界解析。名称／标题与资源 id 的交叉唯一性由 graph 统一校验器负责，创建、加载及改名／改标题共用；改名或改标题保留 id 与关联，不新增 CLI action；当前、删除和历史资源 id 全局不可复用。
+- 经验 id 的分配由 graph 和工厂收拢：`ExperienceBuilder.createFactual/createDerived` 的 id 可选，None 时按已校验 title 请求 graph 生成，显式 id 原样保留且无哈希格式限制；`createTag(name, id=None)` 走同一 graph 分配器。controller 不调用 `nextResourceId`、不维护前缀或身份预留集合，只把可选 id 与内容交给现有工厂并使用返回的 `experience.id`；加载从不生成 id。
 - workflow 控制面持有业务状态与进度；Agent 只通过 CLI 的 task／seek 获取信息和提交结果，不自行推进状态或保存队列。控制面在请求路径内校验、消费并返回下一任务。
+- 所有命令行打印由一个统一终端出口负责。handler 只返回现有的 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／SubmissionReceipt／Config 等实例，不自行 print、safe_dump 或拼排版；`@` 把实例传给下游，没有下游时才由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途错误统一写 stderr 并以非零退出，标明命令段索引、命令和具体问题，stdout 不得留下部分成功输出。
 - 结果格式由提交 CLI 即时检查并向当前 Agent 报错。状态内的提交可以即时消费并返回后续工作；会话结束只核对执行结果和状态工作完成记录，不追加 LLM 自检。会话后续失败不抹掉已消费的判断，不把未完成项计为已查。
+- 资源不足直接报错停止并记录 failed 或错误，不设预算门禁、不阻塞等待补充，也不静默裁剪输入。workflow 一旦建立 checkpoint，失败、未完成和取消都保留现场；成功只有在 Git 版本确认后才清理运行检查点。
+- 请求身份包含材料清单的相对 path、size 和 sha256；同路径内容变化的重试也会被拒绝。素材目录、祖先或文件中的 symlink 及非普通文件直接报错，不静默跳过。
+- 知识库默认位于用户 Config 目录下的 `library`（默认 `~/.config/openlibr/library`）。Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`，不纳入配置、日志、认证或会话数据，也不自动提交源码仓库；整轮完整更新成功且 JSONL 有变化时提交一次，无变化不空提交。
+- `state.json` 同时是运行观测快照和完整 workflow checkpoint：同一请求的重试恢复 activity、action、当前任务、队列、已查与标记理由、阶段权限和回执；checkpoint 的 knowledge 是最近确认持久化的三份原始 JSONL，controller.reservedResourceIds 保存完整非 live 预留集合（历史已记录及本轮未提交删除），运行中外部改写不能成为新基线。顶层 checkpointDigest 检测断损或外部编辑；不同请求、材料内容变化或外部修改的 checkpoint 不覆盖、不自动抹掉。安装失败或安装后的 checkpoint 发布失败后本进程 faulted，只有重试恢复才继续；安装前 journal 失败回滚当前提交。
 
 ## 修改约定
 
-- 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 bootstrap，实际隔离由 exec 落实。不因多个调用点就新建根目录工具模块、通用基类或平行包装类型；类型别名随使用它的核心接口定义，不包装成工具类。
-- 返回给命令行的内容不做 JSON：`config`、`chat`、`submit`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek` 用平实文本／Markdown／YAML，YAML 优先规整排版。JSON 只用于声明或解释提交格式的示例，并须与真实输出分开标注。提交答案仍用 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 的格式不变。`ask` 的 `abstract`／`reference` 用 YAML 输出，内部 `compose_answer` 提交使用相同字段结构的 JSON。
-- 提交格式目前分散在 DESIGN 3.7／5.4 字段表、DATA 数据约束以及 `workflows/controller.py` 各 handler、`core/` 校验中，没有独立 JSON Schema 文件，也没有统一的机器可读 schema。`task --get` 按当前任务说明字段，提示词不复制 schema；不要新增平行协议或 schema 类。
+- 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 bootstrap，实际隔离由 exec 落实。复用现有 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／SubmissionReceipt／Config 等类型；不因多个调用点就新建根目录工具模块、Command 类框架、通用基类或平行包装类型，也不给领域对象添加临时展示属性。类型别名随使用它的核心接口定义，不包装成工具类。
+- 历史查询见 DESIGN 5.5／AGENT 4.7：`--tag [TAG]` 是唯一标签参数，不带 s；`@` 是查询链内的实例传递，只有末端由统一终端出口渲染 YAML；`trace` 使用不带 # 的提交哈希，版本来源属于查询上下文，不给经验添加临时字段。`hist` 每个提交一条 `{commit: 前8, parent: 前8 或 null, changes: [...]}`，不另设 commit8／parent8。当前不存在的对象 seek 报不存在，先 hist 找旧提交再 trace 查询；历史同样执行当前阶段的派生读取限制且不改变 state。
+- 返回给命令行的内容不做 JSON：`config`、`chat`、`submit`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 优先规整排版。JSON 只用于声明或解释提交格式的示例，并须与真实输出分开标注；任务格式示例须明确声明为 JSON 字符串，命令业务输出本身不是 JSON。提交答案仍用 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 的格式不变。`ask` 的 `abstract`／`reference` 用 YAML 输出，内部 `compose_answer` 提交使用相同字段结构的 JSON。
+- 提交格式目前分散在 DESIGN 3.7／5.4 字段表、DATA 数据约束以及 `workflows/controller.py` 各 handler、`core/` 校验中，没有独立 JSON Schema 文件，也没有统一的机器可读 schema。`task --get` 按当前任务说明字段，提示词不复制 schema；不要新增平行协议或 schema 类，也不要把示例对象当成命令输出。
 - 区分已确认规则和待定实现，不把讨论中的假设补成新类或字段。业务流程修改应同步活动图、时序图、上下文可见范围和接口说明。
+- Git 只以单次命令参数提供提交身份，尊重用户 hooks、GPG、全局配置、autocrlf 和 gitattributes，不持久改写用户 Git 配置。知识库仓库只跟踪 `tag.jsonl`、`fact.jsonl`、`deriv.jsonl`，不自动提交 OpenLibr 源码仓库；历史匹配使用 Git clean/filter 后的 blob oid，工作区外变仍比较原始文本。
 - 图使用 Markdown 中的 Mermaid。未经明确要求，不导出图片，不新增绘图或渲染验证脚本。
 - research/ 是证据与历史分析，others/ 是背景材料和完整旧稿；不把其中的假设或旧流程当成当前规则。当前设计以 DESIGN.md 的已确认流程为准。
 - 合并文档先保留原稿，再逐章节记录迁移去向；不得因去重删除独有接口、示例或未定事项。

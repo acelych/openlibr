@@ -1,4 +1,4 @@
-"""Tag association objects from DATA.md's core UML model."""
+"""Tag resources and their association records."""
 
 from dataclasses import dataclass
 from enum import Enum
@@ -6,6 +6,13 @@ from enum import Enum
 
 @dataclass(frozen=True)
 class Tag:
+    """A stable resource id and a unique, human-readable name.
+
+    The id is the resource identity used by persisted associations; the name is
+    an independent, unique lookup key and may be any nonempty Unicode text.
+    """
+
+    id: str
     name: str
 
 

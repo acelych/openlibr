@@ -7,6 +7,7 @@ it does not infer completion from model output or replay knowledge operations.
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import logging as std_logging
 import os
@@ -19,6 +20,8 @@ from uuid import uuid4
 
 from .config import Config
 
+
+_UNSET = object()
 
 _TERMINAL = {"succeeded", "incomplete", "failed", "cancelled"}
 _TRANSITIONS = {
@@ -41,12 +44,22 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def _checkpointDigest(value) -> str | None:
+    if value is None:
+        return None
+    return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
+
+
 class RunLogError(OSError):
     """Run records could not be persisted; further work must stop."""
 
 
 class RunAlreadyActive(RunLogError):
     """Another process owns the configured state path."""
+
+
+class RunCheckpointConflict(RunLogError):
+    """An unfinished workflow checkpoint belongs to a different request."""
 
 
 class _RunHandler(std_logging.Handler):
@@ -80,9 +93,11 @@ class RunLog:
     closed. Exiting without finish records incomplete, never assumed success.
     """
 
-    def __init__(self, config: Config, operation: str) -> None:
+    def __init__(self, config: Config, operation: str, *, checkpointKey: str | None = None) -> None:
         if not isinstance(operation, str) or not operation:
             raise ValueError("operation must be a nonempty string")
+        if checkpointKey is not None and (not isinstance(checkpointKey, str) or not checkpointKey):
+            raise ValueError("checkpointKey must be a nonempty string or null")
         self._directory = config.configDirectory
         self._logs = config.getPath("logs")
         self.stateFile = config.getPath("state")
@@ -99,6 +114,9 @@ class RunLog:
         self._lockFd = None
         self._stream = None
         self._state: dict = {}
+        self._checkpoint: dict | None = None
+        self._checkpointKey = checkpointKey
+        self._previous: dict | None = None
         self._seq = 0
         self._used = False
         self._closed = False
@@ -110,15 +128,47 @@ class RunLog:
         self._handler = _RunHandler(self)
 
     @classmethod
-    def open(cls, config: Config, operation: str) -> "RunLog":
+    def open(cls, config: Config, operation: str, *, checkpointKey: str | None = None) -> "RunLog":
         """Construct a scope; acquire resources only when entering it."""
-        return cls(config, operation)
+        return cls(config, operation, checkpointKey=checkpointKey)
 
     @property
     def state(self) -> dict:
         """Return the last successfully published snapshot as a value copy."""
         with self._lock:
             return deepcopy(self._state)
+
+    @property
+    def previousCheckpoint(self) -> dict | None:
+        """The inherited checkpoint read under the run lock, if any."""
+        with self._lock:
+            return deepcopy(self._checkpoint if self._previous is not None else None)
+
+    @property
+    def checkpoint(self) -> dict | None:
+        with self._lock:
+            return deepcopy(self._checkpoint)
+
+    @property
+    def checkpointKey(self) -> str | None:
+        return self._checkpointKey
+
+    def setCheckpoint(self, checkpoint: dict | None, *, trigger: str = "checkpoint_updated") -> None:
+        """Persist business checkpoint data; it is never copied into log data."""
+        if checkpoint is not None and not isinstance(checkpoint, dict):
+            raise ValueError("checkpoint must be a JSON object or null")
+        with self._lock:
+            self._ensure_open()
+            status = self._state.get("status")
+            if status in _TERMINAL:
+                raise ValueError("Cannot change a checkpoint after the run is terminal")
+            self._checkpoint = deepcopy(checkpoint)
+            self._publish(
+                status, activity=self._state.get("activity"),
+                action=self._state.get("action"), current=self._state.get("current"),
+                progress=self._state.get("progress"), checkpoint=checkpoint,
+                trigger=trigger, transition=False,
+            )
 
     def logger(self, owner: str, *, invocationId: str | None = None) -> std_logging.LoggerAdapter:
         """Return a run-bound standard logger, safe to pass to another thread.
@@ -149,6 +199,19 @@ class RunLog:
                     fcntl.flock(self._lockFd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise RunAlreadyActive("This configuration already has an active run") from None
+                self._read_previous_state()
+                previousCheckpoint = (
+                    self._previous.get("checkpoint")
+                    if isinstance(self._previous, dict) else None
+                )
+                if previousCheckpoint is not None:
+                    if not isinstance(previousCheckpoint, dict):
+                        raise RunCheckpointConflict("Existing run checkpoint is invalid")
+                    if self._checkpointKey is None or previousCheckpoint.get("key") != self._checkpointKey:
+                        raise RunCheckpointConflict(
+                            "An unfinished workflow checkpoint belongs to a different request"
+                        )
+                    self._checkpoint = deepcopy(previousCheckpoint)
                 self._logs.mkdir(parents=True, exist_ok=True)
                 stamp = _now()
                 while True:
@@ -177,7 +240,7 @@ class RunLog:
     def publish(
         self, status: str, *, activity: str | None = None, action: str | None = None,
         current: dict | None = None, progress: dict | None = None,
-        reason: dict | None = None, trigger: str,
+        reason: dict | None = None, checkpoint=_UNSET, trigger: str,
     ) -> None:
         """Publish complete live state, replacing the previous work item.
 
@@ -188,7 +251,8 @@ class RunLog:
             raise ValueError("Use finish() to request a terminal outcome")
         with self._lock:
             self._publish(status, activity=activity, action=action, current=current,
-                          progress=progress, reason=reason, trigger=trigger)
+                          progress=progress, reason=reason, checkpoint=checkpoint,
+                          trigger=trigger)
 
     def finish(self, outcome: str, *, reason: dict | None = None) -> None:
         """Enter finalizing and request the outcome to commit on scope exit."""
@@ -221,7 +285,7 @@ class RunLog:
                         self._carry("finalizing", reason=reason, trigger="scope_exiting")
                     self._carry(outcome, reason=reason, trigger="scope_closed")
                 self._close_stream()
-                if not self._faulted:
+                if not self._faulted and not self._keep_state(outcome):
                     self._remove_state()
             except (OSError, ValueError):
                 if error is None:
@@ -250,11 +314,16 @@ class RunLog:
         ):
             raise ValueError("reason must contain a string code and optional message")
 
-    def _publish(self, status, *, activity=None, action=None, current=None, progress=None, reason=None, trigger):
+    def _publish(self, status, *, activity=None, action=None, current=None, progress=None,
+                 reason=None, checkpoint=_UNSET, trigger, transition=True):
         self._ensure_open()
         previous = self._state.get("status")
-        if status not in _TRANSITIONS.get(previous, set()):
+        if transition and status not in _TRANSITIONS.get(previous, set()):
             raise ValueError(f"Invalid run transition: {previous} -> {status}")
+        if not transition and status in _TERMINAL:
+            raise ValueError("Cannot rewrite a terminal run snapshot")
+        if checkpoint is not _UNSET:
+            self._checkpoint = deepcopy(checkpoint)
         if any(value is not None and not isinstance(value, str) for value in (activity, action)):
             raise ValueError("activity and action must be strings or null")
         if not isinstance(trigger, str) or not trigger:
@@ -285,6 +354,8 @@ class RunLog:
             "lastEventSeq": None, "current": deepcopy(current),
             "progress": deepcopy(progress) if progress is not None else {}, "reason": deepcopy(reason),
         }
+        snapshot["checkpoint"] = deepcopy(self._checkpoint)
+        snapshot["checkpointDigest"] = _checkpointDigest(self._checkpoint)
         _json(snapshot)  # Validate before writing either file.
         event = "run_started" if previous is None else "run_finished" if status in _TERMINAL else "state_changed"
         level = std_logging.ERROR if status == "failed" else std_logging.WARNING if status == "incomplete" else std_logging.INFO
@@ -344,19 +415,53 @@ class RunLog:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def _record_previous_state(self):
+    def _read_previous_state(self) -> None:
         try:
-            previous = json.loads(self.stateFile.read_text(encoding="utf-8"))
+            text = self.stateFile.read_text(encoding="utf-8")
         except FileNotFoundError:
+            self._previous = None
             return
-        except (ValueError, UnicodeError):
-            previous = {}
+        except (OSError, UnicodeError) as error:
+            raise RunCheckpointConflict(
+                "Existing run state is unreadable; refusing to overwrite it"
+            ) from error
+        try:
+            previous = json.loads(text)
+        except ValueError as error:
+            raise RunCheckpointConflict(
+                "Existing run state is damaged; refusing to overwrite it"
+            ) from error
         if not isinstance(previous, dict):
-            previous = {}
+            raise RunCheckpointConflict(
+                "Existing run state is not an object; refusing to overwrite it"
+            )
+        checkpoint = previous.get("checkpoint")
+        if checkpoint is not None:
+            if not isinstance(checkpoint, dict):
+                raise RunCheckpointConflict(
+                    "Existing run checkpoint is invalid; refusing to overwrite it"
+                )
+            if previous.get("checkpointDigest") != _checkpointDigest(checkpoint):
+                raise RunCheckpointConflict(
+                    "Existing run checkpoint digest is invalid; refusing to overwrite it"
+                )
+        self._previous = previous
+
+    def _record_previous_state(self):
+        previous = self._previous or {}
+        data = {key: value for key in ("runId", "status", "activity", "logFile")
+                if isinstance(value := previous.get(key), str)}
+        data["hasCheckpoint"] = isinstance(previous.get("checkpoint"), dict)
         self._record(std_logging.WARNING, "openlibr.logging", "Previous run state found",
-                     event="previous_state_found", required=True,
-                     data={key: value for key in ("runId", "status", "activity", "logFile")
-                           if isinstance(value := previous.get(key), str)})
+                     event="previous_state_found", required=True, data=data)
+
+    def _keep_state(self, outcome: str) -> bool:
+        if self._checkpoint is None:
+            return False
+        if outcome != "succeeded":
+            return True
+        commit = self._checkpoint.get("commit")
+        return not (isinstance(commit, dict) and commit.get("committed") is True)
 
     def _remove_state(self):
         try:

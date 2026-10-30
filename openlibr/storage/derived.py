@@ -1,8 +1,11 @@
 """deriv.jsonl codec: shared editable fields plus the free-form ``desc`` body."""
 
+from collections.abc import Callable
+
 from ..core.builder import parseAssociations
 from ..core.derived import DerivedExperience
 from ..core.experience import JsonObject
+from ..core.tag import Tag
 
 
 def encodeDerived(experience: DerivedExperience) -> dict[str, JsonObject]:
@@ -12,7 +15,7 @@ def encodeDerived(experience: DerivedExperience) -> dict[str, JsonObject]:
             "cue": experience.cue,
             "tagAsso": [
                 {
-                    "tag": association.tag.name,
+                    "tag": association.tag.id,
                     "relation": association.relation.value,
                     "reason": association.reason,
                 }
@@ -24,7 +27,9 @@ def encodeDerived(experience: DerivedExperience) -> dict[str, JsonObject]:
     }
 
 
-def decodeDerived(id: str, body: object) -> DerivedExperience:
+def decodeDerived(
+    id: str, body: object, resolveTag: Callable[[str], Tag],
+) -> DerivedExperience:
     if not isinstance(body, dict):
         raise ValueError(f"Derived record {id} must be a JSON object")
     allowed = {"title", "cue", "conclusion", "tagAsso", "desc"}
@@ -33,7 +38,7 @@ def decodeDerived(id: str, body: object) -> DerivedExperience:
     for field in ("title", "cue", "conclusion", "desc"):
         if not isinstance(body[field], str):
             raise ValueError(f"{id}.{field} must be a string")
-    associations = parseAssociations(body["tagAsso"])
+    associations = parseAssociations(body["tagAsso"], resolveTag)
     return DerivedExperience(
         id=id,
         title=body["title"],

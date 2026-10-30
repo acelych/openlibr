@@ -99,7 +99,7 @@ class Experience(ABC):
         lines = ["tagAsso:"]
         for association in self._tagAssociations:
             lines.append(
-                f"- {association.tag.name} "
+                f"- {association.tag.name} (id: {association.tag.id}) "
                 f"({association.relation.value}): {association.reason}"
             )
         return lines

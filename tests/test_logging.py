@@ -300,3 +300,119 @@ def test_log_close_failure_does_not_mask_original_business_exception(tmp_path):
             raise original
     assert caught.value is original
     assert run.stateFile.exists()
+
+
+def test_workflow_checkpoint_is_inherited_under_lock_and_never_logged_as_data(tmp_path):
+    from openlibr.logging import RunCheckpointConflict
+
+    config = Config.load(tmp_path / "config.json")
+    key = "add-request-key"
+    checkpoint = {"key": key, "secretPayload": "must-not-enter-log", "schemaVersion": 1}
+    with RunLog.open(config, "add", checkpointKey=key) as run:
+        run.setCheckpoint(checkpoint)
+        run.finish("failed")
+    assert run.stateFile.exists()
+    snapshot = json.loads(run.stateFile.read_text())
+    assert snapshot["status"] == "failed"
+    assert snapshot["checkpoint"] == checkpoint
+    assert "must-not-enter-log" not in run.logFile.read_text()
+    before = run.stateFile.read_bytes()
+
+    with pytest.raises(RunCheckpointConflict):
+        with RunLog.open(config, "ask") as competitor:
+            pass
+    assert run.stateFile.read_bytes() == before
+
+    with pytest.raises(RunCheckpointConflict):
+        with RunLog.open(config, "add", checkpointKey="another-request") as competitor:
+            pass
+    assert run.stateFile.read_bytes() == before
+
+    with RunLog.open(config, "add", checkpointKey=key) as retry:
+        assert retry.previousCheckpoint == checkpoint
+        assert retry.checkpoint == checkpoint
+        retry.setCheckpoint({**checkpoint, "commit": {"committed": True}})
+        retry.finish("succeeded")
+    assert not retry.stateFile.exists()
+
+
+@pytest.mark.parametrize("outcome", ["incomplete", "failed", "cancelled"])
+def test_workflow_checkpoint_survives_failed_controlled_exits(tmp_path, outcome):
+    config = Config.load(tmp_path / "config.json")
+    key = "update"
+    with RunLog.open(config, "add", checkpointKey=key) as run:
+        run.setCheckpoint({"key": key, "stage": "judging"})
+        run.finish(outcome)
+    assert run.stateFile.exists()
+    assert json.loads(run.stateFile.read_text())["checkpoint"]["stage"] == "judging"
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"runId": ',
+    b"not-json",
+    b"[]",
+    b"\xff\xfe",
+])
+def test_damaged_or_nonobject_state_is_rejected_without_overwriting(tmp_path, payload):
+    from openlibr.logging import RunCheckpointConflict
+
+    config = Config.load(tmp_path / "config.json")
+    state = config.getPath("state")
+    state.write_bytes(payload)
+    for operation in ("ask", "chat", "add"):
+        with pytest.raises(RunCheckpointConflict, match="refusing to overwrite"):
+            with RunLog.open(config, operation):
+                pytest.fail("damaged state must not start a run")
+        assert state.read_bytes() == payload
+
+
+def test_valid_legacy_observation_without_checkpoint_still_starts_normally(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    state = config.getPath("state")
+    state.write_text(json.dumps({"runId": "old", "status": "running"}))
+    with RunLog.open(config, "chat") as run:
+        assert run.previousCheckpoint is None
+        run.finish("succeeded")
+    assert not state.exists()
+
+
+def test_externally_edited_checkpoint_with_valid_json_is_rejected_by_digest(tmp_path):
+    from openlibr.logging import RunCheckpointConflict
+
+    config = Config.load(tmp_path / "config.json")
+    key = "checkpoint-digest"
+    with RunLog.open(config, "add", checkpointKey=key) as run:
+        run.setCheckpoint({"key": key, "controller": {"stateComplete": False}})
+        run.finish("failed")
+    state = run.stateFile
+    original = json.loads(state.read_text())
+    assert isinstance(original["checkpointDigest"], str)
+    original["checkpoint"]["controller"]["stateComplete"] = True
+    state.write_text(json.dumps(original))
+    damaged = state.read_bytes()
+
+    with pytest.raises(RunCheckpointConflict, match="digest"):
+        with RunLog.open(config, "add", checkpointKey=key):
+            pytest.fail("edited checkpoint must not start")
+    assert state.read_bytes() == damaged
+
+
+def test_checkpoint_without_digest_is_rejected_but_plain_state_is_not(tmp_path):
+    from openlibr.logging import RunCheckpointConflict
+
+    config = Config.load(tmp_path / "config.json")
+    state = config.getPath("state")
+    state.write_text(json.dumps({
+        "runId": "old", "status": "failed",
+        "checkpoint": {"key": "k"},
+    }))
+    first = state.read_bytes()
+    with pytest.raises(RunCheckpointConflict, match="digest"):
+        with RunLog.open(config, "add", checkpointKey="k"):
+            pytest.fail("checkpoint without digest must not start")
+    assert state.read_bytes() == first
+
+    state.write_text(json.dumps({"runId": "old", "status": "running"}))
+    with RunLog.open(config, "chat") as run:
+        run.finish("succeeded")
+    assert not state.exists()

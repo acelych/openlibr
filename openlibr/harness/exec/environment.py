@@ -159,6 +159,10 @@ class RunEnvironment:
         self._protectedRoots = tuple(
             path.expanduser().resolve() for path in self.policy.protectedRoots
         )
+        self._declaredStatePaths = {
+            path.expanduser().resolve()
+            for path in self.requirements.statePaths.values()
+        }
 
     def __enter__(self):
         # Reject protected write locations before creating any directory.
@@ -189,7 +193,11 @@ class RunEnvironment:
                     self._bind(path.resolve(), path.absolute(), False)
             if self.owner._executable is not None:
                 self._bind(self.owner._executable, self.owner._executable, False)
-            for path in (*self.requirements.readOnlyPaths, *self.policy.readOnlyPaths):
+            for path in self.requirements.readOnlyPaths:
+                resolved = path.resolve()
+                self._assertDeclaredResource(resolved)
+                self._bind(resolved, resolved, False, allowedProtected={resolved})
+            for path in self.policy.readOnlyPaths:
                 self._bind(path.resolve(), path.resolve(), False)
             for path in self.policy.writablePaths:
                 self._assertOutsideProtected(path, target=False)
@@ -198,9 +206,12 @@ class RunEnvironment:
                 self._bind(path.resolve(), path.resolve(), True)
             for name, path in self.requirements.statePaths.items():
                 if self.policy.persistSessions:
-                    self._assertOutsideProtected(path.parent, target=False)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    self._bind(path.parent.resolve(), path.parent.resolve(), True)
+                    parent = path.expanduser().resolve().parent
+                    self._assertStateParentSafe(parent)
+                    parent.mkdir(parents=True, exist_ok=True)
+                    self._bind(
+                        parent, parent, True, allowedProtected=self._declaredStatePaths,
+                    )
                     self._states[name] = path.resolve()
                 else:
                     folder = self.root / "state" / uuid4().hex
@@ -237,11 +248,14 @@ class RunEnvironment:
             raise ValueError("Binding target must be absolute or use HOME/WORKSPACE/RUN placeholders")
         return target
 
-    def _bind(self, source: Path, target: Path, writable: bool):
+    def _bind(
+        self, source: Path, target: Path, writable: bool,
+        *, allowedProtected: set[Path] | frozenset[Path] | None = None,
+    ):
         if target == Path("/") or target == Path("/proc") or target == Path("/dev"):
             raise ValueError(f"Cannot replace sandbox root or devices: {target}")
-        self._assertOutsideProtected(source, target=False)
-        self._assertOutsideProtected(target, target=True)
+        self._assertOutsideProtected(source, target=False, allowedProtected=allowedProtected)
+        self._assertOutsideProtected(target, target=True, allowedProtected=allowedProtected)
         if target.is_relative_to(self.root):
             target.parent.mkdir(parents=True, exist_ok=True)
         for existing_source, existing_target, existing_mode in self._bindings:
@@ -251,7 +265,10 @@ class RunEnvironment:
                 raise ValueError(f"Conflicting bindings for {target}")
         self._bindings.append((source, target, writable))
 
-    def _assertOutsideProtected(self, path: Path, *, target: bool) -> None:
+    def _assertOutsideProtected(
+        self, path: Path, *, target: bool,
+        allowedProtected: set[Path] | frozenset[Path] | None = None,
+    ) -> None:
         try:
             resolved = Path(path).expanduser().resolve()
         except OSError:
@@ -260,11 +277,62 @@ class RunEnvironment:
         # sandbox; the guest path is not the host /tmp protected-root location.
         if target and self.policy.mode == "sandbox" and resolved == Path("/tmp"):
             return
+        allowed = allowedProtected or ()
         for root in self._protectedRoots:
+            if root in allowed:
+                continue
             if resolved == root or resolved.is_relative_to(root) or root.is_relative_to(resolved):
                 raise ValueError(
                     f"Projection overlaps a protected root: {resolved} ({root})"
                 )
+
+    def _assertDeclaredResource(self, path: Path) -> None:
+        """A native file may be exposed only at its exact declared location."""
+        for root in self._protectedRoots:
+            if not (path == root or path.is_relative_to(root) or root.is_relative_to(path)):
+                continue
+            if path != root:
+                raise ValueError(
+                    f"Declared resource would expose a protected root: {path} ({root})"
+                )
+
+    def _assertStateParentSafe(self, parent: Path) -> None:
+        """In protected runs, a state parent may only hold declared state files."""
+        for root in self._protectedRoots:
+            if not (parent == root or parent.is_relative_to(root) or root.is_relative_to(parent)):
+                continue
+            if root not in self._declaredStatePaths:
+                raise ValueError(
+                    f"State path parent would expose a protected root: {parent} ({root}); "
+                    "use a dedicated session directory"
+                )
+        if not self._protectedRoots or not parent.exists():
+            return
+        if not parent.is_dir():
+            raise ValueError(
+                f"State path parent is not a directory: {parent}; "
+                "use a dedicated session directory"
+            )
+        sidecars = {
+            Path(str(path) + suffix)
+            for path in self._declaredStatePaths
+            for suffix in ("-wal", "-shm", "-journal")
+        }
+        for entry in parent.iterdir():
+            if entry.is_symlink():
+                raise ValueError(
+                    f"State path parent contains an undeclared symbolic link {entry.name}; "
+                    "use a dedicated session directory"
+                )
+            if entry.resolve() in self._declaredStatePaths and entry.is_file():
+                continue
+            if entry.resolve() in sidecars and entry.is_file():
+                continue
+            kind = "directory" if entry.is_dir() else "entry"
+            raise ValueError(
+                f"State path parent contains an undeclared {kind} {entry.name}; "
+                "use a dedicated session directory"
+            )
 
     def environment(self, *overrides: Mapping[str, str]) -> dict[str, str]:
         self._check()

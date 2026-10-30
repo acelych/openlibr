@@ -71,11 +71,26 @@ def _workflowPolicy(
         writablePaths = (*writablePaths, taskDirectory)
     return replace(
         policy,
-        protectedRoots=(libraryRoot,),
+        protectedRoots=_protectedResources(config, libraryRoot),
         workspaceAccess="read-only",
         readOnlyPaths=(*policy.readOnlyPaths, *materials, Path(__file__).resolve().parent),
         writablePaths=writablePaths,
     )
+
+
+def _protectedResources(config: Config, libraryRoot: Path) -> tuple[Path, ...]:
+    """Host resources a workflow Agent must never see through a mount."""
+    roots = [libraryRoot, config.configFile]
+    for name in ("state", "logs", "opencodeDatabase", "opencodeConfig"):
+        path = config.getPath(name)
+        if path is not None:
+            roots.append(path)
+    unique = []
+    for root in roots:
+        resolved = Path(root).expanduser().resolve()
+        if resolved not in unique:
+            unique.append(resolved)
+    return tuple(unique)
 
 
 def _resolveMaterials(materialDirectories: Iterable[Path]) -> tuple[Path, ...]:
@@ -98,23 +113,25 @@ def _assertWorkflowIsolation(
         raise ValueError(
             "Workflow execution requires sandbox mode; host mode cannot isolate the knowledge library"
         )
+    roots = policy.protectedRoots or (libraryRoot,)
     for name, value in config.toDict()["paths"].items():
         if name == "library" or value is None:
             continue
-        _assertOutside(f"paths.{name}", config.resolvePath(value), libraryRoot)
+        _assertOutside("paths." + name, config.resolvePath(value), libraryRoot)
     for path in policy.readOnlyPaths:
-        _assertOutside("readOnlyPaths entry", path, libraryRoot)
+        _assertOutsideRoots("readOnlyPaths entry", path, roots, libraryRoot)
     for path in policy.writablePaths:
-        _assertOutside("writablePaths entry", path, libraryRoot)
+        _assertOutsideRoots("writablePaths entry", path, roots, libraryRoot)
     for path in policy.runtimePaths:
-        _assertOutside("runtimePaths entry", path, libraryRoot)
+        _assertOutsideRoots("runtimePaths entry", path, roots, libraryRoot)
+    _assertOutsideRoots("Temporary directory", policy.tempRoot, roots, libraryRoot)
     for binding in policy.bindings:
-        _assertOutside("binding source", binding.source, libraryRoot)
+        _assertOutsideRoots("binding source", binding.source, roots, libraryRoot)
         target = _bindingTarget(binding.target, work, policy.tempRoot)
         if target is not None:
-            _assertOutside("binding target", target, libraryRoot)
+            _assertOutsideRoots("binding target", target, roots, libraryRoot)
     for material in materials:
-        _assertOutside("Material directory", material, libraryRoot)
+        _assertOutsideRoots("Material directory", material, roots, libraryRoot)
         _assertNotWithin("Temporary directory", policy.tempRoot, material)
         for path in policy.writablePaths:
             _assertDisjoint("Writable path", path, material)
@@ -130,9 +147,9 @@ def _assertWorkflowIsolation(
         if taskDirectory is not None:
             _assertDisjoint("Task metadata directory", taskDirectory, material)
     if work is not None:
-        _assertOutside("Workspace", work, libraryRoot)
+        _assertOutsideRoots("Workspace", work, roots, libraryRoot)
     if taskDirectory is not None:
-        _assertOutside("Task metadata directory", taskDirectory, libraryRoot)
+        _assertOutsideRoots("Task metadata directory", taskDirectory, roots, libraryRoot)
 
 
 def _bindingTarget(
@@ -154,10 +171,22 @@ def _bindingTarget(
 
 
 def _assertOutside(label: str, path: Path, libraryRoot: Path) -> None:
+    _assertOutsideRoots(label, path, (libraryRoot,), libraryRoot)
+
+
+def _assertOutsideRoots(
+    label: str, path: Path, roots: tuple[Path, ...], libraryRoot: Path,
+) -> None:
     resolved = _resolved(path)
-    if _overlaps(resolved, libraryRoot):
+    for root in roots:
+        if not _overlaps(resolved, _resolved(root)):
+            continue
+        if _resolved(root) == _resolved(libraryRoot):
+            raise ValueError(
+                f"{label} must not overlap the knowledge library: {resolved}"
+            )
         raise ValueError(
-            f"{label} must not overlap the knowledge library: {resolved}"
+            f"{label} must not overlap protected resource {root}: {resolved}"
         )
 
 

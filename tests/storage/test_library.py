@@ -1,4 +1,4 @@
-"""Two-file storage: round trip, cross-file identity and malformed input."""
+"""Three-file storage: round trip, cross-file identity and malformed input."""
 
 import json
 
@@ -8,10 +8,10 @@ from openlibr.core import DerivedExperience, FactualExperience, RelationType, Ta
 from openlibr.storage.library import KnowledgeLibrary
 
 
-def test_library_round_trip_uses_only_two_jsonl_files(tmp_path):
+def test_library_round_trip_uses_only_three_jsonl_files(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     builder = library.graph.createExperienceBuilder()
-    tag = Tag("condition")
+    tag = Tag("tag-condition", "condition")
     factual = builder.createFactual("f", {
         "environment": ["host"],
         "background": "bg",
@@ -26,7 +26,16 @@ def test_library_round_trip_uses_only_two_jsonl_files(tmp_path):
         "tagAsso": [{"tag": "condition", "relation": "Association", "reason": "same tag"}],
     })
     library.save()
-    assert {path.name for path in library.root.iterdir()} == {"fact.jsonl", "deriv.jsonl"}
+    assert {path.name for path in library.root.iterdir()} == {
+        "tag.jsonl", "fact.jsonl", "deriv.jsonl",
+    }
+
+    tagLines = (library.root / "tag.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in tagLines] == [
+        {"tag-condition": {"name": "condition"}}
+    ]
+    factBody = json.loads((library.root / "fact.jsonl").read_text(encoding="utf-8"))
+    assert factBody["f"]["tagAsso"][0]["tag"] == "tag-condition"
 
     loaded = KnowledgeLibrary(library.root)
     assert [type(experience) for experience in loaded.graph.getExperiences()] == [
@@ -37,11 +46,79 @@ def test_library_round_trip_uses_only_two_jsonl_files(tmp_path):
     ]
     assert loaded.graph.getExperience("d").desc == "## Body"
     tags = loaded.graph.getAllTags()
-    assert {tag.name for tag in tags} == {"condition"}
-    canonical = next(tag for tag in tags if tag.name == "condition")
+    assert {(tag.id, tag.name) for tag in tags} == {("tag-condition", "condition")}
+    canonical = loaded.graph.getTag("tag-condition")
+    assert loaded.graph.findTag("condition") is canonical
     assert loaded.graph.getExperience("f").tagAssociations[0].tag is canonical
     assert loaded.graph.getExperience("d").tagAssociations[0].tag is canonical
-    assert {experience.id for experience in loaded.graph.findExperiences(Tag("condition"))} == {"f", "d"}
+    assert {
+        experience.id
+        for experience in loaded.graph.findExperiences(canonical)
+    } == {"f", "d"}
+
+
+def test_loading_never_generates_tag_ids_and_keeps_orphans(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "tag.jsonl").write_text(
+        json.dumps({"tag-42": {"name": "条件"}}) + "\n",
+        encoding="utf-8",
+    )
+    library = KnowledgeLibrary(root)
+    tag = library.graph.getTag("tag-42")
+    assert tag == Tag("tag-42", "条件")
+    assert library.graph.findTag("条件") == tag
+    assert library.graph.findExperiences(tag) == []
+    library.save()
+    assert json.loads((root / "tag.jsonl").read_text(encoding="utf-8")) == {
+        "tag-42": {"name": "条件"}
+    }
+
+
+def test_rename_preserves_id_and_associations_across_reload(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    library.graph.createExperienceBuilder().createFactual("f", {
+        "environment": [], "background": "", "process": "", "results": [],
+    }, {"title": "T", "cue": "", "conclusion": ""})
+    original = library.graph.createTag("旧名称")
+    library.graph.updateTagAssociations("f", [], [
+        TagAssociation(original, RelationType.Dependency, "reason"),
+    ], [])
+    renamed = library.graph.renameTag(original.id, "新名称")
+    assert renamed.id == original.id
+    assert library.graph.findTag("旧名称") is None
+    assert library.graph.findTag("新名称") is renamed
+    assert library.graph.getExperience("f").tagAssociations[0].tag is renamed
+    library.save()
+
+    loaded = KnowledgeLibrary(library.root)
+    tag = loaded.graph.getTag(original.id)
+    assert tag.name == "新名称"
+    assert loaded.graph.getExperience("f").tagAssociations[0].tag is tag
+
+
+def test_tag_and_experience_ids_share_one_global_space(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    tag = library.graph.createTag("first")
+    with pytest.raises(ValueError, match="id already exists"):
+        library.graph.createExperienceBuilder().createFactual(tag.id, {
+            "environment": [], "background": "", "process": "", "results": [],
+        }, {"title": "T", "cue": "", "conclusion": ""})
+    with pytest.raises(ValueError, match="Resource id already exists"):
+        library.graph.createTag("second", id=tag.id)
+
+
+def test_unknown_tag_reference_in_stored_association_is_rejected(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "tag.jsonl").write_text("", encoding="utf-8")
+    (root / "fact.jsonl").write_text(json.dumps({"f": {
+        "title": "T", "cue": "", "conclusion": "",
+        "tagAsso": [{"tag": "tag-missing", "relation": "Association", "reason": "r"}],
+        "facts": {"environment": [], "background": "", "process": "", "results": []},
+    }}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown tag id: tag-missing"):
+        KnowledgeLibrary(root)
 
 
 def test_cross_file_duplicate_ids_are_rejected(tmp_path):
@@ -51,12 +128,13 @@ def test_cross_file_duplicate_ids_are_rejected(tmp_path):
         "title": "T", "cue": "", "conclusion": "", "tagAsso": [],
         "desc": "",
     }
+    (root / "tag.jsonl").write_text(json.dumps({"same": {"name": "tag"}}) + "\n")
     (root / "fact.jsonl").write_text(json.dumps({"same": {
         "title": "T", "cue": "", "conclusion": "", "tagAsso": [],
         "facts": {"environment": [], "background": "", "process": "", "results": []},
     }}) + "\n")
     (root / "deriv.jsonl").write_text(json.dumps({"same": body}) + "\n")
-    with pytest.raises(ValueError, match="Duplicate experience id"):
+    with pytest.raises(ValueError, match="Duplicate"):
         KnowledgeLibrary(root)
 
 
@@ -69,4 +147,114 @@ def test_malformed_jsonl_reports_location(tmp_path, line, message):
     root.mkdir()
     (root / "fact.jsonl").write_text(line + "\n")
     with pytest.raises(ValueError, match=message):
+        KnowledgeLibrary(root)
+
+
+def test_malformed_tag_record_is_rejected(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "tag.jsonl").write_text('{"tag-1": {"title": "wrong"}}\n')
+    with pytest.raises(ValueError, match="exactly name"):
+        KnowledgeLibrary(root)
+
+
+def _commit(library, message):
+    library.save()
+    marker = library.finalizeIteration({
+        "baseVersion": library.version(),
+        "snapshot": library.serialize(),
+        "message": message,
+    })
+    assert marker["commit"]
+    return marker["commit"]
+
+
+def test_committed_deleted_and_cross_kind_ids_are_reserved_across_reload(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    builder = library.graph.createExperienceBuilder()
+    fields = {"title": "D", "cue": "", "conclusion": "", "desc": ""}
+    builder.createDerived("derived-5", dict(fields))
+    _commit(library, "derived-5")
+    library.graph.removeExperience("derived-5")
+    _commit(library, "delete derived-5")
+
+    builder.createDerived("tag-7", dict(fields))
+    _commit(library, "tag-7 as experience")
+    library.graph.removeExperience("tag-7")
+    _commit(library, "delete tag-7 experience")
+
+    reloaded = KnowledgeLibrary(library.root)
+    assert reloaded.graph.isResourceIdTaken("derived-5")
+    assert reloaded.graph.isResourceIdTaken("tag-7")
+    generated = reloaded.graph.nextResourceId("exp", "D")
+    assert not reloaded.graph.isResourceIdTaken(generated)
+    with pytest.raises(ValueError, match="reserved"):
+        reloaded.graph.createExperienceBuilder().createDerived("derived-5", dict(fields))
+
+
+def _write_knowledge(root, tags, facts, derived):
+    root.mkdir()
+    (root / "tag.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in tags), encoding="utf-8",
+    )
+    (root / "fact.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in facts), encoding="utf-8",
+    )
+    (root / "deriv.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in derived), encoding="utf-8",
+    )
+
+
+def _fact_body(title):
+    return {
+        "title": title, "cue": "", "conclusion": "", "tagAsso": [],
+        "facts": {"environment": [], "background": "", "process": "", "results": []},
+    }
+
+
+def _derived_body(title):
+    return {
+        "title": title, "cue": "", "conclusion": "", "tagAsso": [], "desc": "",
+    }
+
+
+def test_loading_rejects_tag_name_equal_to_a_later_experience_id(tmp_path):
+    root = tmp_path / "library"
+    _write_knowledge(
+        root,
+        [{"tag-x": {"name": "f"}}],
+        [{"f": _fact_body("T")}],
+        [],
+    )
+    with pytest.raises(ValueError, match="current name/title"):
+        KnowledgeLibrary(root)
+
+
+def test_loading_rejects_experience_title_equal_to_a_resource_id(tmp_path):
+    root = tmp_path / "library"
+    _write_knowledge(
+        root,
+        [{"tag-x": {"name": "标签"}}],
+        [{"f": _fact_body("tag-x")}],
+        [],
+    )
+    with pytest.raises(ValueError, match="must not equal a resource id"):
+        KnowledgeLibrary(root)
+
+
+@pytest.mark.parametrize("factId,factTitle,derivedId,derivedTitle", [
+    ("a", "later", "later", "D"),
+    ("later", "T", "b", "later"),
+])
+def test_loading_rejects_future_id_label_matches_in_both_directions(
+    tmp_path, factId, factTitle, derivedId, derivedTitle,
+):
+    root = tmp_path / "library"
+    _write_knowledge(
+        root,
+        [],
+        [{factId: _fact_body(factTitle)}],
+        [{derivedId: _derived_body(derivedTitle)}],
+    )
+    with pytest.raises(ValueError):
         KnowledgeLibrary(root)

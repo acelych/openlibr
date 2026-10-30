@@ -3,8 +3,8 @@
 import pytest
 import yaml
 
-from openlibr.cli.main import _writeYaml
-from openlibr.workflows.channel import formatTask
+from openlibr.cli.main import _taskDocument, _writeTerminal
+import json
 from openlibr.workflows.controller import WorkflowTask
 
 
@@ -18,13 +18,13 @@ from openlibr.workflows.controller import WorkflowTask
      "boolean": "true", "number": "007", "<<": "literal key"},
 ])
 def test_cli_writes_yaml_without_losing_result_content(value, capsys):
-    _writeYaml(value)
+    _writeTerminal(value)
     output = capsys.readouterr().out
     assert not output.startswith("{")
     assert yaml.safe_load(output) == value
 
 
-def test_task_text_is_yaml_with_a_clearly_labeled_json_example():
+def test_task_document_is_yaml_with_a_clearly_labeled_json_example():
     task = WorkflowTask(
         "task-1", "initialize_experience", "prepare_input", None,
         "把文字素材整理为事实记录。",
@@ -32,7 +32,10 @@ def test_task_text_is_yaml_with_a_clearly_labeled_json_example():
                                               "process": "", "results": []}}]},
         ("标记 tag：a（reason）",),
     )
-    loaded = yaml.safe_load(formatTask(task))
+    loaded = yaml.safe_load(yaml.safe_dump(
+        _taskDocument(task), allow_unicode=True, sort_keys=False,
+    ))
     assert loaded["任务"]["action"] == "prepare_input"
     assert loaded["范围"] == ["标记 tag：a（reason）"]
-    assert loaded["提交格式（task --set 使用 JSON）"]["facts"][0]["title"] == "T"
+    example = json.loads(loaded["提交格式（task --set 使用 JSON）"])
+    assert example["facts"][0]["title"] == "T"

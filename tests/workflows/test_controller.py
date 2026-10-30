@@ -1,12 +1,13 @@
 """Workflow control plane: queue, permissions, idempotency and persistence."""
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
 from openlibr.core import DerivedExperience, FactualExperience, RelationType, Tag, TagAssociation
 from openlibr.storage.library import KnowledgeLibrary
-from openlibr.workflows.channel import formatTask
 from openlibr.workflows.controller import WorkflowController, WorkflowError, WorkflowRequest
 
 
@@ -31,27 +32,36 @@ def submit(controller, payload):
     return controller.submit(payload, task.taskId)
 
 
+def query(controller, *steps):
+    return controller.query(list(steps))
+
+
+def advance(controller):
+    controller.confirmStateEnd()
+    return controller.advanceState()
+
+
 def test_question_queue_marks_only_facts_reached_from_new_tags(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addFacts(library, "e1")
     addFacts(library, "e2")
     addFacts(library, "e3")
     library.graph.updateTagAssociations("e1", [], [
-        TagAssociation(Tag("a"), RelationType.Association, "a"),
-        TagAssociation(Tag("b"), RelationType.Association, "b"),
+        TagAssociation(Tag("tag-a", "a"), RelationType.Association, "a"),
+        TagAssociation(Tag("tag-b", "b"), RelationType.Association, "b"),
     ], [])
     library.graph.updateTagAssociations("e2", [], [
-        TagAssociation(Tag("b"), RelationType.Association, "b"),
-        TagAssociation(Tag("c"), RelationType.Association, "c"),
+        TagAssociation(Tag("tag-b", "b"), RelationType.Association, "b"),
+        TagAssociation(Tag("tag-c", "c"), RelationType.Association, "c"),
     ], [])
     library.graph.updateTagAssociations("e3", [], [
-        TagAssociation(Tag("c"), RelationType.Association, "c"),
+        TagAssociation(Tag("tag-c", "c"), RelationType.Association, "c"),
     ], [])
     library.save()
 
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("e1",)))
     submit(controller, {"expId": "e1", "connect": []})
-    controller.advanceState()
+    advance(controller)
     assert controller.task().itemId == "e1"
     submit(controller, {"questionTags": [{"tag": "a", "reason": "x"},
                                          {"tag": "b", "reason": "y"}]})
@@ -70,30 +80,32 @@ def test_derived_content_is_hidden_until_reorganize_applies_and_then_readable(tm
     addFacts(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
     ], [])
     library.save()
 
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
-    assert "d" not in controller.seekTag("shared")
-    assert "f" in controller.seekTag("shared")
+    tagged = query(controller, {"command": "seek", "mode": "tag", "value": "shared"})
+    assert [experience.id for experience in tagged["experiences"]] == ["f"]
     with pytest.raises(WorkflowError, match="not visible"):
-        controller.seekExperience("d")
+        query(controller, {"command": "seek", "mode": "exp", "value": "d"})
 
     submit(controller, {"expId": "f", "connect": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"questionTags": []})
-    controller.advanceState()
+    advance(controller)
     assert controller.action == "reorganize_tags"
     with pytest.raises(WorkflowError, match="not visible"):
-        controller.seekExperience("d")
+        query(controller, {"command": "seek", "mode": "exp", "value": "d"})
     submit(controller, {"noChange": True})
     assert controller.action == "edit_derived" and controller.derivedVisible
-    assert "d" in controller.seekTag("shared")
-    assert "text" in controller.seekExperience("d")
+    tagged = query(controller, {"command": "seek", "mode": "tag", "value": "shared"})
+    assert {experience.id for experience in tagged["experiences"]} == {"d", "f"}
+    experience = query(controller, {"command": "seek", "mode": "exp", "value": "d"})
+    assert "text" in experience["experience"].desc
 
 
 def test_no_change_false_does_not_confirm_reorganization_or_open_derived(tmp_path):
@@ -101,18 +113,18 @@ def test_no_change_false_does_not_confirm_reorganization_or_open_derived(tmp_pat
     addFacts(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
     ], [])
     library.save()
 
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
     submit(controller, {"expId": "f", "connect": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"questionTags": []})
-    controller.advanceState()
+    advance(controller)
 
     reorganize = controller.task()
     with pytest.raises(ValueError, match="noChange:false"):
@@ -122,7 +134,7 @@ def test_no_change_false_does_not_confirm_reorganization_or_open_derived(tmp_pat
     assert controller.action == "reorganize_tags"
     assert not controller.derivedVisible
     with pytest.raises(WorkflowError, match="not visible"):
-        controller.seekExperience("d")
+        query(controller, {"command": "seek", "mode": "exp", "value": "d"})
 
     submit(controller, {"noChange": True})
     assert controller.action == "edit_derived" and controller.derivedVisible
@@ -136,7 +148,7 @@ def test_idempotency_is_per_task_and_does_not_swallow_adjacent_equal_answers(tmp
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("e1", "e2")))
     submit(controller, {"expId": "e1", "connect": []})
     submit(controller, {"expId": "e2", "connect": []})
-    controller.advanceState()
+    advance(controller)
     first = controller.task()
     payload = {"questionTags": []}
     response = controller.submit(payload, first.taskId)
@@ -171,7 +183,7 @@ def test_final_task_retry_returns_original_result_after_finish(tmp_path):
     payload = {"abstract": "Only under the recorded condition.", "reference": []}
     result = controller.submit(payload, task.taskId)
     assert result.stateComplete
-    controller.advanceState()
+    advance(controller)
     assert controller.finished
     assert controller.submit(payload, task.taskId) == result
     with pytest.raises(WorkflowError, match="different answer"):
@@ -182,9 +194,8 @@ def test_ask_accepts_only_the_final_answer_not_intermediate_exploration(tmp_path
     library = KnowledgeLibrary(tmp_path / "library")
     controller = WorkflowController(library, WorkflowRequest("ask", question="what applies?"))
     task = controller.task()
-    text = formatTask(task)
-    assert "compose_answer" in text
-    assert "locate_entry" in text and "explore" in text
+    assert task.action == "compose_answer"
+    assert "locate_entry" in task.instruction and "explore" in task.instruction
     with pytest.raises(ValueError, match="abstract"):
         controller.submit({"entry": "factual-1"}, task.taskId)
     result = controller.submit({"abstract": "Answer.", "reference": []}, task.taskId)
@@ -199,23 +210,23 @@ def test_reorganize_and_fact_maintenance_reject_out_of_scope_targets(tmp_path):
     addDerived(library, "d1")
     addDerived(library, "d2")
     library.graph.updateTagAssociations("f1", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "f1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f1"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
     ], [])
     library.save()
 
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f1",)))
     submit(controller, {"expId": "f1", "connect": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"questionTags": [
         {"tag": "shared", "reason": "共享条件"},
         {"tag": "shared", "reason": "另一个理由"},
     ]})
-    controller.advanceState()
+    advance(controller)
 
-    text = formatTask(controller.task())
+    text = " ".join(controller.task().details)
     assert "shared" in text and "共享条件" in text and "另一个理由" in text
     assert "f1" in text and "f2" not in text
 
@@ -226,7 +237,7 @@ def test_reorganize_and_fact_maintenance_reject_out_of_scope_targets(tmp_path):
 
     submit(controller, {"noChange": True})
     assert controller.action == "edit_derived"
-    text = formatTask(controller.task())
+    text = " ".join(controller.task().details)
     assert "d1" in text and "d2" not in text
     with pytest.raises(ValueError, match="范围"):
         submit(controller, {"delete": ["d2"]})
@@ -235,7 +246,7 @@ def test_reorganize_and_fact_maintenance_reject_out_of_scope_targets(tmp_path):
     submit(controller, {"update": [{"expId": "d1", "patch": {"desc": "updated"}}]})
     assert library.graph.getExperience("d1").desc == "updated"
 
-    controller.advanceState()
+    advance(controller)
     assert controller.action == "tag_derived"
     with pytest.raises(ValueError, match="范围"):
         submit(controller, {"changes": [{
@@ -248,7 +259,7 @@ def test_reorganize_and_fact_maintenance_reject_out_of_scope_targets(tmp_path):
             "expId": "f2", "detach": [], "connect": [], "revise": [],
         }]})
     submit(controller, {"changes": []})
-    controller.advanceState()
+    advance(controller)
     assert controller.action == "edit_description"
     with pytest.raises(ValueError, match="范围"):
         submit(controller, {"changes": [{"expId": "f2", "patch": {"title": "x"}}]})
@@ -261,18 +272,18 @@ def test_batch_changes_prevalidate_every_item_before_applying(tmp_path):
     addFacts(library, "f1")
     addDerived(library, "d1")
     library.graph.updateTagAssociations("f1", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "f1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f1"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
     ], [])
     library.save()
 
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f1",)))
     submit(controller, {"expId": "f1", "connect": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"questionTags": []})
-    controller.advanceState()
+    advance(controller)
 
     before = [(item.tag.name, item.relation, item.reason)
               for item in library.graph.getExperience("f1").tagAssociations]
@@ -319,22 +330,24 @@ def test_prepare_input_prevalidates_all_facts_before_creating_any(tmp_path):
     assert controller.task().taskId == task.taskId
 
 
-def test_storage_failure_rolls_back_in_memory_graph_and_keeps_task(tmp_path, monkeypatch):
+def test_checkpoint_failure_before_install_rolls_back_and_does_not_consume(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addFacts(library, "f")
     library.save()
-    controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
-    task = controller.task()
 
-    def fail():
+    def fail(checkpoint):
         raise OSError("disk full")
 
-    monkeypatch.setattr(library, "save", fail)
+    controller = WorkflowController(
+        library, WorkflowRequest("merge", mergeIds=("f",)), persist=fail,
+    )
+    task = controller.task()
     with pytest.raises(OSError, match="disk full"):
         controller.submit({"expId": "f", "connect": [
             {"tag": "new", "relation": "Association", "reason": "r"}
         ]}, task.taskId)
     assert controller.task().taskId == task.taskId
+    assert controller.counts()["checkedFactCount"] == 0
     assert library.graph.getExperience("f").tagAssociations == []
     assert library.graph.getAllTags() == []
 
@@ -347,35 +360,41 @@ def test_full_update_lifecycle_persists_facts_derived_and_description(tmp_path):
         "facts": {"environment": ["e"], "background": "b", "process": "p",
                   "results": [["s", [{"source": "log", "content": "observed"}]]]},
     }]})
-    submit(controller, {"expId": "factual-1", "connect": [
+    factId = controller.task().itemId
+    assert factId is not None
+    submit(controller, {"expId": factId, "connect": [
         {"tag": "a", "relation": "Association", "reason": "r"}
     ]})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"questionTags": [{"tag": "a", "reason": "r"}]})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"noChange": True})
     submit(controller, {"create": [{
         "title": "D", "cue": "dc", "conclusion": "conditional", "desc": "body",
     }]})
-    controller.advanceState()
+    derivedId = next(
+        experience.id for experience in library.graph.getExperiences()
+        if isinstance(experience, DerivedExperience)
+    )
+    advance(controller)
     submit(controller, {"changes": [{
-        "expId": "derived-1", "detach": [],
+        "expId": derivedId, "detach": [],
         "connect": [{"tag": "a", "relation": "Association", "reason": "r"}], "revise": [],
     }]})
     submit(controller, {"changes": []})
-    controller.advanceState()
-    submit(controller, {"changes": [{"expId": "factual-1", "patch": {"title": "T2"}}]})
-    assert controller.advanceState() is False
+    advance(controller)
+    submit(controller, {"changes": [{"expId": factId, "patch": {"title": "T2"}}]})
+    assert advance(controller) is False
     assert controller.finished
 
     loaded = KnowledgeLibrary(library.root)
-    factual = loaded.graph.getExperience("factual-1")
-    derived = loaded.graph.getExperience("derived-1")
+    factual = loaded.graph.getExperience(factId)
+    derived = loaded.graph.getExperience(derivedId)
     assert isinstance(factual, FactualExperience) and factual.title == "T2"
     assert factual.results[0][1][0]["content"] == "observed"
     assert isinstance(derived, DerivedExperience) and derived.desc == "body"
     records = (library.root / "fact.jsonl").read_text().splitlines()
-    assert json.loads(records[0])["factual-1"]["facts"]["results"][0][1][0]["content"] == "observed"
+    assert json.loads(records[0])[factId]["facts"]["results"][0][1][0]["content"] == "observed"
 
 
 def test_prepare_input_accepts_empty_tag_asso_but_rejects_nonempty(tmp_path):
@@ -395,7 +414,7 @@ def test_prepare_input_accepts_empty_tag_asso_but_rejects_nonempty(tmp_path):
     assert library.graph.getExperiences() == []
 
     submit(controller, {"facts": [{**fact, "tagAsso": []}]})
-    created = library.graph.getExperience("factual-1")
+    created = library.graph.getExperiences()[0]
     assert created.tagAssociations == []
     assert controller.action == "tag_fact"
 
@@ -407,7 +426,9 @@ def test_submission_receipt_leaves_next_task_rendering_to_the_channel(tmp_path):
         "title": "T",
         "facts": {"environment": [], "background": "", "process": "", "results": []},
     }]})
-    assert result.text == "事实已创建：factual-1"
+    createdId = controller.task().itemId
+    assert createdId is not None
+    assert result.text == f"事实已创建：{createdId}"
     assert result.nextTaskId == controller.task().taskId
     assert "任务" not in result.text and "tag_fact" not in result.text
 
@@ -420,10 +441,10 @@ def test_edit_derived_create_accepts_empty_tag_asso_but_rejects_nonempty(tmp_pat
             "environment": [], "background": "", "process": "", "results": [],
         },
     }]})
-    submit(controller, {"expId": "factual-1", "connect": []})
-    controller.advanceState()
+    submit(controller, {"expId": controller.task().itemId, "connect": []})
+    advance(controller)
     submit(controller, {"questionTags": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"noChange": True})
     assert controller.action == "edit_derived"
 
@@ -432,11 +453,14 @@ def test_edit_derived_create_accepts_empty_tag_asso_but_rejects_nonempty(tmp_pat
             "title": "D", "desc": "body",
             "tagAsso": [{"tag": "a", "relation": "Association", "reason": "r"}],
         }]})
-    assert not any(experience.id == "derived-1"
+    assert not any(isinstance(experience, DerivedExperience)
                    for experience in library.graph.getExperiences())
 
     submit(controller, {"create": [{"title": "D", "desc": "body", "tagAsso": []}]})
-    created = library.graph.getExperience("derived-1")
+    created = next(
+        experience for experience in library.graph.getExperiences()
+        if isinstance(experience, DerivedExperience)
+    )
     assert created.desc == "body"
     assert created.tagAssociations == []
 
@@ -447,36 +471,44 @@ def test_edit_derived_reads_only_related_derived_scope(tmp_path):
     addDerived(library, "d1")
     addDerived(library, "d2")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
     ], [])
     library.graph.updateTagAssociations("d2", [], [
-        TagAssociation(Tag("other"), RelationType.Association, "d2"),
+        TagAssociation(Tag("tag-other", "other"), RelationType.Association, "d2"),
     ], [])
     library.save()
 
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
     submit(controller, {"expId": "f", "connect": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"questionTags": []})
-    controller.advanceState()
+    advance(controller)
     submit(controller, {"noChange": True})
     assert controller.action == "edit_derived"
 
-    tagText = controller.seekTag("shared")
-    assert "d1" in tagText and "d2" not in tagText
-    assert controller.seekTag("other") == ""
-    assert "text" in controller.seekExperience("d1")
+    tagged = query(controller, {"command": "seek", "mode": "tag", "value": "shared"})
+    ids = {experience.id for experience in tagged["experiences"]}
+    assert "d1" in ids and "d2" not in ids
+    other = query(controller, {"command": "seek", "mode": "tag", "value": "other"})
+    assert other["experiences"] == []
+    assert "text" in query(
+        controller, {"command": "seek", "mode": "exp", "value": "d1"},
+    )["experience"].desc
     with pytest.raises(WorkflowError, match="not visible"):
-        controller.seekExperience("d2")
+        query(controller, {"command": "seek", "mode": "exp", "value": "d2"})
 
     submit(controller, {})
-    controller.advanceState()
+    advance(controller)
     assert controller.action == "tag_derived"
-    assert "d2" in controller.seekTag("other")
-    assert "text" in controller.seekExperience("d2")
+    assert [experience.id for experience in query(
+        controller, {"command": "seek", "mode": "tag", "value": "other"},
+    )["experiences"]] == ["d2"]
+    assert "text" in query(
+        controller, {"command": "seek", "mode": "exp", "value": "d2"},
+    )["experience"].desc
 
 
 def test_scope_iteration_counts_only_consumed_judge_submissions(tmp_path):
@@ -489,7 +521,7 @@ def test_scope_iteration_counts_only_consumed_judge_submissions(tmp_path):
     assert controller.counts()["scopeIteration"] == 0
     submit(controller, {"expId": "e1", "connect": []})
     submit(controller, {"expId": "e2", "connect": []})
-    controller.advanceState()
+    advance(controller)
     assert controller.counts()["scopeIteration"] == 0
 
     first = controller.task()
@@ -511,3 +543,51 @@ def test_scope_iteration_counts_only_consumed_judge_submissions(tmp_path):
     assert controller.counts()["scopeIteration"] == 2
     assert controller.counts()["scopeIteration"] == controller.counts()["checkedFactCount"]
     assert controller.stateComplete
+
+
+def test_cli_tag_names_resolve_to_allocated_tag_resources(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    addFacts(library, "f")
+    library.save()
+    controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
+    submit(controller, {
+        "expId": "f",
+        "connect": [{
+            "tag": "共享条件", "relation": "Association", "reason": "r",
+        }],
+    })
+    tag = library.graph.findTag("共享条件")
+    assert tag is not None
+    assert library.graph.getExperience("f").tagAssociations[0].tag is tag
+    assert f'"tag": "{tag.id}"' in library.contents()["fact.jsonl"]
+    assert f'"{tag.id}": {{"name": "共享条件"}}' in library.contents()["tag.jsonl"]
+    renamed = library.graph.renameTag(tag.id, "新名称")
+    assert library.graph.findTag("共享条件") is None
+    assert library.graph.findTag("新名称") is renamed
+    assert library.graph.getExperience("f").tagAssociations[0].tag is renamed
+
+
+def test_workflow_layer_delegates_resource_identity_to_the_factory():
+    import openlibr.workflows.controller as controller_module
+
+    source = Path(controller_module.__file__).read_text(encoding="utf-8")
+    assert "nextResourceId" not in source
+    assert '"exp-' not in source
+    assert '"tag-' not in source
+    tree = ast.parse(source)
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    assert "time" not in imported
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if node.name not in {"_prepareInput", "_editDerived"}:
+            continue
+        body = ast.get_source_segment(source, node) or ""
+        assert "nextResourceId" not in body
+        assert "hashlib" not in body
+        assert "time" not in body

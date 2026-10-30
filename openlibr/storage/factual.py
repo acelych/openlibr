@@ -1,10 +1,12 @@
 """fact.jsonl codec: fixed facts, embedded evidence and shared editable fields."""
 
+from collections.abc import Callable
 from copy import deepcopy
 
 from ..core.builder import parseAssociations
 from ..core.factual import FactualExperience, parseFacts
 from ..core.experience import JsonObject
+from ..core.tag import Tag
 
 
 def encodeFactual(experience: FactualExperience) -> dict[str, JsonObject]:
@@ -14,7 +16,7 @@ def encodeFactual(experience: FactualExperience) -> dict[str, JsonObject]:
             "cue": experience.cue,
             "tagAsso": [
                 {
-                    "tag": association.tag.name,
+                    "tag": association.tag.id,
                     "relation": association.relation.value,
                     "reason": association.reason,
                 }
@@ -34,7 +36,9 @@ def encodeFactual(experience: FactualExperience) -> dict[str, JsonObject]:
     }
 
 
-def decodeFactual(id: str, body: object) -> FactualExperience:
+def decodeFactual(
+    id: str, body: object, resolveTag: Callable[[str], Tag],
+) -> FactualExperience:
     if not isinstance(body, dict):
         raise ValueError(f"Factual record {id} must be a JSON object")
     allowed = {"title", "cue", "conclusion", "tagAsso", "facts"}
@@ -44,7 +48,7 @@ def decodeFactual(id: str, body: object) -> FactualExperience:
         if not isinstance(body[field], str):
             raise ValueError(f"{id}.{field} must be a string")
     facts = parseFacts(body["facts"])
-    associations = parseAssociations(body["tagAsso"])
+    associations = parseAssociations(body["tagAsso"], resolveTag)
     return FactualExperience(
         id=id,
         title=body["title"],

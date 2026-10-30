@@ -24,9 +24,12 @@ ROOT = Path(__file__).resolve().parents[2]
 class CliDrivingExecutor:
     """A fake Agent that uses the same task/seek CLI a real harness would."""
 
-    def __init__(self) -> None:
+    def __init__(self, failAtFirstCompletion: bool = False) -> None:
         self.calls = 0
         self.invocations = []
+        self.failAtFirstCompletion = failAtFirstCompletion
+        self.failedOnce = False
+        self.factualId = None
 
     def run(self, invocation, *, onEvent=None):
         self.calls += 1
@@ -41,17 +44,20 @@ class CliDrivingExecutor:
             assert fetched.returncode == 0, fetched.stderr
             text = fetched.stdout
             if "当前状态工作完成" in text or "任务完成" in text:
+                if self.failAtFirstCompletion and not self.failedOnce:
+                    self.failedOnce = True
+                    return SimpleNamespace(status="failed", submitted=False, complete=False)
                 return SimpleNamespace(status="succeeded", submitted=False, complete=True)
-            action = yaml.safe_load(text)["任务"]["action"]
-            payload = self._payload(action)
+            task = yaml.safe_load(text)["任务"]
+            action = task["action"]
+            payload = self._payload(action, task)
             submitted = subprocess.run(
                 [sys.executable, "-m", "openlibr", "task", "--set", json.dumps(payload)],
                 env=environment, capture_output=True, text=True, timeout=20,
             )
             assert submitted.returncode == 0, (action, submitted.stderr, submitted.stdout)
 
-    @staticmethod
-    def _payload(action):
+    def _payload(self, action, task):
         if action == "prepare_input":
             return {"facts": [{
                 "title": "T", "cue": "C", "conclusion": "X",
@@ -59,7 +65,8 @@ class CliDrivingExecutor:
                           "results": [["observed", [{"source": "log", "content": "text"}]]]},
             }]}
         if action == "tag_fact":
-            return {"expId": "factual-1", "connect": [
+            self.factualId = task["item"]
+            return {"expId": task["item"], "connect": [
                 {"tag": "a", "relation": "Association", "reason": "r"}
             ]}
         if action == "judge_current":
@@ -74,7 +81,7 @@ class CliDrivingExecutor:
             return {"changes": []}
         if action == "compose_answer":
             return {"abstract": "The fact applies under its recorded condition.",
-                    "reference": [{"id": "factual-1", "title": "T", "cue": "C"}]}
+                    "reference": [{"id": self.factualId, "title": "T", "cue": "C"}]}
         raise AssertionError(f"Unexpected action: {action}")
 
 
@@ -95,13 +102,13 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
     assert added["status"] == "succeeded"
     assert executor.calls == 5
     library = config.getPath("library")
-    assert (library / "fact.jsonl").is_file() and (library / "deriv.jsonl").is_file()
+    assert all((library / name).is_file() for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"))
 
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 0
     answer = yaml.safe_load(capsys.readouterr().out)
     assert answer == {
         "abstract": "The fact applies under its recorded condition.",
-        "reference": [{"id": "factual-1", "title": "T", "cue": "C"}],
+        "reference": [{"id": executor.factualId, "title": "T", "cue": "C"}],
     }
     assert not config.getPath("state").exists()
 
@@ -469,7 +476,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         "environment": ["e"], "background": "b", "process": "p", "results": [],
     }, {"title": "T", "cue": "C", "conclusion": "X"})
     library.graph.updateTagAssociations("factual-1", [], [
-        TagAssociation(Tag("topic"), RelationType.Association, "r"),
+        TagAssociation(Tag("tag-topic", "topic"), RelationType.Association, "r"),
     ], [])
     library.save()
     captured = {}
@@ -496,12 +503,18 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                     )
                     return execution.stdout
 
-                assert "compose_answer" in cli("task", "--get")
-                assert "topic" in cli("seek", "--tags")
-                tagged = cli("seek", "--tags", "topic")
-                assert "factual-1" in tagged and "T" in tagged and "C" in tagged
-                assert "A recorded check" not in tagged
-                assert "T" in cli("seek", "--exp", "factual-1")
+                task = yaml.safe_load(cli("task", "--get"))
+                assert task["任务"]["action"] == "compose_answer"
+                tags = yaml.safe_load(cli("seek", "--tag"))
+                assert {"id": "tag-topic", "name": "topic"} in tags["tags"]
+                tagged = yaml.safe_load(cli("seek", "--tag", "topic"))
+                assert tagged["tag"] == {"id": "tag-topic", "name": "topic"}
+                assert tagged["experiences"] == [
+                    {"id": "factual-1", "title": "T", "cue": "C"}
+                ]
+                experience = yaml.safe_load(cli("seek", "--exp", "factual-1"))
+                assert experience["experience"]["id"] == "factual-1"
+                assert experience["experience"]["title"] == "T"
                 code = (
                     "import pathlib;"
                     f"print(pathlib.Path({str(ROOT / 'docs')!r}).exists(),"
@@ -513,7 +526,9 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                     "abstract": "The fact applies under its recorded condition.",
                     "reference": [{"id": "factual-1", "title": "T", "cue": "C"}],
                 }
-                assert "完成" in cli("task", "--set", json.dumps(answer))
+                receipt = yaml.safe_load(cli("task", "--set", json.dumps(answer)))
+                assert receipt["回执"]
+                assert receipt["状态"] == "当前状态工作完成。"
             return SimpleNamespace(status="succeeded", submitted=False, complete=True)
 
     def cli_code(process, scope, code):
@@ -540,7 +555,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
     }
 
 
-def test_workflow_marks_the_library_as_a_protected_execution_root(tmp_path, monkeypatch):
+def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, monkeypatch):
     config = configured(tmp_path)
     captured = {}
 
@@ -554,7 +569,13 @@ def test_workflow_marks_the_library_as_a_protected_execution_root(tmp_path, monk
 
     monkeypatch.setattr("openlibr.bootstrap.createExecutor", fakeCreateExecutor)
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
-    assert captured["policy"].protectedRoots == (config.getPath("library").resolve(),)
+    assert set(captured["policy"].protectedRoots) == {
+        config.getPath("library").resolve(),
+        config.configFile.resolve(),
+        config.getPath("state").resolve(),
+        config.getPath("logs").resolve(),
+        config.getPath("opencodeDatabase").resolve(),
+    }
 
 
 @pytest.mark.parametrize("case", ["state-parent", "env-db", "env-config", "always-on", "executable"])
@@ -701,7 +722,7 @@ def test_observer_monotonic_clocks_ignore_replayed_tasks(tmp_path, monkeypatch):
         observer.publish("agent_state_finished")
         assert run.state["current"]["elapsed"] == {"state": 2.0, "action": 1.0, "item": 1.0}
         second = controller.task()
-        observed.submit({"expId": "factual-1", "connect": []}, second.taskId)
+        observed.submit({"expId": second.itemId, "connect": []}, second.taskId)
         assert run.state["current"]["elapsed"] == {"state": 3.0, "action": 2.0, "item": 0.0}
         run.finish("incomplete")
 
@@ -821,3 +842,454 @@ def test_cli_rejects_invalid_task_answer_without_consuming_and_allows_retry(tmp_
         assert accepted.returncode == 0, accepted.stderr
         assert "tag_fact" in accepted.stdout
         assert controller.task().action == "tag_fact"
+
+
+def _commitCount(root):
+    value = subprocess.run(
+        ["git", "-C", str(root), "rev-list", "--count", "HEAD"],
+        capture_output=True, text=True,
+    ).stdout.strip()
+    return int(value) if value else 0
+
+
+def _gitStatus(root):
+    return subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "--", "tag.jsonl", "fact.jsonl", "deriv.jsonl"],
+        capture_output=True, text=True,
+    ).stdout
+
+
+def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatch, capsys):
+    config = configured(tmp_path)
+    executor = CliDrivingExecutor()
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
+    assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
+    library = config.getPath("library")
+    assert _commitCount(library) == 1
+    assert _gitStatus(library) == ""
+    assert subprocess.run(
+        ["git", "-C", str(library), "status", "--porcelain"],
+        capture_output=True, text=True,
+    ).stdout == ""
+    files = subprocess.run(
+        ["git", "-C", str(library), "show", "--pretty=format:", "--name-only", "HEAD"],
+        capture_output=True, text=True,
+    ).stdout.split()
+    assert sorted(files) == ["deriv.jsonl", "fact.jsonl", "tag.jsonl"]
+    assert not config.getPath("state").exists()
+
+
+def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
+    tmp_path, monkeypatch, capsys,
+):
+    config = configured(tmp_path)
+    failing = CliDrivingExecutor(failAtFirstCompletion=True)
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: failing)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
+    capsys.readouterr()
+    state = json.loads(config.getPath("state").read_text())
+    assert state["status"] == "failed"
+    checkpoint = state["checkpoint"]
+    assert checkpoint["controller"]["stateComplete"] is True
+    assert checkpoint["controller"]["stateEndConfirmed"] is False
+
+    retry = CliDrivingExecutor()
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: retry)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
+    capsys.readouterr()
+    assert retry.calls >= 1
+    library = config.getPath("library")
+    assert _commitCount(library) == 1
+    loaded = [
+        json.loads(line) for line in (library / "fact.jsonl").read_text().splitlines()
+    ]
+    assert [record[failing.factualId]["title"] for record in loaded] == ["T"]
+    assert not config.getPath("state").exists()
+
+
+def test_commit_failure_retry_only_commits_and_never_reruns_business(
+    tmp_path, monkeypatch, capsys,
+):
+    from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
+
+    config = configured(tmp_path)
+    executor = CliDrivingExecutor()
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    real = KnowledgeLibrary.finalizeIteration
+    failed = {"once": False}
+
+    def flaky(self, finalize):
+        if not failed["once"]:
+            failed["once"] = True
+            raise LibraryGitError("simulated git failure")
+        return real(self, finalize)
+
+    monkeypatch.setattr(KnowledgeLibrary, "finalizeIteration", flaky)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "simulated git failure" in captured.err
+    state = json.loads(config.getPath("state").read_text())
+    assert state["checkpoint"]["finalize"] is not None
+    library = config.getPath("library")
+    assert _commitCount(library) == 0
+    assert all((library / name).is_file() for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"))
+
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("retry must not start another business Agent")
+
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
+    capsys.readouterr()
+    assert _commitCount(library) == 1
+    assert _gitStatus(library) == ""
+    assert not config.getPath("state").exists()
+
+
+def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version(
+    tmp_path, monkeypatch, capsys,
+):
+    from openlibr.workflows.controller import WorkflowController
+
+    config = configured(tmp_path)
+    executor = CliDrivingExecutor()
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+
+    def crashAfterCommit(self, marker):
+        raise OSError("simulated crash after commit")
+
+    monkeypatch.setattr(WorkflowController, "recordCommit", crashAfterCommit)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
+    capsys.readouterr()
+    state = json.loads(config.getPath("state").read_text())
+    assert state["checkpoint"]["finalize"] is not None
+    assert "committed" not in (state["checkpoint"].get("commit") or {})
+    library = config.getPath("library")
+    assert _commitCount(library) == 1
+    assert _gitStatus(library) == ""
+
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("committed retry must not run business work")
+
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
+    capsys.readouterr()
+    assert _commitCount(library) == 1
+    assert not config.getPath("state").exists()
+
+
+def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
+    tmp_path, monkeypatch, capsys,
+):
+    config = configured(tmp_path)
+    failing = CliDrivingExecutor(failAtFirstCompletion=True)
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: failing)
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
+    capsys.readouterr()
+    state = config.getPath("state")
+    before = state.read_bytes()
+
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("conflicting request must not start an Agent")
+
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 1
+    assert "unfinished workflow checkpoint" in capsys.readouterr().err
+    assert state.read_bytes() == before
+
+    assert main(["--config", str(config.configFile), "chat", "--message", "hello"]) == 1
+    assert "unfinished workflow checkpoint" in capsys.readouterr().err
+    assert state.read_bytes() == before
+
+    assert main(["--config", str(config.configFile), "add", "different material"]) == 1
+    assert "unfinished workflow checkpoint" in capsys.readouterr().err
+    assert state.read_bytes() == before
+    assert not (config.getPath("library") / "fact.jsonl").exists() or (
+        failing.factualId in (config.getPath("library") / "fact.jsonl").read_text()
+    )
+
+
+class NoChangeMergeExecutor(CliDrivingExecutor):
+    def run(self, invocation, *, onEvent=None):
+        self.calls += 1
+        self.invocations.append(invocation)
+        environment = {**os.environ, **invocation.environment, "PYTHONPATH": str(ROOT)}
+        while True:
+            fetched = subprocess.run(
+                [sys.executable, "-m", "openlibr", "task", "--get"],
+                env=environment, capture_output=True, text=True, timeout=20,
+            )
+            assert fetched.returncode == 0, fetched.stderr
+            text = fetched.stdout
+            if "当前状态工作完成" in text or "任务完成" in text:
+                return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+            task = yaml.safe_load(text)["任务"]
+            action, item = task["action"], task.get("item")
+            if action == "tag_fact":
+                payload = {"expId": item, "connect": []}
+            elif action == "judge_current":
+                payload = {"questionTags": []}
+            elif action == "reorganize_tags":
+                payload = {"noChange": True}
+            elif action == "edit_derived":
+                payload = {}
+            else:
+                payload = {"changes": []}
+            submitted = subprocess.run(
+                [sys.executable, "-m", "openlibr", "task", "--set", json.dumps(payload)],
+                env=environment, capture_output=True, text=True, timeout=20,
+            )
+            assert submitted.returncode == 0, (action, submitted.stderr, submitted.stdout)
+
+
+def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(
+    tmp_path, monkeypatch, capsys,
+):
+    from openlibr.storage.library import KnowledgeLibrary
+
+    config = configured(tmp_path)
+    library = KnowledgeLibrary(config.getPath("library"))
+    library.graph.createExperienceBuilder().createFactual("factual-1", {
+        "environment": [], "background": "b", "process": "p", "results": [],
+    }, {"title": "T", "cue": "C", "conclusion": "X"})
+    library.save()
+    library.finalizeIteration({
+        "baseVersion": None, "snapshot": library.serialize(), "message": "baseline",
+    })
+    before = library.contents()
+    assert _commitCount(library.root) == 1
+
+    executor = NoChangeMergeExecutor()
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
+    assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
+    assert _commitCount(library.root) == 1
+    assert KnowledgeLibrary(library.root).contents() == before
+    assert not config.getPath("state").exists()
+
+
+def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from openlibr.storage.library import KnowledgeLibrary
+
+    config = configured(tmp_path)
+    library = KnowledgeLibrary(config.getPath("library"))
+    library.graph.createExperienceBuilder().createFactual("factual-1", {
+        "environment": [], "background": "b", "process": "p", "results": [],
+    }, {"title": "T", "cue": "C", "conclusion": "X"})
+    library.save()
+    library.finalizeIteration({
+        "baseVersion": None, "snapshot": library.serialize(), "message": "baseline",
+    })
+    originalLock = KnowledgeLibrary.lock
+
+    @contextmanager
+    def competingCommitBeforeLock(self):
+        other = KnowledgeLibrary(self.root)
+        other.graph.createExperienceBuilder().createFactual("factual-2", {
+            "environment": [], "background": "b", "process": "p", "results": [],
+        }, {"title": "T2", "cue": "C2", "conclusion": "X2"})
+        other.save()
+        other.finalizeIteration({
+            "baseVersion": other.version(),
+            "snapshot": other.serialize(),
+            "message": "other config iteration",
+        })
+        with originalLock(self) as value:
+            yield value
+
+    monkeypatch.setattr(KnowledgeLibrary, "lock", competingCommitBeforeLock)
+    executor = NoChangeMergeExecutor()
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
+    assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
+    assert _commitCount(library.root) == 2
+    loaded = [
+        json.loads(line) for line in (library.root / "fact.jsonl").read_text().splitlines()
+    ]
+    ids = {next(iter(record)) for record in loaded}
+    assert ids == {"factual-1", "factual-2"}
+
+
+def _split_host_resources(tmp_path):
+    config = Config.load(tmp_path / "host" / "config.json")
+    config.update({
+        "paths": {
+            "library": "../knowledge",
+            "state": "../state.json",
+            "logs": "../logs",
+            "opencodeDatabase": "../sessions/opencode.db",
+        },
+        "executionEnvironment": {"mode": "sandbox"},
+    })
+    config.save()
+    return config
+
+
+@pytest.mark.parametrize("resource", ["state", "logs", "database", "config"])
+def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, resource):
+    from openlibr.bootstrap import validateWorkflowResources
+
+    config = _split_host_resources(tmp_path)
+    material = tmp_path / "material"
+    material.mkdir()
+    if resource == "state":
+        config.update({"paths": {"state": str(material / "state.json")}})
+    elif resource == "logs":
+        config.update({"paths": {"logs": str(material / "logs")}})
+    elif resource == "database":
+        config.update({"paths": {"opencodeDatabase": str(material / "session.db")}})
+    else:
+        material = config.configFile.parent
+    with pytest.raises(ValueError, match="protected resource"):
+        validateWorkflowResources(
+            config, [material], config.getPath("library"),
+        )
+
+
+def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path):
+    from dataclasses import replace
+
+    from openlibr.bootstrap import _protectedResources
+    from openlibr.harness.exec.environment import (
+        EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
+        ExecutionEnvironment,
+    )
+
+    config = _split_host_resources(tmp_path)
+    library = config.getPath("library")
+    roots = _protectedResources(config, library)
+    policy = replace(
+        EnvironmentPolicy.fromConfig(config), protectedRoots=roots,
+        workspaceAccess="read-only",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            statePaths={"database": config.getPath("opencodeDatabase")},
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with manager.open("native-session"):
+        pass
+
+
+def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
+    tmp_path,
+):
+    from dataclasses import replace
+
+    from openlibr.bootstrap import _protectedResources
+    from openlibr.harness.exec.environment import (
+        EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
+        ExecutionEnvironment,
+    )
+    from openlibr.harness.exec.process import ProcessRunner
+
+    config = _split_host_resources(tmp_path)
+    for name in ("state", "logs"):
+        path = config.getPath(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name == "logs":
+            path.mkdir(exist_ok=True)
+        else:
+            path.write_text("{}", encoding="utf-8")
+    library = config.getPath("library")
+    roots = _protectedResources(config, library)
+    work = tmp_path / "work"
+    work.mkdir()
+    policy = replace(
+        EnvironmentPolicy.fromConfig(config), protectedRoots=roots,
+        workspaceAccess="read-only",
+    )
+    try:
+        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            statePaths={"database": config.getPath("opencodeDatabase")},
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    code = f'''
+import json, pathlib
+paths = {{
+    "config": {str(config.configFile)!r},
+    "state": {str(config.getPath("state"))!r},
+    "logs": {str(config.getPath("logs"))!r},
+    "library": {str(library)!r},
+}}
+print(json.dumps({{name: pathlib.Path(path).exists() for name, path in paths.items()}}))
+'''
+    with manager.open("protected-host") as scope:
+        execution = ProcessRunner().run(
+            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            environment=scope.environment(), input="", timeout=10,
+            runEnvironment=scope,
+        )
+    assert execution.status == "exited" and execution.returncode == 0, execution.stderr
+    assert json.loads(execution.stdout) == {
+        "config": False, "state": False, "logs": False, "library": False,
+    }
+
+
+def test_cli_rejects_symlinked_material_without_reading_it(tmp_path, monkeypatch, capsys):
+    config = configured(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("host secret")
+    linked = tmp_path / "linked-materials"
+    linked.symlink_to(outside)
+
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("symlinked material must be rejected before the Agent starts")
+
+    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    assert main([
+        "--config", str(config.configFile), "add", "raw", "--dir", str(linked),
+    ]) == 1
+    assert "symbolic link" in capsys.readouterr().err
+    assert not config.getPath("state").exists()
+
+
+def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
+    from dataclasses import replace
+
+    from openlibr.bootstrap import _protectedResources
+    from openlibr.harness.exec.environment import (
+        EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
+        ExecutionEnvironment,
+    )
+
+    config = _split_host_resources(tmp_path)
+    native = tmp_path / "native.jsonc"
+    native.write_text("{}", encoding="utf-8")
+    config.update({"paths": {"opencodeConfig": str(native)}})
+    roots = _protectedResources(config, config.getPath("library"))
+    policy = replace(
+        EnvironmentPolicy.fromConfig(config), protectedRoots=roots,
+        workspaceAccess="read-only",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            readOnlyPaths=(native,),
+            statePaths={"database": config.getPath("opencodeDatabase")},
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with manager.open("native-config"):
+        pass
+
+    parentManager = ExecutionEnvironment(policy, EnvironmentRequirements(
+        workDirectory=work, executable=sys.executable,
+        readOnlyPaths=(native.parent,),
+        statePaths={"database": config.getPath("opencodeDatabase")},
+    ))
+    with pytest.raises(ValueError, match="Declared resource"):
+        with parentManager.open("native-config-parent"):
+            pass

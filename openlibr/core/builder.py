@@ -1,6 +1,7 @@
 """Abstract factory and its graph-bound implementation."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from .derived import DerivedExperience
@@ -12,22 +13,29 @@ if TYPE_CHECKING:
     from .graph import KnowledgeGraph
 
 
-def parseAssociations(value: object) -> list[TagAssociation]:
+def parseAssociations(
+    value: object, resolve: Callable[[str], Tag],
+) -> list[TagAssociation]:
+    """Parse name- or id-oriented association text through a caller resolver.
+
+    CLI submissions carry tag names; stored JSONL carries tag ids. Both resolve
+    to the same canonical Tag resource at the graph boundary.
+    """
     if value is None:
         return []
     if not isinstance(value, list):
         raise ValueError("tagAsso must be an array")
     result = []
-    names = set()
+    references = set()
     for item in value:
         if not isinstance(item, dict) or set(item) != {"tag", "relation", "reason"}:
             raise ValueError("Each tagAsso item requires tag, relation and reason")
-        name, relation, reason = item["tag"], item["relation"], item["reason"]
-        if not isinstance(name, str) or not name:
+        reference, relation, reason = item["tag"], item["relation"], item["reason"]
+        if not isinstance(reference, str) or not reference:
             raise ValueError("tagAsso.tag must be a nonempty string")
-        if name in names:
-            raise ValueError(f"Duplicate tag association: {name}")
-        names.add(name)
+        if reference in references:
+            raise ValueError(f"Duplicate tag association: {reference}")
+        references.add(reference)
         if not isinstance(relation, str):
             raise ValueError("tagAsso.relation must be a relation name")
         try:
@@ -36,7 +44,10 @@ def parseAssociations(value: object) -> list[TagAssociation]:
             raise ValueError(f"Unknown relation type: {relation}") from None
         if not isinstance(reason, str):
             raise ValueError("tagAsso.reason must be a string")
-        result.append(TagAssociation(Tag(name), parsedRelation, reason))
+        tag = resolve(reference)
+        if not isinstance(tag, Tag):
+            raise TypeError("Association resolver must return a Tag")
+        result.append(TagAssociation(tag, parsedRelation, reason))
     return result
 
 
@@ -63,12 +74,14 @@ class ExperienceBuilder(ABC):
 
     @abstractmethod
     def createFactual(
-        self, id: str, facts: JsonObject, desc: JsonObject
+        self, id: str | None, facts: JsonObject, desc: JsonObject
     ) -> FactualExperience:
         raise NotImplementedError
 
     @abstractmethod
-    def createDerived(self, id: str, content: JsonObject) -> DerivedExperience:
+    def createDerived(
+        self, id: str | None, content: JsonObject
+    ) -> DerivedExperience:
         raise NotImplementedError
 
 
@@ -81,13 +94,19 @@ class GraphExperienceBuilder(ExperienceBuilder):
         self._targetGraph = targetGraph
 
     def createFactual(
-        self, id: str, facts: JsonObject, desc: JsonObject
+        self, id: str | None, facts: JsonObject, desc: JsonObject
     ) -> FactualExperience:
         graph = self._targetGraph
-        self._validateId(id, graph)
         parsedFacts = parseFacts(facts)
         values = _editable(desc)
-        associations = parseAssociations(desc.get("tagAsso"))
+        if id is None:
+            id = graph.nextResourceId("exp", values["title"])
+        pending: dict[str, Tag] = {}
+        reserved = {id} if isinstance(id, str) and id else set()
+        associations = parseAssociations(
+            desc.get("tagAsso"),
+            lambda name: graph.resolveTagName(name, pending, reserved=reserved),
+        )
         experience = FactualExperience(
             id=id,
             title=values["title"],
@@ -100,16 +119,24 @@ class GraphExperienceBuilder(ExperienceBuilder):
         )
         return self._register(graph, experience, associations)
 
-    def createDerived(self, id: str, content: JsonObject) -> DerivedExperience:
+    def createDerived(
+        self, id: str | None, content: JsonObject
+    ) -> DerivedExperience:
         graph = self._targetGraph
-        self._validateId(id, graph)
         if not isinstance(content, dict):
             raise ValueError("Derived content must be a JSON object")
         values = _editable(content, allowDesc=True)
         desc = content.get("desc", "")
         if not isinstance(desc, str):
             raise ValueError("desc must be a string")
-        associations = parseAssociations(content.get("tagAsso"))
+        if id is None:
+            id = graph.nextResourceId("exp", values["title"])
+        pending: dict[str, Tag] = {}
+        reserved = {id} if isinstance(id, str) and id else set()
+        associations = parseAssociations(
+            content.get("tagAsso"),
+            lambda name: graph.resolveTagName(name, pending, reserved=reserved),
+        )
         experience = DerivedExperience(
             id=id,
             title=values["title"],
@@ -118,13 +145,6 @@ class GraphExperienceBuilder(ExperienceBuilder):
             desc=desc,
         )
         return self._register(graph, experience, associations)
-
-    @staticmethod
-    def _validateId(id: str, graph: "KnowledgeGraph") -> None:
-        if not isinstance(id, str) or not id:
-            raise ValueError("A nonempty experience id is required")
-        if any(experience.id == id for experience in graph.getExperiences()):
-            raise ValueError(f"Experience id already exists: {id}")
 
     @staticmethod
     def _register(graph, experience, associations):

@@ -1,4 +1,4 @@
-"""Invocation-bound loopback channel for ``task`` and ``seek`` CLI calls."""
+"""Invocation-bound loopback channel for read queries and ``task`` CLI calls."""
 
 from __future__ import annotations
 
@@ -7,63 +7,114 @@ import json
 import secrets
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Lock, Thread
-from urllib.parse import parse_qs, urlparse
+from threading import Event, Lock, Thread
 
-import yaml
-
-from .controller import WorkflowController, WorkflowError, WorkflowTask
-
-
-def formatTask(task: WorkflowTask) -> str:
-    """Render one task as terminal YAML, with its example kept as JSON."""
-    document: dict = {
-        "任务": {
-            "activity": task.activity,
-            "action": task.action,
-            "item": task.itemId,
-        },
-        "说明": task.instruction,
-    }
-    if task.details:
-        document["范围"] = list(task.details)
-    lines = yaml.safe_dump(
-        document, allow_unicode=True, sort_keys=False,
-        default_flow_style=False, default_style='"', indent=2,
-    ).rstrip("\n").splitlines()
-    if task.example is not None:
-        lines.append("提交格式（task --set 使用 JSON）:")
-        example = json.dumps(task.example, ensure_ascii=False, indent=2)
-        lines.extend("  " + line for line in example.splitlines())
-    return "\n".join(lines)
+from ..core.derived import DerivedExperience
+from ..core.factual import FactualExperience
+from ..storage.derived import encodeDerived
+from ..storage.factual import encodeFactual
+from .controller import WorkflowController, WorkflowError
 
 
-def taskText(controller: WorkflowController) -> str:
-    """Terminal text for a task GET, including state-boundary messages."""
-    if controller.finished:
-        return "任务完成。"
-    if controller.stateComplete:
-        return "当前状态工作完成。"
-    task = controller.task()
-    if task is None:
-        raise WorkflowError("No current task")
-    return formatTask(task)
+_CORRECTABLE = (ValueError, KeyError, TypeError)
+
+
+def _fatalCause(error: BaseException) -> BaseException | None:
+    """Find an internal failure behind a workflow error wrapper.
+
+    The controller attaches the original exception with ``raise ... from``.
+    User-correctable format, hash and type errors are not fatal; I/O, memory
+    and unexpected internal exceptions are. Keeping the cause avoids adding
+    temporary attributes to domain errors.
+    """
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (OSError, MemoryError)):
+            return current
+        if not isinstance(current, (WorkflowError, *_CORRECTABLE)):
+            if isinstance(current, Exception):
+                return current
+        current = current.__cause__
+    return None
+
+
+def _problemText(error: BaseException) -> str:
+    cause = _fatalCause(error)
+    value = cause if cause is not None else error
+    text = str(value).strip()
+    return text or type(value).__name__
+
+
+def _tagView(tag) -> dict:
+    return {"id": tag.id, "name": tag.name}
+
+
+def _encodeExperience(experience) -> dict:
+    if isinstance(experience, FactualExperience):
+        body = encodeFactual(experience)[experience.id]
+    elif isinstance(experience, DerivedExperience):
+        body = encodeDerived(experience)[experience.id]
+    else:  # pragma: no cover - graph only holds the two subclasses
+        raise TypeError(f"Unknown experience type: {type(experience).__name__}")
+    body["tagAsso"] = [
+        {
+            "tag": association.tag.id,
+            "name": association.tag.name,
+            "relation": association.relation.value,
+            "reason": association.reason,
+        }
+        for association in experience.tagAssociations
+    ]
+    return {"id": experience.id, **body}
+
+
+def _encodeQuery(result: dict) -> dict:
+    kind = result["kind"]
+    if kind == "tags":
+        return {
+            "kind": kind, "source": result["source"],
+            "tags": [_tagView(tag) for tag in result["tags"]],
+        }
+    if kind == "tag":
+        tag = result["tag"]
+        return {
+            "kind": kind, "source": result["source"], "tag": _tagView(tag),
+            "experiences": [
+                {"id": experience.id, "title": experience.title, "cue": experience.cue}
+                for experience in result["experiences"]
+            ],
+        }
+    if kind == "experience":
+        return {
+            "kind": kind, "source": result["source"],
+            "experience": _encodeExperience(result["experience"]),
+        }
+    if kind == "history":
+        return {
+            "kind": kind, "source": result["source"], "records": result["records"],
+        }
+    raise WorkflowError(f"Unknown query result: {kind}")
 
 
 class WorkflowChannel:
-    """Serves the current invocation's task/seek routes with one credential."""
+    """Serve the current invocation's task and query routes with one credential."""
 
     def __init__(
         self,
         invocationId: str,
         controller: WorkflowController,
-        submissionTexts: dict[str, str] | None = None,
+        cancellation: Event | None = None,
     ) -> None:
+        if cancellation is not None and not isinstance(cancellation, Event):
+            raise TypeError("cancellation must be a threading.Event")
         self.invocationId = invocationId
         self.controller = controller
+        self.cancellation = cancellation
         self._token = secrets.token_urlsafe(32)
         self._lock = Lock()
-        self._submissionTexts = submissionTexts if submissionTexts is not None else {}
+        self._fatalReason: str | None = None
         self._taskFile = Path(
             NamedTemporaryFile(prefix="openlibr-task-", delete=False).name
         )
@@ -72,23 +123,23 @@ class WorkflowChannel:
     def taskFile(self) -> Path:
         return self._taskFile
 
-    def submissionText(self, taskId: str, result) -> str:
-        """Materialize a submission receipt once, then replay it verbatim.
+    @property
+    def fatalReason(self) -> str | None:
+        with self._lock:
+            return self._fatalReason
 
-        The controller caches the consumed result by task id, while the next
-        task text belongs to this interface. Caching the rendered text keeps a
-        replay of an old submission from reading the controller's newer task.
-        """
-        cached = self._submissionTexts.get(taskId)
-        if cached is not None:
-            return cached
-        text = result.text
-        if result.nextTaskId is not None:
-            task = self.controller.task()
-            if task is not None and task.taskId == result.nextTaskId:
-                text = text + "\n" + formatTask(task)
-        self._submissionTexts[taskId] = text
-        return text
+    def _noteFatal(self, error: BaseException) -> bool:
+        faulted = bool(getattr(self.controller, "faulted", False))
+        cause = _fatalCause(error)
+        if cause is None and not faulted:
+            return False
+        reason = "workflow_faulted" if faulted else type(cause).__name__
+        with self._lock:
+            if self._fatalReason is None:
+                self._fatalReason = reason
+        if self.cancellation is not None:
+            self.cancellation.set()
+        return True
 
     def environment(self) -> dict[str, str]:
         base = f"http://127.0.0.1:{self._server.server_port}/workflow"
@@ -106,68 +157,111 @@ class WorkflowChannel:
             def do_GET(self):
                 if not self._authorized():
                     return
-                url = urlparse(self.path)
                 try:
                     with channel._lock:
-                        if url.path == "/workflow/task":
-                            task = channel.controller.task()
-                            text = taskText(channel.controller)
-                            self.reply(200, {
-                                "text": text,
-                                "taskId": task.taskId if task is not None else None,
-                                "stateComplete": channel.controller.stateComplete,
-                                "finished": channel.controller.finished,
-                            })
-                        elif url.path == "/workflow/seek/tags":
-                            self.reply(200, {"text": channel.controller.seekTags()})
-                        elif url.path == "/workflow/seek/tag":
-                            name = parse_qs(url.query).get("name", [""])[0]
-                            self.reply(200, {"text": channel.controller.seekTag(name)})
-                        elif url.path == "/workflow/seek/exp":
-                            expId = parse_qs(url.query).get("id", [""])[0]
-                            self.reply(200, {"text": channel.controller.seekExperience(expId)})
+                        if self.path == "/workflow/task":
+                            self._task()
                         else:
-                            self.reply(404, {"error": "Unknown workflow endpoint"})
-                except (WorkflowError, ValueError, KeyError) as error:
-                    self.reply(422, {"error": str(error)})
+                            self._fail(404, None, "request", "request", "Unknown workflow endpoint")
+                except Exception as error:
+                    fatal = channel._noteFatal(error)
+                    self._fail(
+                        500 if fatal else 422, error, "task", "task --get",
+                        _problemText(error),
+                    )
 
             def do_POST(self):
                 if not self._authorized():
                     return
-                if urlparse(self.path).path != "/workflow/task":
-                    self.reply(404, {"error": "Unknown workflow endpoint"})
-                    return
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     if size <= 0 or size > 8 * 1024 * 1024:
-                        raise ValueError("Invalid submission body size")
+                        raise ValueError("Invalid workflow body size")
                     body = json.loads(self.rfile.read(size))
-                    if not isinstance(body, dict) or set(body) != {"invocationId", "payload", "taskId"}:
+                    if not isinstance(body, dict):
+                        raise ValueError("Workflow body must be a JSON object")
+                    if self.path == "/workflow/task":
+                        self._submit(body)
+                    elif self.path == "/workflow/query":
+                        self._query(body)
+                    else:
+                        self._fail(404, None, "request", "request", "Unknown workflow endpoint")
+                except Exception as error:
+                    fatal = channel._noteFatal(error)
+                    self._fail(
+                        500 if fatal else 422, error, "request", "request",
+                        _problemText(error),
+                    )
+
+            def _task(self):
+                task = channel.controller.task()
+                self.reply(200, {
+                    "task": task.toDict() if task is not None else None,
+                    "stateComplete": channel.controller.stateComplete,
+                    "finished": channel.controller.finished,
+                })
+
+            def _submit(self, body):
+                try:
+                    if set(body) != {"invocationId", "payload", "taskId"}:
                         raise ValueError("Expected invocationId, payload and taskId")
                     if body["invocationId"] != channel.invocationId:
                         raise ValueError("Submission belongs to a different invocation")
                     with channel._lock:
-                        result = channel.controller.submit(body["payload"], body["taskId"])
-                        # A repeated request for an old task must return the
-                        # cached response, not the task that is current now.
-                        self.reply(200, {
-                            "text": channel.submissionText(body["taskId"], result),
-                            "taskId": result.nextTaskId,
-                            "stateComplete": result.stateComplete,
-                            "finished": result.finished,
-                        })
-                except (WorkflowError, ValueError, KeyError) as error:
-                    self.reply(422, {"error": str(error)})
-                except Exception:
-                    self.reply(500, {"error": "Workflow request failed"})
+                        result = channel.controller.submit(
+                            body["payload"], body["taskId"],
+                        )
+                except Exception as error:
+                    fatal = channel._noteFatal(error)
+                    self._fail(
+                        500 if fatal else 422, error, "task", "task --set",
+                        _problemText(error),
+                    )
+                    return
+                self.reply(200, {"receipt": result.toDict()})
+
+            def _query(self, body):
+                command = "query"
+                try:
+                    if set(body) != {"invocationId", "chain"}:
+                        raise ValueError("Expected invocationId and chain")
+                    if body["invocationId"] != channel.invocationId:
+                        raise ValueError("Query belongs to a different invocation")
+                    chain = body["chain"]
+                    if not isinstance(chain, list):
+                        raise ValueError("Query chain must be an array")
+                    if chain and isinstance(chain[0], dict):
+                        first = chain[0].get("command")
+                        if isinstance(first, str):
+                            command = first
+                    with channel._lock:
+                        result = channel.controller.query(chain)
+                except Exception as error:
+                    fatal = channel._noteFatal(error)
+                    self._fail(
+                        500 if fatal else 422, error, command, "query",
+                        _problemText(error),
+                    )
+                    return
+                self.reply(200, {"result": _encodeQuery(result)})
 
             def _authorized(self):
                 if not secrets.compare_digest(
                     self.headers.get("Authorization", ""), "Bearer " + channel._token
                 ):
-                    self.reply(403, {"error": "Invalid workflow token"})
+                    self._fail(403, None, "request", "request", "Invalid workflow token")
                     return False
                 return True
+
+            def _fail(self, status, error, command, operation, problem):
+                stage = getattr(error, "stage", None)
+                located = getattr(error, "command", None)
+                self.reply(status, {"error": {
+                    "stage": stage,
+                    "command": located or command,
+                    "operation": operation,
+                    "problem": problem,
+                }})
 
             def reply(self, status, value):
                 content = json.dumps(value, ensure_ascii=False).encode("utf-8")

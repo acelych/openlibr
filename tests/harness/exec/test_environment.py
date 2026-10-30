@@ -149,3 +149,159 @@ def test_unavailable_backend_never_falls_back_and_closed_scope_is_unusable(tmp_p
     with pytest.raises(RuntimeError, match="not active"):
         scope.environment()
     assert not root.exists()
+
+
+def test_protected_state_parent_supports_single_sqlite_database_and_wal(tmp_path):
+    protected = tmp_path / "config.json"
+    protected.write_text("{}", encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    database = sessions / "opencode.db"
+
+    def manager():
+        return ExecutionEnvironment(
+            EnvironmentPolicy(
+                tempRoot=tmp_path / "temporary",
+                artifactDirectory=tmp_path / "artifacts",
+                protectedRoots=(protected,), workspaceAccess="read-only",
+            ),
+            EnvironmentRequirements(
+                executable=sys.executable,
+                statePaths={"database": database},
+            ),
+        )
+
+    write = (
+        "import sqlite3,sys,pathlib;"
+        "c=sqlite3.connect(pathlib.Path(sys.argv[1]));"
+        "c.execute('pragma journal_mode=wal');"
+        "c.execute('create table if not exists t(v)');"
+        "c.execute('insert into t values(1)');c.commit();c.close()"
+    )
+    with manager().open("first-wal") as scope:
+        execution = ProcessRunner().run(
+            [sys.executable, "-c", write, str(scope.statePath("database"))],
+            cwd=scope.workDirectory, environment=scope.environment(),
+            input="", timeout=10, runEnvironment=scope,
+        )
+    assert execution.status == "exited" and execution.returncode == 0, execution.stderr
+    assert {path.name for path in sessions.iterdir()} <= {
+        "opencode.db", "opencode.db-wal", "opencode.db-shm", "opencode.db-journal",
+    }
+    assert database.is_file()
+
+    read = (
+        "import sqlite3,sys,pathlib;"
+        "c=sqlite3.connect(pathlib.Path(sys.argv[1]));"
+        "print(c.execute('select count(*) from t').fetchone()[0])"
+    )
+    with manager().open("second-wal") as scope:
+        execution = ProcessRunner().run(
+            [sys.executable, "-c", read, str(scope.statePath("database"))],
+            cwd=scope.workDirectory, environment=scope.environment(),
+            input="", timeout=10, runEnvironment=scope,
+        )
+    assert execution.status == "exited" and execution.returncode == 0, execution.stderr
+    assert execution.stdout.strip() == "1"
+
+
+@pytest.mark.parametrize("stateName", ["database", "alwaysOn"])
+@pytest.mark.parametrize("extra", ["file", "directory", "symlink"])
+def test_protected_state_parent_rejects_undeclared_entries(tmp_path, stateName, extra):
+    protected = tmp_path / "config.json"
+    protected.write_text("{}", encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    declared = sessions / ("opencode.db" if stateName == "database" else "AGENTS.md")
+    if extra == "file":
+        (sessions / "auth.json").write_text("secret", encoding="utf-8")
+    elif extra == "directory":
+        (sessions / "nested").mkdir()
+    else:
+        target = tmp_path / "outside.txt"
+        target.write_text("outside", encoding="utf-8")
+        (sessions / "auth.json").symlink_to(target)
+    manager = ExecutionEnvironment(
+        EnvironmentPolicy(
+            tempRoot=tmp_path / "temporary",
+            artifactDirectory=tmp_path / "artifacts",
+            protectedRoots=(protected,), workspaceAccess="read-only",
+        ),
+        EnvironmentRequirements(
+            executable=sys.executable, statePaths={stateName: declared},
+        ),
+    )
+    with pytest.raises(ValueError, match="dedicated session directory"):
+        with manager.open("undeclared"):
+            pass
+
+
+def test_unprotected_host_state_parent_keeps_explicit_directory_semantics(tmp_path):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "auth.json").write_text("host side data", encoding="utf-8")
+    database = sessions / "opencode.db"
+    manager = ExecutionEnvironment(
+        policy(tmp_path, mode="host"),
+        EnvironmentRequirements(statePaths={"database": database}),
+    )
+    with manager.open("host-explicit") as scope:
+        assert scope.statePath("database") == database.resolve()
+        scope.statePath("database").write_text("database", encoding="utf-8")
+    assert database.read_text() == "database"
+    assert (sessions / "auth.json").read_text() == "host side data"
+
+
+def test_protected_native_config_projection_is_file_only_in_real_sandbox(tmp_path):
+    nativeDirectory = tmp_path / "native"
+    nativeDirectory.mkdir()
+    native = nativeDirectory / "config.jsonc"
+    native.write_text("{}", encoding="utf-8")
+    sibling = nativeDirectory / "auth.json"
+    sibling.write_text("secret", encoding="utf-8")
+    manager = ExecutionEnvironment(
+        EnvironmentPolicy(
+            tempRoot=tmp_path / "temporary",
+            artifactDirectory=tmp_path / "artifacts",
+            protectedRoots=(native,), workspaceAccess="read-only",
+        ),
+        EnvironmentRequirements(executable=sys.executable, readOnlyPaths=(native,)),
+    )
+    code = f'''
+import json, pathlib
+native = pathlib.Path({str(native)!r})
+sibling = pathlib.Path({str(sibling)!r})
+print(json.dumps({{"native": native.read_text(), "sibling": sibling.exists()}}))
+'''
+    with manager.open("native-config") as scope:
+        execution = ProcessRunner().run(
+            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            environment=scope.environment(), input="", timeout=10,
+            runEnvironment=scope,
+        )
+    assert execution.status == "exited" and execution.returncode == 0, execution.stderr
+    assert json.loads(execution.stdout) == {"native": "{}", "sibling": False}
+
+
+def test_protected_state_parent_allows_all_declared_files_and_sqlite_sidecars(tmp_path):
+    protected = tmp_path / "config.json"
+    protected.write_text("{}", encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    database = sessions / "opencode.db"
+    alwaysOn = sessions / "AGENTS.md"
+    database.write_text("database", encoding="utf-8")
+    alwaysOn.write_text("context", encoding="utf-8")
+    (sessions / "opencode.db-wal").write_text("wal", encoding="utf-8")
+    (sessions / "opencode.db-shm").write_text("shm", encoding="utf-8")
+    (sessions / "opencode.db-journal").write_text("journal", encoding="utf-8")
+    manager = ExecutionEnvironment(
+        policy(
+            tmp_path, mode="host", protectedRoots=(protected,),
+        ),
+        EnvironmentRequirements(statePaths={
+            "database": database, "alwaysOn": alwaysOn,
+        }),
+    )
+    with manager.open("declared-siblings") as scope:
+        assert scope.statePath("database") == database.resolve()
+        assert scope.statePath("alwaysOn") == alwaysOn.resolve()

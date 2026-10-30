@@ -153,9 +153,16 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     if required:
         args.append("--require-submission")
     assert main(args) == (0 if outcome == "succeeded" else 1)
-    output = yaml.safe_load(capsys.readouterr().out)
-    assert output["status"] == status
-    assert output["submitted"] == accepted
+    captured = capsys.readouterr()
+    if outcome == "succeeded":
+        output = yaml.safe_load(captured.out)
+        assert output["status"] == status
+        assert output["submitted"] == accepted
+        complete = output["complete"]
+    else:
+        assert captured.out == ""
+        assert captured.err
+        complete = False
     assert not config.getPath("state").exists()
     log = next(config.getPath("logs").glob("*.log"))
     records = [json.loads(line) for line in log.read_text().splitlines()]
@@ -163,7 +170,7 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     assert final["event"] == "run_finished"
     assert final["data"]["to"]["status"] == outcome
     assert final["data"]["current"]["submitted"] == accepted
-    assert final["data"]["current"]["complete"] == output["complete"]
+    assert final["data"]["current"]["complete"] == complete
     assert any(line["owner"] == "openlibr.cli.main" for line in records)
     for private in ("private prompt", "private reply", "private native error", "private stderr", "submitted content"):
         assert private not in log.read_text()
