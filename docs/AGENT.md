@@ -363,7 +363,7 @@ AgentInvocation 是调用输入，不能用全局配置代替；超时、取消�
 | --- | --- | --- |
 | AgentInvocation | id: String；`contextPlan: Optional<ContextPlan> = None`；`profile: Optional<ContextProfile> = None`；`startupData: Mapping<String, JsonValue> = {}`；`sessionID: Optional<String>`；`requiredCapabilities: frozenset<String>`；requireSubmission: bool；`validateSubmission: Optional<Callable>`；`timeout: Optional<float>`；`cancellation: Optional<Event>`；`environment: dict<String, String>` | 作为 AgentExecutor.run 的输入；校验规则见上段 |
 | SubmissionChannel | invocationId: String；`validator: Optional<Callable>`；私有 `_receipt: Optional<SubmissionReceipt>`、`_token: String`、`_lock: Lock`；`receipt: Optional<SubmissionReceipt>`，查询返回副本 | accept(invocationId, payload) → SubmissionReceipt；environment() → dict；`__enter__()` → SubmissionChannel；`__exit__()` → void |
-| ProcessRunner | 可复用的 CLI 子进程组件 | run(command, cwd, environment, input, timeout, cancellation, onLine, runEnvironment) → ProcessExecution；在 RunEnvironment 中启动 |
+| ProcessRunner | 可复用的 CLI 子进程组件 | run(command, *, cwd, environment, input, timeout, cancellation, onLine, runEnvironment) → ProcessExecution；在 RunEnvironment 中启动 |
 | ProcessExecution | status: String，进程本地的 exited／timed_out／cancelled／failed；`returncode: Optional<int>`；stdout、stderr: String；`error: Optional<String>` | 仅由 harness 内部使用；结合退出码更新 Runtime 的普通状态值，不返回给 Agent |
 | SubmissionReceipt | invocationId、receiptId: String；payload: JsonValue | toDict() → dict；仅在 agent 提交协议内使用 |
 
@@ -406,7 +406,7 @@ Execution 是 `harness/exec/` 内的独立职责，提供 ExecutionEnvironment�
 | EnvironmentRequirements | `workDirectory: Optional<Path>`；`executable: Optional<String>`；`readOnlyPaths: tuple<Path>`；statePaths、environment: Mapping | 运行时声明需要的工作区、原生资源和状态路径 |
 | PathBinding | source: Path；`target: Optional<String>`；writable: bool | 资源投影声明 |
 | ExecutionEnvironment | policy: EnvironmentPolicy；requirements: EnvironmentRequirements | 构建时检查系统资源和后端可用性；open(invocationId) → RunEnvironment |
-| RunEnvironment | root、home、tmp、contextDirectory、workDirectory: Path | environment(overrides) → dict；statePath(name) → `Optional<Path>`；contextPath(filename) → Path；launch(command, cwd, environment) → tuple；finish(artifacts, success) → Mapping |
+| RunEnvironment | root、home、tmp、contextDirectory、workDirectory: Path | environment(overrides) → dict；statePath(name) → `Optional<Path>`；contextPath(filename) → Path；launch(command, cwd, environment) → tuple；finish(artifacts, *, success) → Mapping |
 
 | 策略 | 行为 |
 | --- | --- |

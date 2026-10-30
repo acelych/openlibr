@@ -6,7 +6,7 @@
 
 1. [x] **提交当前修改**：检查并提交目前工作区中的修改，形成可追溯基线；提交不代表下列结构问题已经解决，也不代表真实模型闭环已验收。
 2. [x] **重新审查三份主设计文档的 UML 并迭代建模**：以 `docs/DESIGN.md`、`docs/DATA.md`、`docs/AGENT.md` 为入口，结合下述结构问题审查类型职责、边界与协作；不能只把当前实现补进文档就视为建模完成。完成后提交。
-3. [ ] **类型、字段、行为、关系逐项对应 UML**：建立可核对的对应记录，明确所有权和生命周期；区分合理的内部算法分解与未建模的业务职责，修正错位、重复及无依据的成员或调用，不机械拆类、拆文件。完成后提交。
+3. [x] **类型、字段、行为、关系逐项对应 UML**：建立可核对的对应记录，明确所有权和生命周期；区分合理的内部算法分解与未建模的业务职责，修正错位、重复及无依据的成员或调用，不机械拆类、拆文件。提示词与上下文的已映射差距按第 4／5 项逐项落实，不提前标为实现完成。
 4. [ ] **提示词唯一归属及两类投放边界**：落实下文的详细约定，所有提示词集中于 `openlibr/prompts/`，task 任务说明通过 CLI 呈现，工具使用等辅助内容进入本轮 Agent 的 always-on；两类均自动引用、拼接。完成后提交。
 5. [ ] **上下文装配职责归位、来源解析**：按确认后的 UML 落实 `ContextAssembler`、来源声明与解析的职责，解决 runner 实际承担装配、相关类型仍有占位及 `ReferenceResolver` 未实现的问题。完成后提交。
 6. [ ] **测试分类与选择机制整理**：维护单元、集成、端到端测试的明确边界与选择方式，区分替身驱动与真实模型驱动，落实 `AGENTS.md` 的测试纪律并复用已有有效结果。完成后提交。
@@ -16,8 +16,8 @@
 
 - [ ] **提示词正文分散与投放重复**：controller 中仍有任务描述；runner 的 `_startup()`、`_finishStartup()`、`_inputMaterials()` 中仍有辅助提示词正文；当前方法及边界同时进入 task instruction 和 always-on，尚未按两类职责归位。详细要求见下节。
 - [ ] **上下文装配类型与实际行为错位**：`ContextAssembler.assemble()` 当前主要校验已构造的 `ContextPlan`，实际装配在 `WorkflowRunner._context()`；`ContextProfile`、`ContextSource` 仍有 `object` 占位，`ReferenceResolver.resolve()` 仍抛出 `NotImplementedError`。
-- [ ] **知识文件解析重复且错误处理不一致**：controller 的 `_reserveKnowledgeIds()` 自行解析 JSONL，storage 已有解析能力；前者会跳过部分非法记录，后者报错。结合模型确定解析职责归属并消除不一致，不另造平行解析机制。
-- [ ] **控制面的职责需要逐项核对**：状态、队列、权限、提交处理、恢复、查询及任务文案目前集中在较大的 controller 中。不能仅凭文件长度或私有函数数量判断，也不能将其一律拆出；须逐项确认对应的模型行为和所有权。
+- [x] **知识文件解析重复且错误处理不一致**：第 3 项已删除 controller 的平行解析，统一使用 KnowledgeLibrary 的严格公开接口；非法及非对象快照均拒绝。
+- [x] **控制面的职责需要逐项核对**：第 3 项已建立字段／操作／关系证据表，按职责落实存储解析与纯 checkpoint 回滚；任务正文迁移明确留待第 4 项，不按文件长度机械拆类。
 - [ ] **测试分类尚未落地整理**：例如 `tests/workflows/test_prompts.py` 同时包含纯内容／选择检查和实际 HTTP 通道协作测试；已写测试纪律，但尚未完成按验证边界分类和选择机制维护。
 - [ ] **完整模型符合性验收未完成**：尚无覆盖类型、字段、行为、关系的逐项对应结论；不能用局部 review 或测试通过代替。
 - [ ] **真实模型完整业务闭环未验收**：不能将基础 OpenCode 调用或替身驱动端到端测试称为完整真实 `add → ask` 实测。
@@ -66,4 +66,12 @@
 - 完成范围：在既有图和接口表中明确提示词双通道、所有正文资源归属、profile 驱动装配、显式启动数据及来源解析；补齐控制面字段／操作／关系表；知识快照严格解析归 KnowledgeLibrary；明确所有纯 checkpoint 写点的回滚与知识安装后 faulted 的区别。
 - 模型迭代：独立复核指出并修正了无消费者的 profile method／boundary 字段、启动权限快照与状态内稳定辅助的混淆、资源 id 接口不足以支持 scope 验证、虚构的公开 start／requestKey 成员、CLI 范围字段漂移，以及遗漏的 confirmStateEnd／finalize 元数据写点。没有通过把当前代码照搬到文档来消除差异。
 - 验收：主代理逐项核对职责和依赖；现有 Mermaid 解析设施验证三主文档 10 张图（6／1／3），不渲染图片、不新增脚本；纯文档不运行 pytest。代码差距明确标在文档，留待第 3—5 项落实。
-- 提交：本记录随第 2 项提交，哈希在下一项补记。
+- 提交：`8591c9f`。
+
+### 第 3 项：逐项模型映射与已知职责错位修正
+
+- 对应记录：[UML 实现逐项对应审计](docs/research/uml-implementation-audit.md)，覆盖 core／storage／workflow／agent／harness／exec／bootstrap／CLI／Config／RunLog 的成员、公开操作、关系与生命周期；明确第 4／5 项尚未通过的差距，不将映射完成冒充所有实现完成。
+- 完成范围：KnowledgeLibrary 提供统一严格 `parseContents`／`resourceIds`，加载与历史复用解析；controller 删除平行 JSONL 解析，经 graph 公共方法检查范围；confirmStateEnd、prepareFinalize、recordCommit 与 advanceState 的纯 checkpoint 写失败回滚，不重装知识、不误设 faulted。复核访问边界由 bootstrap／exec／controller 联合执行，修正遗留 access 模块的占位说明。
+- 验收：子代理定向测试 storage library 25 passed、Git／history 60 passed、controller／recovery 55 passed。主代理发现预留函数仍宽松跳过非对象快照，已删除并补三种边界测试，单条参数化测试 3 passed。主代理阅读最终差异与故障分支，独立映射代理复核 G1／G2／G6；未重复运行上述测试、未运行全量。
+- 剩余问题：审计 G3／G5（正文资源、两类投放、当前权限行）进入第 4 项，G4（装配与解析）进入第 5 项；测试分层与真实模型闭环仍待第 6／7 项。
+- 提交：本记录随第 3 项提交，哈希在下一项补记。

@@ -574,6 +574,9 @@ def test_workflow_layer_delegates_resource_identity_to_the_factory():
     assert "nextResourceId" not in source
     assert '"exp-' not in source
     assert '"tag-' not in source
+    assert "_parseKnowledge" not in source
+    assert "parseContents" in source
+    assert ".resourceIds(" in source
     tree = ast.parse(source)
     imported = {
         alias.name

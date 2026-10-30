@@ -723,7 +723,7 @@ Config.load 不启动 harness，也不创建全部资源目录。已有文件先
 | configFile、configDirectory、defaultHarness | Path、Path、String |
 | load(configFile) | Config，类方法 |
 | getPath(name)、resolvePath(value)、ensureDirectory(name) | Optional Path、Path、Path |
-| getEnvironment(scope)、getHarnessSettings(name)、toDict() | dict |
+| getEnvironment(scope)、getHarnessSettings(name)、getExecutionEnvironment()、toDict() | dict，均返回独立副本 |
 | getLoggingSettings() | dict，返回日志设置的独立副本 |
 | update(patch)、save() | void |
 

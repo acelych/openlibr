@@ -331,6 +331,7 @@ desc 是已确定的派生正文字段，供管理员自由展开自己的理解
 | --- | --- |
 | `toText() -> String` | 确定性地输出经验标识、描述、实际内容和关联；保留结果句与引用对应关系 |
 | `updateEditable(patch: JsonObject) -> void` | 逐键替换对应可编辑项，未提供项不变；格式不符报具体错误 |
+| `editableFields -> frozenset<String>` | 返回该具体经验被 `updateEditable` 接受的字段名；只读，不改变内容 |
 
 toText 不调用 LLM 重新解释，不自动执行引用脚本，也不把全部数据和日志加载进输出。具体文本排版不改变结构化存储。
 

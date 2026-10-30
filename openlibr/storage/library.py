@@ -67,10 +67,7 @@ class KnowledgeLibrary:
             self.graph.reservedResourceIds()
             if getattr(self, "graph", None) is not None else set()
         )
-        self.graph = self._buildGraph(
-            self._text(self.tagFile), self._text(self.factFile),
-            self._text(self.derivFile), self.tagFile, self.factFile, self.derivFile,
-        )
+        self.graph = self.parseContents(self.contents())
         self.graph.reserveResourceIds(previousReserved)
         self._reserveHistoricalIds(self.graph)
 
@@ -113,10 +110,11 @@ class KnowledgeLibrary:
         if commits.returncode != 0:
             raise LibraryGitError("Unable to inspect historical resource ids")
         for commit in commits.stdout.split():
-            for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"):
-                text = self._committedFile(commit, name)
-                for record in self._records(text, f"{commit[:8]}:{name}"):
-                    graph.reserveResourceId(record[0])
+            contents = {
+                name: self._committedFile(commit, name)
+                for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
+            }
+            graph.reserveResourceIds(self.resourceIds(contents))
             message = self._git(["log", "-1", "--format=%B", commit]).stdout
             graph.reserveResourceIds(self._reservedIdsFromMessage(message, commit))
 
@@ -127,6 +125,26 @@ class KnowledgeLibrary:
             "fact.jsonl": self._text(self.factFile),
             "deriv.jsonl": self._text(self.derivFile),
         }
+
+    @classmethod
+    def parseContents(cls, contents: dict) -> KnowledgeGraph:
+        """Build an independent graph from one three-file snapshot without I/O.
+
+        The snapshot is validated and parsed with exactly the same strict rules
+        as :meth:`reload` and historical reads. The current graph is never
+        changed and no id is ever generated while loading.
+        """
+        return cls._parseSnapshot(contents, {
+            name: name for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
+        })
+
+    @classmethod
+    def resourceIds(cls, contents: dict) -> set[str]:
+        """Return every tag and experience id using the strict graph parse."""
+        graph = cls.parseContents(contents)
+        ids = {tag.id for tag in graph.getAllTags()}
+        ids.update(experience.id for experience in graph.getExperiences())
+        return ids
 
     def serialize(self) -> dict[str, str]:
         """Render the in-memory graph as the three canonical JSONL files."""
@@ -148,17 +166,11 @@ class KnowledgeLibrary:
 
     def install(self, contents: dict[str, str]) -> None:
         """Install all three JSONL files from a checkpoint snapshot."""
-        if set(contents) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}:
-            raise ValueError(
-                "A knowledge snapshot must contain exactly the three JSONL files"
-            )
-        for value in contents.values():
-            if not isinstance(value, str):
-                raise ValueError("Knowledge snapshot values must be text")
+        tagText, factText, derivText = self._snapshotText(contents)
         self.root.mkdir(parents=True, exist_ok=True)
-        self._writeText(self.tagFile, contents["tag.jsonl"])
-        self._writeText(self.factFile, contents["fact.jsonl"])
-        self._writeText(self.derivFile, contents["deriv.jsonl"])
+        self._writeText(self.tagFile, tagText)
+        self._writeText(self.factFile, factText)
+        self._writeText(self.derivFile, derivText)
 
     def save(self) -> None:
         """Low-level save: rewrite all three files without staging or committing Git."""
@@ -590,14 +602,15 @@ class KnowledgeLibrary:
         return records
 
     def _graphAt(self, commit: str) -> KnowledgeGraph:
-        tagText = self._committedFile(commit, "tag.jsonl")
-        factText = self._committedFile(commit, "fact.jsonl")
-        derivText = self._committedFile(commit, "deriv.jsonl")
         label = commit[:8]
-        return self._buildGraph(
-            tagText, factText, derivText,
-            f"{label}:tag.jsonl", f"{label}:fact.jsonl", f"{label}:deriv.jsonl",
-        )
+        contents = {
+            name: self._committedFile(commit, name)
+            for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
+        }
+        return self._parseSnapshot(contents, {
+            name: f"{label}:{name}"
+            for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
+        })
 
     def _committedFile(self, commit: str, name: str) -> str:
         entry = self._git(["ls-tree", "-z", commit, "--", name], check=False)
@@ -771,6 +784,30 @@ class KnowledgeLibrary:
                 return stream.read()
         except FileNotFoundError:
             return ""
+
+    @classmethod
+    def _parseSnapshot(cls, contents, labels: dict[str, str]) -> KnowledgeGraph:
+        tagText, factText, derivText = cls._snapshotText(contents)
+        return cls._buildGraph(
+            tagText, factText, derivText,
+            labels["tag.jsonl"], labels["fact.jsonl"], labels["deriv.jsonl"],
+        )
+
+    @staticmethod
+    def _snapshotText(contents) -> tuple[str, str, str]:
+        if (
+            not isinstance(contents, dict)
+            or set(contents) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
+        ):
+            raise ValueError(
+                "A knowledge snapshot must contain exactly the three JSONL files"
+            )
+        for value in contents.values():
+            if not isinstance(value, str):
+                raise ValueError("Knowledge snapshot values must be text")
+        return (
+            contents["tag.jsonl"], contents["fact.jsonl"], contents["deriv.jsonl"],
+        )
 
     @classmethod
     def _buildGraph(

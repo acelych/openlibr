@@ -38,6 +38,43 @@ def memoryStore():
     return holder, persist
 
 
+def failingStore():
+    holder = {}
+    state = {"fail": False}
+
+    def persist(checkpoint):
+        if state["fail"]:
+            raise OSError("state unavailable")
+        holder["checkpoint"] = deepcopy(checkpoint)
+
+    return holder, state, persist
+
+
+def finishMerge(library, persist):
+    controller = WorkflowController(
+        library, WorkflowRequest("merge", mergeIds=("f",)), persist=persist,
+    )
+    controller.submit({"expId": "f", "connect": []}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    controller.submit({"questionTags": []}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    controller.submit({"noChange": True}, controller.task().taskId)
+    controller.submit({}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    controller.submit({"changes": []}, controller.task().taskId)
+    controller.submit({"changes": []}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    controller.submit({"changes": []}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    assert controller.finished
+    return controller
+
+
 def test_crash_between_the_two_jsonl_writes_rolls_forward_once(tmp_path, monkeypatch):
     library = KnowledgeLibrary(tmp_path / "library")
     holder, persist = memoryStore()
@@ -977,3 +1014,126 @@ def test_workflow_finalize_persists_reserved_ids_in_message_trailer(tmp_path):
     )
     generated = fresh.graph.nextResourceId("exp", "Another")
     assert not fresh.graph.isResourceIdTaken(generated)
+
+
+def test_checkpoint_only_failures_roll_back_without_faulting(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    holder, state, persist = failingStore()
+    controller = WorkflowController(
+        library, WorkflowRequest("add", text="raw"), persist=persist,
+    )
+    controller.submit({"facts": [FACT]}, controller.task().taskId)
+    controller.submit(
+        {"expId": controller.task().itemId, "connect": []},
+        controller.task().taskId,
+    )
+    assert controller.stateComplete
+    before = deepcopy(holder["checkpoint"])
+
+    state["fail"] = True
+    with pytest.raises(OSError, match="state unavailable"):
+        controller.confirmStateEnd()
+    assert controller.stateEndConfirmed is False
+    assert controller.faulted is False
+    assert holder["checkpoint"] == before
+
+    state["fail"] = False
+    controller.confirmStateEnd()
+    before = deepcopy(holder["checkpoint"])
+    state["fail"] = True
+    with pytest.raises(OSError, match="state unavailable"):
+        controller.advanceState()
+    assert controller.activity == "initialize_experience"
+    assert controller.stateComplete and controller.stateEndConfirmed
+    assert controller.task() is None
+    assert controller.faulted is False
+    assert holder["checkpoint"] == before
+
+    state["fail"] = False
+    assert controller.advanceState()
+    assert controller.activity == "question_experiences"
+
+
+def test_finalize_and_commit_failures_roll_back_without_faulting(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    addFact(library, "f")
+    library.save()
+    holder, state, persist = failingStore()
+    controller = finishMerge(library, persist)
+    before = deepcopy(holder["checkpoint"])
+
+    state["fail"] = True
+    with pytest.raises(OSError, match="state unavailable"):
+        controller.prepareFinalize({"status": "succeeded"})
+    assert controller.checkpoint()["finalize"] is None
+    assert controller.faulted is False
+    assert holder["checkpoint"] == before
+
+    state["fail"] = False
+    controller.prepareFinalize({"status": "succeeded"})
+    assert controller.checkpoint()["finalize"]["result"] == {"status": "succeeded"}
+    before = deepcopy(holder["checkpoint"])
+
+    marker = {"commit": "deadbeef", "message": "openlibr add: test"}
+    state["fail"] = True
+    with pytest.raises(OSError, match="state unavailable"):
+        controller.recordCommit(marker)
+    assert controller.checkpoint()["commit"] is None
+    assert controller.faulted is False
+    assert holder["checkpoint"] == before
+
+    state["fail"] = False
+    controller.recordCommit(marker)
+    assert controller.checkpoint()["commit"] == {**marker, "committed": True}
+
+
+def test_recovery_rejects_scope_snapshot_with_unknown_tag(tmp_path):
+    library = _question_state_with_derived(tmp_path)
+    holder, persist = memoryStore()
+    request = WorkflowRequest("merge", mergeIds=("f",))
+    controller = WorkflowController(library, request, persist=persist)
+    controller.submit({"expId": "f", "connect": []}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    controller.submit({"questionTags": []}, controller.task().taskId)
+    controller.confirmStateEnd()
+    controller.advanceState()
+    controller.submit({"noChange": True}, controller.task().taskId)
+    assert controller.action == "edit_derived"
+
+    checkpoint = deepcopy(holder["checkpoint"])
+    records = json.loads(checkpoint["knowledge"]["fact.jsonl"])
+    records["f"]["tagAsso"].append({
+        "tag": "tag-missing", "relation": "Association", "reason": "forged scope",
+    })
+    checkpoint["knowledge"]["fact.jsonl"] = json.dumps(records) + "\n"
+    with pytest.raises(WorkflowError, match="knowledge snapshot is invalid"):
+        WorkflowController.recover(
+            KnowledgeLibrary(library.root), request, checkpoint,
+        )
+
+
+@pytest.mark.parametrize("baseKnowledge", [
+    {
+        "tag.jsonl": '{"tag-a": {"name": "a"}}\n'
+                     '{"tag-a": {"name": "duplicate"}}\n',
+        "fact.jsonl": "",
+        "deriv.jsonl": "",
+    },
+    None,
+    ["not", "a", "snapshot"],
+])
+def test_recovery_rejects_invalid_snapshot_while_reserving_ids(
+    tmp_path, baseKnowledge,
+):
+    library = KnowledgeLibrary(tmp_path / "library")
+    holder, persist = memoryStore()
+    request = WorkflowRequest("add", text="raw")
+    controller = WorkflowController(library, request, persist=persist)
+    controller.submit({"facts": [FACT]}, controller.task().taskId)
+    checkpoint = deepcopy(holder["checkpoint"])
+    checkpoint["baseKnowledge"] = deepcopy(baseKnowledge)
+    with pytest.raises(WorkflowError, match="knowledge snapshot is invalid"):
+        WorkflowController.recover(
+            KnowledgeLibrary(library.root), request, checkpoint,
+        )

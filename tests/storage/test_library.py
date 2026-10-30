@@ -1,6 +1,8 @@
 """Three-file storage: round trip, cross-file identity and malformed input."""
 
 import json
+import os
+import subprocess
 
 import pytest
 
@@ -257,4 +259,127 @@ def test_loading_rejects_future_id_label_matches_in_both_directions(
         [{derivedId: _derived_body(derivedTitle)}],
     )
     with pytest.raises(ValueError):
+        KnowledgeLibrary(root)
+
+
+def _associated_fact_body(title="T", tagAsso=None):
+    body = _fact_body(title)
+    body["tagAsso"] = tagAsso or []
+    return body
+
+
+def _snapshot(tagBody=None, factBody=None, derivedBody=None):
+    return {
+        "tag.jsonl": (
+            "".join(json.dumps(record) + "\n" for record in tagBody or [])
+        ),
+        "fact.jsonl": (
+            "".join(json.dumps(record) + "\n" for record in factBody or [])
+        ),
+        "deriv.jsonl": (
+            "".join(json.dumps(record) + "\n" for record in derivedBody or [])
+        ),
+    }
+
+
+def test_parse_contents_builds_read_only_graph_without_io_or_current_graph(tmp_path):
+    """Unit: snapshot parsing is pure and never touches the live library."""
+    library = KnowledgeLibrary(tmp_path / "absent")
+    contents = _snapshot(
+        [{"tag-1": {"name": "条件"}}],
+        [{"f": _associated_fact_body("F", [
+            {"tag": "tag-1", "relation": "Association", "reason": "same"},
+        ])}],
+        [{"d": _derived_body("D")}],
+    )
+    graph = library.parseContents(contents)
+
+    assert [type(experience) for experience in graph.getExperiences()] == [
+        FactualExperience, DerivedExperience,
+    ]
+    tag = graph.getTag("tag-1")
+    assert tag.name == "条件"
+    assert graph.getExperience("f").tagAssociations[0].tag is tag
+    assert graph.getExperience("d").tagAssociations == []
+    assert library.graph.getAllTags() == []
+    assert library.graph.getExperiences() == []
+    assert not (tmp_path / "absent").exists()
+
+
+def test_resource_ids_uses_the_same_strict_parse_as_reload(tmp_path):
+    """Unit: resourceIds mirrors the ids produced by parseContents/reload."""
+    library = KnowledgeLibrary(tmp_path / "library")
+    contents = _snapshot(
+        [{"tag-1": {"name": "tag"}}],
+        [{"f": _associated_fact_body("F")}],
+        [{"d": _derived_body("D")}],
+    )
+    assert library.resourceIds(contents) == {"tag-1", "f", "d"}
+
+    library.install(contents)
+    reloaded = KnowledgeLibrary(library.root)
+    assert library.resourceIds(reloaded.contents()) == {"tag-1", "f", "d"}
+
+
+@pytest.mark.parametrize("contents,message", [
+    ({"tag.jsonl": "", "fact.jsonl": ""}, "exactly the three"),
+    ({**{"tag.jsonl": "", "fact.jsonl": "", "deriv.jsonl": ""}, "extra": ""},
+     "exactly the three"),
+    ({"tag.jsonl": "", "fact.jsonl": "", "deriv.jsonl": b""}, "must be text"),
+    (None, "exactly the three"),
+])
+def test_parse_contents_rejects_invalid_snapshot_shape(tmp_path, contents, message):
+    """Unit: exactly three text-valued JSONL snapshots are required."""
+    library = KnowledgeLibrary(tmp_path / "library")
+    with pytest.raises(ValueError, match=message):
+        library.parseContents(contents)
+
+
+@pytest.mark.parametrize("contents,message", [
+    (_snapshot(factBody=[{"f": "not a record"}]), "must be a JSON object"),
+    ({"tag.jsonl": "", "fact.jsonl": "not JSON\n", "deriv.jsonl": ""},
+     "Invalid JSON"),
+    (_snapshot(
+        [{"tag-1": {"name": "tag"}}],
+        [{"tag-1": _associated_fact_body("T")}],
+    ), "Duplicate"),
+    (_snapshot(factBody=[{"f": _associated_fact_body("T", [
+        {"tag": "tag-missing", "relation": "Association", "reason": "r"},
+    ])}]), "unknown tag id"),
+])
+def test_resource_ids_rejects_invalid_snapshots_instead_of_skipping(
+    tmp_path, contents, message,
+):
+    """Unit: id extraction applies the strict parse and never skips a record."""
+    library = KnowledgeLibrary(tmp_path / "library")
+    with pytest.raises(ValueError, match=message):
+        library.resourceIds(contents)
+
+
+def test_historical_id_extraction_rejects_invalid_committed_record(tmp_path):
+    """Integration: history scanning reuses the strict snapshot parse."""
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "tag.jsonl").write_text("", encoding="utf-8")
+    (root / "fact.jsonl").write_text('{"f": {}}\n', encoding="utf-8")
+    (root / "deriv.jsonl").write_text("", encoding="utf-8")
+    environment = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    for args in (
+        ("init", "--quiet"),
+        ("add", "--", "tag.jsonl", "fact.jsonl", "deriv.jsonl"),
+        ("commit", "--quiet", "-m", "invalid", "--",
+         "tag.jsonl", "fact.jsonl", "deriv.jsonl"),
+    ):
+        result = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, env=environment,
+        )
+        assert result.returncode == 0, result.stderr
+    (root / "fact.jsonl").write_text("", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must contain"):
         KnowledgeLibrary(root)

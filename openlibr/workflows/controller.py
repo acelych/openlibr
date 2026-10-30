@@ -240,63 +240,6 @@ class SubmissionResult:
         )
 
 
-def _parseKnowledge(
-    snapshot: dict,
-) -> tuple[set[str], set[str], set[str], dict[str, set[str]], dict[str, str]]:
-    if (
-        not isinstance(snapshot, dict)
-        or set(snapshot) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
-        or any(not isinstance(value, str) for value in snapshot.values())
-    ):
-        raise ValueError("Knowledge snapshot is invalid")
-    known: set[str] = set()
-    facts: set[str] = set()
-    derived: set[str] = set()
-    associations: dict[str, set[str]] = {}
-    tags: dict[str, str] = {}
-    for line in snapshot["tag.jsonl"].splitlines():
-        if not line.strip():
-            continue
-        record = json.loads(line)
-        if not isinstance(record, dict) or len(record) != 1:
-            raise ValueError("Knowledge record is invalid")
-        tagId, body = next(iter(record.items()))
-        if not isinstance(tagId, str) or not tagId:
-            raise ValueError("Knowledge record is invalid")
-        if tagId in tags:
-            raise ValueError("Duplicate knowledge id")
-        if not isinstance(body, dict) or set(body) != {"name"}:
-            raise ValueError("Tag record is invalid")
-        name = body["name"]
-        if not isinstance(name, str) or not name:
-            raise ValueError("Tag record is invalid")
-        tags[tagId] = name
-    for name in ("fact.jsonl", "deriv.jsonl"):
-        for line in snapshot[name].splitlines():
-            if not line.strip():
-                continue
-            record = json.loads(line)
-            if not isinstance(record, dict) or len(record) != 1:
-                raise ValueError("Knowledge record is invalid")
-            expId, body = next(iter(record.items()))
-            if not isinstance(expId, str) or not isinstance(body, dict):
-                raise ValueError("Knowledge record is invalid")
-            if expId in known or expId in tags:
-                raise ValueError("Duplicate knowledge id")
-            known.add(expId)
-            if "facts" in body:
-                facts.add(expId)
-            else:
-                derived.add(expId)
-            tagItems = body.get("tagAsso", [])
-            current = associations.setdefault(expId, set())
-            if isinstance(tagItems, list):
-                for item in tagItems:
-                    if isinstance(item, dict) and isinstance(item.get("tag"), str):
-                        current.add(item["tag"])
-    return known, facts, derived, associations, tags
-
-
 class WorkflowController:
     def __init__(
         self, library: KnowledgeLibrary, request: WorkflowRequest, *,
@@ -677,15 +620,30 @@ class WorkflowController:
         if not isinstance(base, dict):
             raise WorkflowError("Checkpoint base knowledge is invalid")
         try:
-            baseKnown, _baseFacts, baseDerived, baseAssociations, _baseTags = (
-                _parseKnowledge(base)
-            )
-            (
-                currentKnown, _currentFacts, currentDerived,
-                _currentAssociations, currentTags,
-            ) = _parseKnowledge(snapshot)
-        except ValueError as error:
+            baseGraph = self.library.parseContents(base)
+            currentGraph = self.library.parseContents(snapshot)
+        except (KeyError, TypeError, ValueError) as error:
             raise WorkflowError("Checkpoint knowledge snapshot is invalid") from error
+        baseDerived = {
+            experience.id for experience in baseGraph.getExperiences()
+            if isinstance(experience, DerivedExperience)
+        }
+        currentDerived = {
+            experience.id for experience in currentGraph.getExperiences()
+            if isinstance(experience, DerivedExperience)
+        }
+        currentKnown = {
+            experience.id for experience in currentGraph.getExperiences()
+        }
+        baseAssociations = {
+            experience.id: {
+                association.tag.id for association in experience.tagAssociations
+            }
+            for experience in baseGraph.getExperiences()
+        }
+        currentTags = {
+            tag.id: tag.name for tag in currentGraph.getAllTags()
+        }
         if not entry | checked <= currentKnown:
             raise WorkflowError("Checkpoint fact scope references unknown experiences")
         if set(self._affectedFacts) - currentKnown:
@@ -816,24 +774,10 @@ class WorkflowController:
         )
 
     def _reserveKnowledgeIds(self, snapshot) -> None:
-        if not isinstance(snapshot, dict):
-            return
-        ids: set[str] = set()
-        for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"):
-            text = snapshot.get(name)
-            if not isinstance(text, str):
-                continue
-            for line in text.splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(record, dict) and len(record) == 1:
-                    resourceId = next(iter(record))
-                    if isinstance(resourceId, str) and resourceId:
-                        ids.add(resourceId)
+        try:
+            ids = self.library.resourceIds(snapshot)
+        except (KeyError, TypeError, ValueError) as error:
+            raise WorkflowError("Checkpoint knowledge snapshot is invalid") from error
         self.library.graph.reserveResourceIds(ids)
 
     def _ensureUsable(self) -> None:
@@ -983,6 +927,7 @@ class WorkflowController:
             self._assertKnownKnowledge()
             if not self._finished:
                 raise WorkflowError("Workflow is not finished")
+            previous = self._finalize
             self._finalize = {
                 "baseVersion": self._baseVersion,
                 "baseKnowledge": deepcopy(self._baseKnowledge),
@@ -993,13 +938,22 @@ class WorkflowController:
                 "message": f"openlibr {self.request.operation}: {self._key[:12]}",
                 "result": deepcopy(result),
             }
-            self._persistCheckpoint()
+            try:
+                self._persistCheckpoint()
+            except BaseException:
+                self._finalize = previous
+                raise
 
     def recordCommit(self, marker: dict) -> None:
         with self._lock:
             self._ensureUsable()
+            previous = self._commit
             self._commit = {**deepcopy(marker), "committed": True}
-            self._persistCheckpoint()
+            try:
+                self._persistCheckpoint()
+            except BaseException:
+                self._commit = previous
+                raise
 
     # --------------------------------------------------------------- task I/O
     def task(self) -> WorkflowTask | None:
@@ -1138,8 +1092,13 @@ class WorkflowController:
                 raise WorkflowError("Current state has no completion record")
             if self._finished:
                 return
+            previous = self._stateEndConfirmed
             self._stateEndConfirmed = True
-            self._persistCheckpoint()
+            try:
+                self._persistCheckpoint()
+            except BaseException:
+                self._stateEndConfirmed = previous
+                raise
 
     def advanceState(self) -> bool:
         """Cross a state boundary after its work and normal Agent end agree."""
