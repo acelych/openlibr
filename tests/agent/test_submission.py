@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from openlibr.agent.submission import SubmissionChannel, submit
 from openlibr.agent.executor import AgentResult
@@ -43,7 +44,7 @@ def test_cli_rejection_and_retry_reach_current_agent():
             env=environment, capture_output=True, text=True, timeout=10,
         )
         assert accepted.returncode == 0
-        assert json.loads(accepted.stdout)["receiptId"] == channel.receipt.receiptId
+        assert yaml.safe_load(accepted.stdout)["receiptId"] == channel.receipt.receiptId
 
 
 def test_wrong_token_and_untrusted_text_are_not_receipts():

@@ -10,7 +10,7 @@ from typing import Callable
 from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 from uuid import uuid4
-from ..json_types import JsonValue
+from ..core.experience import JsonValue
 
 
 def _invalid_number(value: str):

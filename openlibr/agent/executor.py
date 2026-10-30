@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event
 
 from ..harness import HarnessRuntime
-from ..json_types import JsonValue
+from ..core.experience import JsonValue
 from .context import ContextAssembler, ContextPlan, ContextProfile
 from .submission import SubmissionChannel, SubmissionReceipt
 

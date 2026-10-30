@@ -24,7 +24,11 @@ classDiagram
         -experiences : List~Experience~
         -tagToExperiences : Map&lt;Tag, List&lt;Experience&gt;&gt;
         +getAllTags() List~Tag~
+        +getExperiences() List~Experience~
         +findExperiences(tag: Tag) List~Experience~
+        +getExperience(expId: String) Experience
+        +registerExperience(experience: Experience, associations: List~TagAssociation~) Experience
+        +removeExperience(expId: String) Experience
         +updateExperience(expId: String, patch: JsonObject) void
         +updateTagAssociations(expId: String, detach: List~Tag~, connect: List~TagAssociation~, revise: List~TagAssociation~) List~Tag~
         +createExperienceBuilder() ExperienceBuilder
@@ -41,7 +45,6 @@ classDiagram
         +title : String
         +cue : String
         +conclusion : String
-        +furtherThoughts : String
         +tagAssociations : List~TagAssociation~
         +toText() String
         +updateEditable(patch: JsonObject) void
@@ -55,6 +58,7 @@ classDiagram
         +updateEditable(patch: JsonObject) void
     }
     class DerivedExperience {
+        +desc : String
         +toText() String
         +updateEditable(patch: JsonObject) void
     }
@@ -100,7 +104,7 @@ classDiagram
     ExperienceBuilder ..> FactualExperience : 创建事实经验
     ExperienceBuilder ..> DerivedExperience : 创建派生经验
     note for FactualExperience "四部分事实只读；重组后先贴标签，再改可编辑内容"
-    note for DerivedExperience "继承共有字段；重组后才加载，先内容后标签；专有字段待定"
+    note for DerivedExperience "继承共有字段；desc 自由展开理解；重组后才加载，先内容后标签"
 ```
 
 ### 1.2 容器、类型与所有权
@@ -118,9 +122,9 @@ UML2 对组合属性包含对象或值的说明见 [Property 文档](https://dow
 
 Tag 只有 `name: String`。范围由事实关联形成，不增加 definition、boundary、aliases、revision 等成员。它可指平台、运算、方法、环境、问题或条件，不预设同一概念层级。
 
-Experience 声明 id、title、cue、conclusion、furtherThoughts 和标签关联，两个子类继承共有成员。事实 id 来自 base.json，派生 id 来自 JSONL 记录键，不通过可编辑内容补丁改名。派生专有字段尚未确定，不用一个 body 字符串或虚构的模型字段占位。
+Experience 声明 id、title、cue、conclusion 和标签关联，两个子类继承共有成员，不再单列 furtherThoughts。事实经验增加 environment、background、process、results 固定字段；派生经验增加 desc 文本字段。desc 可像百科条目那样自由分节、展开管理员自己的理解，不要求固定栏目，也不压缩到共有的 conclusion 中。两类经验的 id 均来自 JSONL 记录键，不通过可编辑内容补丁改名。
 
-字段在图中表示内容及其读取视图，不表示调用方可直接赋值绕过接口。事实固定字段只读；可编辑字段通过规定操作修改。`JsonObject` 表示 `Map<String, JsonValue>`，不是新增业务类。Reference 指第 5 节的两种引用形式，不预先新增一组内容 OOP 类。
+字段在图中表示内容及其读取视图，不表示调用方可直接赋值绕过接口。事实固定字段只读；可编辑字段通过规定操作修改。`JsonObject` 表示 `Map<String, JsonValue>`，不是新增业务类；JsonValue、JsonObject 的类型别名随 Experience 接口定义在 core/experience.py 中，不再单建根目录类型工具模块。Reference 指第 5 节的内嵌依据形式，不预先新增一组内容 OOP 类。
 
 ### 1.4 阶段与通用图
 
@@ -175,20 +179,26 @@ tagAsso 中不重复保存经验 id、事实、完整分析或一套独立证据
 
 | 类型 | 固定内容 | 可编辑内容 |
 | --- | --- | --- |
-| 事实经验 | id、环境、背景、过程和有引用的结果 | title、cue、tagAsso、结论、扩展思考；不能整体删除 |
-| 派生经验 | id 是记录定位键，不走内容补丁改名 | 记录值的内容与关联都可修改，经验可整体删除 |
+| 事实经验 | id、环境、背景、过程、有引用的结果及内嵌依据 | title、cue、tagAsso、conclusion；不能整体删除 |
+| 派生经验 | id 是记录定位键，不走内容补丁改名 | 共有可编辑字段、desc 与关联都可修改，经验可整体删除 |
 
-派生是事后解释，不是先验答案。事实暂定标签、问题范围发现与标签重组活动禁止读取派生正文、标题、cue、摘要和转述。事实 desc 中的结论也是理解，不等于客观实验观察。
+派生是事后解释，不是先验答案。事实暂定标签、问题范围发现与标签重组活动禁止读取派生正文、标题、cue、摘要和转述。事实的共有 conclusion 也是理解，不等于固定的客观实验观察。
 
 `body` 是正文统称，不是一个必须存储的字段。结构化内容可以渲染为字符串供阅读，但不能因此抹掉分区和引用。
 
-### 3.2 base.json：四部分事实
+文本语言：JSON 键和字段结构固定；title、cue、environment、background、process、results、conclusion、desc 等正文默认使用英文。依据中的素材原文、代码、专有名词保留原语言。
 
-环境是列表，只列与该经验有关的环境；背景和过程是文本，分别说明具体做什么、实际发生什么。结果是元组列表，每个结果句有自己的多个引用。
+### 3.2 fact.jsonl：事实记录
+
+每行一个 `{id: {...}}` 记录，记录值同时保存共有字段和 facts 固定部分。环境是列表；背景和过程是文本。结果保留逐句绑定依据的组织，依据内容内嵌 JSON，不依赖经验文件树。下面展开一条记录以便阅读；实际 JSONL 每条记录占一行。
 
 ```json
 {
-  "id": "factual-example",
+  "factual-example": {
+  "title": "A recorded check",
+  "cue": "Conditions and observations from one check.",
+  "tagAsso": [],
+  "conclusion": "The observation is limited to the recorded conditions.",
   "facts": {
     "environment": ["与本经验有关的环境项"],
     "background": "当时具体在做什么事情。",
@@ -197,11 +207,11 @@ tagAsso 中不重复保存经验 id、事实、完整分析或一套独立证据
       [
         "一项具体结果陈述。",
         [
-          {"file": "results/run.log", "lines": [12, 18]},
-          {"script": "scripts/check_result.py"}
+          {"source": "run.log", "lines": [12, 18], "content": "Original observed output."}
         ]
       ]
     ]
+  }
   }
 }
 ```
@@ -210,7 +220,7 @@ tagAsso 中不重复保存经验 id、事实、完整分析或一套独立证据
 
 客观性体现为忠实记录实际条件、过程、结果与缺口，不补造未记录配置、未执行步骤或未观测结果。“启用后耗时下降”与“因为缓存命中而下降”不是同一性质；后者的原因解释放在派生经验。信息不足可以保留，不能为追求完整伪造可复现性。
 
-### 3.3 desc.json：当前可编辑描述
+### 3.3 共有可编辑字段
 
 ```json
 {
@@ -223,12 +233,11 @@ tagAsso 中不重复保存经验 id、事实、完整分析或一套独立证据
       "reason": "本经验记录了与结果一致性有关的一次检查。"
     }
   ],
-  "conclusion": "结论应对应本次记录，不把一次检查扩大成所有情形下的判断。",
-  "furtherThoughts": "扩展思考可以提出值得继续比较的情形。"
+  "conclusion": "结论应对应本次记录，不把一次检查扩大成所有情形下的判断。"
 }
 ```
 
-desc 保存当前可编辑状态，不是补丁历史或待回放日志。主观认识收敛为结论、扩展思考两个文本，不再拆成 Entry、可能原因、价值等额外字段。
+这些字段由抽象 Experience 声明，两类经验共同继承；随各自 JSONL 记录保存当前值，不是补丁历史或待回放日志。conclusion 保存当前结论，不另设扩展思考字段。派生的完整解释由子类 desc 承载。
 
 title 标识条目和现象，cue 是选择材料的线索，可交代问题、条件、值得读的结果或认识。二者可编辑，不设独立 LLM 事实核实阶段，也不把写作忠实性要求扩张成无限自审。
 
@@ -238,16 +247,15 @@ title 标识条目和现象，cue 是选择材料的线索，可交代问题、�
 
 它让读者看出问题、结果和关键条件，比只列主题词更能决定是否深入。完整过程与数据放在经验内容，不把 cue 当无损正文或最终结论。
 
-### 3.4 派生 JSONL
+### 3.4 deriv.jsonl：派生记录
 
-派生经验统一存为 JSONL，每行一个 `{id: {...}}` 记录。共有字段由抽象父类继承，键名和类型与事实可编辑描述一致：
+派生经验统一存为 deriv.jsonl，每行一个 `{id: {...}}` 记录。共有字段由抽象父类继承，增加 desc 文本，允许 Markdown 分节：
 
 ```jsonl
-{"derived-example-a":{"title":"示例关系模型","cue":"用于解释一组事实之间的可能联系。","tagAsso":[{"tag":"结果一致性","relation":"Association","reason":"该条目围绕相关事实之间的关系提出模型。"}],"conclusion":"当前模型的归纳结论。","furtherThoughts":"由模型延伸的思考。"}}
-{"derived-example-b":{"title":"另一示例模型","cue":"提供另一种关系解释。","tagAsso":[],"conclusion":"另一种模型的归纳结论。","furtherThoughts":"仍值得扩展的思考。"}}
+{"derived-example-a":{"title":"An explanatory model","cue":"A possible relationship among recorded observations.","tagAsso":[],"conclusion":"The model remains conditional.","desc":"## Phenomena\nDescribe the observations.\n\n## Interpretation\nDevelop relationships, possible mechanisms, and limitations."}}
 ```
 
-示例只说明公共字段和记录封装，派生正文的专有字段与结构尚未确定。记录可整体编辑或删除，不预设为只追加事件日志。
+desc 是已确定的派生正文字段，供管理员自由展开自己的理解，不强制示例中的栏目；conclusion 仍是共有结论。记录可整体编辑或删除，不预设为只追加事件日志。
 
 派生综合事实经验、标签及模型的世界知识，描述事物关系并提出大概模型。可以围绕现象、对象与条件、机制和关系、模型及解释不了的事实展开，不是逐篇摘要拼接。百科式的整体说明和主题分节可以借鉴，但不强制固定栏目或导语字段，也不套用禁止管理员原创综合的限制。
 
@@ -268,14 +276,18 @@ toText 不调用 LLM 重新解释，不自动执行引用脚本，也不把全�
 {"title":"更新后的标题","conclusion":"更新后的结论"}
 ```
 
-该补丁只替换两个字段。允许修改的集合／对象也替换整个值，不隐式追加或深合并。有一项不合法则整份不应用。错误包括非对象、未知键、类型错误、修改 id 或固定事实。tagAsso 不走普通补丁，由 graph 专用入口修改。新派生字段先有格式定义，才能接受相应补丁。
+该补丁只替换两个字段。有一项不合法则整份不应用。错误包括非对象、未知键、类型错误、修改 id 或固定事实。tagAsso 不走普通补丁，由 graph 专用入口修改。事实内容补丁允许 title、cue、conclusion；派生还允许 desc，各字段均为文本，逐键整体替换，不隐式追加或深合并。
 
 ### 4.2 知识图接口
 
 | 接口 | 行为 |
 | --- | --- |
 | `getAllTags() -> List<Tag>` | 全量标签清单，包括无经验邻接的标签 |
+| `getExperiences() -> List<Experience>` | 全量经验清单的浅拷贝；经验对象本身仍共享 |
 | `findExperiences(tag: Tag) -> List<Experience>` | 返回标签邻接；事实暂定标签、问题范围发现与标签重组活动中，管理员的工具读取层只返回事实 |
+| `getExperience(expId: String) -> Experience` | 按 id 定位经验；不存在时报错，不返回空经验 |
+| `registerExperience(experience, associations=None) -> Experience` | 校验后注册已构建经验，可给出初始关联；失败不改变容器 |
+| `removeExperience(expId: String) -> Experience` | 删除派生经验及其邻接引用；事实经验拒绝整体删除 |
 | `updateExperience(expId: String, patch: JsonObject) -> void` | 定位经验并修改可编辑内容，拒绝 tagAsso |
 | `updateTagAssociations(expId, detach, connect, revise) -> List<Tag>` | 修改关联并同步拓扑，返回本次直接涉及的旧标签 |
 | `createExperienceBuilder() -> ExperienceBuilder` | 返回绑定当前 graph 的经验创建抽象工厂 |
@@ -327,48 +339,47 @@ ExperienceBuilder 固定创建两种经验，无 ExperienceKind 枚举、通用�
 
 GraphExperienceBuilder 实现接口，持有目标 graph。创建前检查 id 不重复、类型内容及初始关联格式；成功后注册，经验清单、标签及邻接一致，失败不发布半成品。
 
-工厂不决定业务控制流。新事实整理是输入准备；新派生只在标签重组完成后的派生维护中形成，先内容后标签，不借初始关联参与此前的事实分类与标签组织。事实后置维护仍先标签后描述。物理写入、失败恢复与并发控制尚未设计。
+工厂不决定业务控制流。新事实整理是输入准备；新派生只在标签重组完成后的派生维护中形成，先内容后标签，不借初始关联参与此前的事实分类与标签组织。事实后置维护仍先标签后描述。createFactual 的 desc 参数只是共有可编辑字段的输入对象，不是持久化文件或事实子类字段；派生的 desc 则是正文文本字段。物理写入、失败恢复与并发控制尚未设计。
 
 派生内容维护可先以空 tagAsso 创建新内容，内容形成后再用 graph 的关联接口贴标签。低层工厂接受初始字段，不改变活动图规定的内容与标签先后顺序。
 
+### 4.5 提交数据约束与规范位置
+
+提交答案使用 JSON 对象；CLI 输出不是 JSON，见 DESIGN 3.7。按当前实现，可执行的数据约束如下：
+
+- 事实记录：`facts` 必须同时包含 environment、background、process、results；environment 为 string[]，background／process 为 string，results 为 `[string, Reference[]]` 数组。
+- 依据：source 为非空 string，content 为 string，lines 可选且为 `[start, end]` 正整数。
+- 关联：tag 为非空 string，relation 为六种枚举文本之一，reason 为 string；同一标签不能在同一 change 的 detach／connect／revise 中重复。
+- 补丁：事实只接受 title、cue、conclusion，派生再接受 desc；值为 string，未知键拒绝。
+- 检索：abstract 为 string，reference 每项必须含 id、title、cue，且与当前经验一致。
+- id 不得与现有经验重复；新建事实的 tagAsso 只能为空，派生内容维护阶段也不能提交非空 tagAsso。
+
+各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。不要把输出示例或分散校验误解成新的协议。
+
 ## 5. 结果引用
 
-结果的每一句话绑定自己的一个或多个引用，JSON 用长度为二的数组表示 `(结果句, 引用列表)`，不是整段共用一组无对应关系的附件。
+结果的每一句话绑定自己的一个或多个内嵌依据，JSON 用长度为二的数组表示 `(结果句, 依据列表)`。实际依据内容存入 fact.jsonl，属于固定事实，不只保存外部路径。
 
 | 引用 | 形式 |
 | --- | --- |
-| 文件与行范围 | `{"file":"results/run.log","lines":[12,18]}` |
-| 脚本入口 | `{"script":"scripts/check_result.py"}` |
+| 来源与内容 | `{"source":"run.log","content":"原始观测输出"}` |
+| 来源、行范围与内容 | `{"source":"run.log","lines":[12,18],"content":"对应行的原始内容"}` |
 
-示例路径相对当前经验目录，行号从 1 开始，包含首尾。文件引用定位观测依据；脚本引用表示按需取得或检查依据的入口，不意味着每次读或初始化时自动运行。
+source 保存原始来源定位，不要求存储目录中存在同名文件；content 保存实际依据文本，保留原语言。可选 lines 从 1 开始，包含首尾。脚本如需保留，也保存实际文本与来源，不把脚本路径当成已经取得的观测结果，不在初始化或读取时自动执行。
 
-不同结果句分别记录，避免多个可分陈述失去各自证据。外部材料路径、脚本参数、运行环境与输出判断协议仍待细化。格式检查可以判断结构，不等于证明事实为真。
+不同结果句分别记录，避免多个可分陈述失去各自证据。二进制素材的接入、脚本运行与输出判断协议仍待细化，不通过恢复文件树隐式扩展本版存储。格式检查不等于证明事实为真。
 
-## 6. 材料目录与初始化
+## 6. 存储布局与初始化
 
 ```text
-experiences/
-├── factual/
-│   └── <经验目录>/
-│       ├── base.json
-│       ├── desc.json
-│       ├── materials/
-│       ├── scripts/
-│       ├── data/
-│       └── results/
-└── derived.jsonl
+<library>/
+├── fact.jsonl
+└── deriv.jsonl
 ```
 
-| 目录 | 用途 |
-| --- | --- |
-| materials/ | 相关文档、配置和来源材料 |
-| scripts/ | 辅助处理、快速验证、复现工具 |
-| data/ | 实验输入和准备材料 |
-| results/ | 实际输出、日志和统计 |
+知识存储只区分两个 JSONL 文件，不再为每条事实建立目录、base.json、desc.json 或依据文件树。事实的固定内容、依据及共有可编辑字段在同一记录中；派生的共有字段与 desc 在同一记录中。输入目录只是本轮素材来源，不成为持久化经验目录。
 
-base 和 desc 是共同入口；辅助材料按实际需要提供。目录与内容索引由 exp 管理，说明位置、用途及执行材料如何使用；索引具体字段与落位未定。不用空脚本冒充验证能力，也不因提供脚本就每轮强制运行。
-
-项目初始化枚举经验目录、读取 base/desc，逐行读取派生 JSONL，构建相应经验，再根据 tagAsso 建立关联与邻接。初始化描述与索引不代表读取全部数据、日志、脚本正文或自动执行脚本。
+初始化逐行读取两个文件，用记录键作为 id，构建经验，再根据 tagAsso 建立关联与邻接；两个文件之间也不得有重复 id。不自动执行内嵌脚本。不存在的库可初始化为空集合。
 
 程序可以持有完整数据，模型按当前活动的可见范围读取；事实暂定标签、问题范围发现与标签重组活动看不到派生内容、标题、cue 和摘要，重组完成后进入派生维护才首次加载。程序可保存后续处理的定位，不提前泄露内容。图保存的是关联与结构化经验，不是全文字符串。
 
@@ -378,4 +389,4 @@ base 和 desc 是共同入口；辅助材料按实际需要提供。目录与内
 
 读取和写入可以检查 JSON、字段类型、引用结构、枚举和结果元组等确定性约束，不增加 LLM 自检。普通补丁不能直接改 tagAsso，也不能用理由润色制造拓扑变化。
 
-尚未确定：派生正文专有字段、索引结构、外部路径和脚本运行协议、id 分配、提交与恢复、并发和旧标签清理、关系词汇在具体知识中的使用、关联强度／取用价值／适用性的表示。当前图不新增这些机制的类型。
+尚未确定：检索索引结构、二进制输入和脚本运行协议、id 分配、持久提交恢复（提交字段校验已在控制面与 core 实现）、并发和旧标签清理、关系词汇在具体知识中的使用、关联强度／取用价值／适用性的表示。派生 desc 和两个 JSONL 文件的划分已确定，不再列为待定项。当前图不新增这些机制的类型。

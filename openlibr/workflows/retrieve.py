@@ -1,1 +1,7 @@
-"""Reserved for read-only exploration, evidence tracing and result delivery."""
+"""Read-only retrieval request construction; writes are never implied."""
+
+from .controller import WorkflowRequest
+
+
+def askRequest(question: str) -> WorkflowRequest:
+    return WorkflowRequest(operation="ask", question=question)

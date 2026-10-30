@@ -44,6 +44,7 @@ class EnvironmentPolicy:
     readOnlyPaths: tuple[Path, ...] = ()
     writablePaths: tuple[Path, ...] = ()
     bindings: tuple[PathBinding, ...] = ()
+    protectedRoots: tuple[Path, ...] = ()
     runtimePaths: tuple[Path, ...] = tuple(Path(path) for path in (
         "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl/certs",
         "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime",
@@ -68,7 +69,8 @@ class EnvironmentPolicy:
             raise ValueError("inheritEnvironment must contain variable names")
         if not all(isinstance(binding, PathBinding) for binding in self.bindings):
             raise ValueError("bindings must contain PathBinding values")
-        for paths in (self.readOnlyPaths, self.writablePaths, self.runtimePaths):
+        for paths in (self.readOnlyPaths, self.writablePaths, self.runtimePaths,
+                      self.protectedRoots):
             if not all(isinstance(path, Path) for path in paths):
                 raise ValueError("environment paths must be Path values")
 
@@ -154,8 +156,13 @@ class RunEnvironment:
         self._active = False
         self._success = False
         self._bindings: list[tuple[Path, Path, bool]] = []
+        self._protectedRoots = tuple(
+            path.expanduser().resolve() for path in self.policy.protectedRoots
+        )
 
     def __enter__(self):
+        # Reject protected write locations before creating any directory.
+        self._assertOutsideProtected(self.policy.tempRoot, target=False)
         self.policy.tempRoot.mkdir(parents=True, exist_ok=True)
         self._temporary = TemporaryDirectory(prefix="run-", dir=self.policy.tempRoot)
         self.root = Path(self._temporary.name).resolve()
@@ -185,11 +192,13 @@ class RunEnvironment:
             for path in (*self.requirements.readOnlyPaths, *self.policy.readOnlyPaths):
                 self._bind(path.resolve(), path.resolve(), False)
             for path in self.policy.writablePaths:
+                self._assertOutsideProtected(path, target=False)
                 if not path.exists():
                     path.mkdir(parents=True)
                 self._bind(path.resolve(), path.resolve(), True)
             for name, path in self.requirements.statePaths.items():
                 if self.policy.persistSessions:
+                    self._assertOutsideProtected(path.parent, target=False)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     self._bind(path.parent.resolve(), path.parent.resolve(), True)
                     self._states[name] = path.resolve()
@@ -202,6 +211,8 @@ class RunEnvironment:
             self._bind(self.contextDirectory, self.contextDirectory, False)
             self._bind(self.tmp, Path("/tmp") if self.policy.mode == "sandbox" else self.tmp, True)
             for binding in self.policy.bindings:
+                if binding.writable:
+                    self._assertOutsideProtected(binding.source, target=False)
                 if binding.writable and not binding.source.exists():
                     binding.source.mkdir(parents=True)
                 target = self._target(binding)
@@ -229,6 +240,8 @@ class RunEnvironment:
     def _bind(self, source: Path, target: Path, writable: bool):
         if target == Path("/") or target == Path("/proc") or target == Path("/dev"):
             raise ValueError(f"Cannot replace sandbox root or devices: {target}")
+        self._assertOutsideProtected(source, target=False)
+        self._assertOutsideProtected(target, target=True)
         if target.is_relative_to(self.root):
             target.parent.mkdir(parents=True, exist_ok=True)
         for existing_source, existing_target, existing_mode in self._bindings:
@@ -237,6 +250,21 @@ class RunEnvironment:
                     return
                 raise ValueError(f"Conflicting bindings for {target}")
         self._bindings.append((source, target, writable))
+
+    def _assertOutsideProtected(self, path: Path, *, target: bool) -> None:
+        try:
+            resolved = Path(path).expanduser().resolve()
+        except OSError:
+            resolved = Path(path).expanduser().absolute()
+        # /tmp is remapped to this run's private temporary directory in a
+        # sandbox; the guest path is not the host /tmp protected-root location.
+        if target and self.policy.mode == "sandbox" and resolved == Path("/tmp"):
+            return
+        for root in self._protectedRoots:
+            if resolved == root or resolved.is_relative_to(root) or root.is_relative_to(resolved):
+                raise ValueError(
+                    f"Projection overlaps a protected root: {resolved} ({root})"
+                )
 
     def environment(self, *overrides: Mapping[str, str]) -> dict[str, str]:
         self._check()

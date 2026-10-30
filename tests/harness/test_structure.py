@@ -43,3 +43,22 @@ def test_execution_facilities_do_not_import_entries_or_runtime():
     for file in (package / "exec").glob("*.py"):
         assert all(not node.module or not {"entry", "runtime", "agent"}.intersection(node.module.split("."))
                    for node in imports(file)), file
+
+
+def test_cli_leaves_execution_policy_assembly_to_bootstrap():
+    package = Path(__file__).resolve().parents[2] / "openlibr"
+    nodes = imports(package / "cli" / "workflows.py")
+    assert all(not node.module or "harness" not in node.module.split(".") for node in nodes)
+    assert any(node.module == "bootstrap" for node in nodes)
+
+
+def test_workflow_controller_does_not_import_terminal_rendering():
+    package = Path(__file__).resolve().parents[2] / "openlibr"
+    tree = ast.parse((package / "workflows" / "controller.py").read_text())
+    modules = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.extend(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.extend(node.module.split("."))
+    assert not {"yaml", "cli", "channel", "output"}.intersection(modules)

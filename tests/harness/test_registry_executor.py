@@ -3,6 +3,7 @@
 import json
 
 import pytest
+import yaml
 
 from openlibr import Config
 from openlibr.agent.context import AlwaysOnContext, ContextAssembler, ContextManifest, ContextPlan, StartupMessage
@@ -72,7 +73,7 @@ def test_generic_cli_runs_registered_product(tmp_path, monkeypatch, capsys):
     config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
     config.save()
     assert main(["--config", str(config.configFile), "chat", "--harness-option", "answer=custom", "--message", "hello"]) == 0
-    result = json.loads(capsys.readouterr().out)
+    result = yaml.safe_load(capsys.readouterr().out)
     assert result["text"] == "custom:hello" and result["complete"] and not result["submitted"]
 
 

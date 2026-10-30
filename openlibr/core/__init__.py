@@ -1,9 +1,9 @@
 """Knowledge objects and their deterministic operations."""
 
-from .builder import ExperienceBuilder, GraphExperienceBuilder
+from .builder import ExperienceBuilder, GraphExperienceBuilder, parseAssociations
 from .derived import DerivedExperience
 from .experience import Experience, JsonObject, JsonValue
-from .factual import FactualExperience, FileReference, Reference, ScriptReference
+from .factual import FactualExperience, Reference, parseFacts, validateReference
 from .graph import KnowledgeGraph
 from .tag import RelationType, Tag, TagAssociation
 
@@ -12,14 +12,15 @@ __all__ = [
     "Experience",
     "ExperienceBuilder",
     "FactualExperience",
-    "FileReference",
     "GraphExperienceBuilder",
     "JsonObject",
     "JsonValue",
     "KnowledgeGraph",
     "Reference",
     "RelationType",
-    "ScriptReference",
     "Tag",
     "TagAssociation",
+    "parseAssociations",
+    "parseFacts",
+    "validateReference",
 ]

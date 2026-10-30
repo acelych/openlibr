@@ -8,6 +8,7 @@ import shutil
 import sys
 
 import pytest
+import yaml
 
 from openlibr import Config
 from openlibr.agent.executor import AgentResult
@@ -28,7 +29,7 @@ def test_entry_point_initializes_default_user_config(capsys, monkeypatch, tmp_pa
 def test_config_command_uses_selected_file(capsys, tmp_path):
     path = tmp_path / "custom" / "config.json"
     assert main(["--config", str(path), "config"]) == 0
-    result = json.loads(capsys.readouterr().out)
+    result = yaml.safe_load(capsys.readouterr().out)
     assert result["configFile"] == str(path)
     assert json.loads(path.read_text()) == Config.defaults()
 
@@ -78,7 +79,7 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
     monkeypatch.setattr(ProcessRunner, "run", start)
     monkeypatch.setattr(shutil, "which", lambda *a, **kw: sys.executable)
     assert main(["--config", str(config.configFile), "chat", "--message", "hello"]) == 0
-    result = json.loads(capsys.readouterr().out)
+    result = yaml.safe_load(capsys.readouterr().out)
     assert result["text"] == "configured reply"
     assert result["artifacts"]["database"] == str(tmp_path / "db" / "history.db")
     assert seen["cwd"] == tmp_path / "work"
@@ -152,7 +153,7 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     if required:
         args.append("--require-submission")
     assert main(args) == (0 if outcome == "succeeded" else 1)
-    output = json.loads(capsys.readouterr().out)
+    output = yaml.safe_load(capsys.readouterr().out)
     assert output["status"] == status
     assert output["submitted"] == accepted
     assert not config.getPath("state").exists()
@@ -175,7 +176,7 @@ def test_submit_can_use_channel_while_parent_owns_run_state(tmp_path, monkeypatc
             monkeypatch.setenv(name, value)
         before = run.stateFile.read_bytes()
         assert main(["--config", str(config.configFile), "submit", "--json", '{"result":4}']) == 0
-        assert json.loads(capsys.readouterr().out)["invocationId"] == "current"
+        assert yaml.safe_load(capsys.readouterr().out)["invocationId"] == "current"
         assert run.stateFile.read_bytes() == before
         assert len(list(config.getPath("logs").glob("*.log"))) == 1
         assert channel.environment()["OPENLIBR_SUBMISSION_TOKEN"] not in run.logFile.read_text()
@@ -195,3 +196,28 @@ def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys)
     assert final["data"]["to"]["status"] == "failed"
     assert final["data"]["reason"] == {"code": "ValueError"}
     assert "private initialization detail" not in log.read_text()
+
+
+@pytest.mark.parametrize("status,outcome", [
+    ("succeeded", "succeeded"),
+    ("incomplete", "incomplete"),
+    ("failed", "failed"),
+    ("cancelled", "cancelled"),
+    ("timed_out", "failed"),
+])
+def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, capsys, status, outcome):
+    from openlibr.workflows.runner import WorkflowResult
+
+    config = Config.load(tmp_path / "config.json")
+    monkeypatch.setattr(
+        "openlibr.cli.main.runAdd",
+        lambda *args, **kwargs: WorkflowResult(status, "initialize_experience", "prepare_input"),
+    )
+    assert main(["--config", str(config.configFile), "add", "raw"]) == (
+        0 if outcome == "succeeded" else 1
+    )
+    capsys.readouterr()
+    log = next(config.getPath("logs").glob("*.log"))
+    final = json.loads(log.read_text().splitlines()[-1])
+    assert final["event"] == "run_finished"
+    assert final["data"]["to"]["status"] == outcome
