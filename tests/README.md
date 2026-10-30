@@ -23,12 +23,13 @@
 pytest -m unit
 pytest -m integration
 pytest -m "e2e and fake_model"
-pytest -m "e2e and real_model"   # 当前没有用例；真实模型闭环验收尚未完成
+pytest -m "e2e and real_model"   # 当前没有 pytest 用例；真实实测单独记录
 ```
 
 默认的 `pytest` 会执行全部已收集用例，即 unit、integration 和
 fake_model 驱动的 e2e。`real_model` 当前为空，不能把 skip、替身或“没有失败”当作
-真实模型验收。真实模型完整 `add → ask` 闭环的证据与默认测试分开记录。
+真实模型验收。真实模型完整 `add → ask` 闭环的证据与默认测试分开记录，见
+[两轮真实模型验收与中断恢复](../docs/research/real-model-acceptance-20261030.md)。
 
 只做收集检查时使用 `--collect-only`，例如：
 

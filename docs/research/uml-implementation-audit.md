@@ -95,7 +95,7 @@
 | `SubmissionReceipt` | 冻结 `invocationId`、`receiptId`、`payload` | `toDict()` | 只在 agent 提交协议内使用；随 AgentResult 保留 | AGENT 2.5、4.4 | `openlibr/agent/submission.py` L21 | ✅ |
 | `ContextSource` | 冻结 `reference: str`、`purpose: str`、`loadMode: full \| reference \| ("excerpt", start, end)`、`required: bool`、`revisionHint: str \| None` | 构造时校验 | 显式来源声明；只声明用途，不授予权限 | AGENT 3.5 | `openlibr/agent/context.py` L20 | ✅ 类型与校验；见 G4 |
 | `ContextProfile` | 冻结 `role: str`、`systemPromptReference: ContextSource \| None`、`projectBackgroundReferences: tuple[ContextSource, ...]`、`alwaysOnSources: tuple[ContextSource, ...]` | 构造时校验并转为 tuple | 显式职责与状态来源声明；无 method／boundary 占位 | AGENT 3.5 | `openlibr/agent/context.py` L51 | ✅ |
-| `ContextBlock` | 冻结 `sourceReference: str`、`resolvedRevision: str`、`contentKind: Literal["text"]`、`loadedRange: full \| none \| tuple[int, int]`、`content: str` | 构造 | 来源、实际修订、装载范围随内容；`reference` 模式 content 为空 | AGENT 3.5 | `openlibr/agent/context.py` L81 | ✅ 字段类型；通用 chat 仍传 revision=None，见 §9 非阻断观察 |
+| `ContextBlock` | 冻结 `sourceReference: str`、`resolvedRevision: str`、`contentKind: Literal["text"]`、`loadedRange: full \| none \| tuple[int, int]`、`content: str` | 构造 | 来源、实际修订、装载范围随内容；`reference` 模式 content 为空 | AGENT 3.5 | `openlibr/agent/context.py` L81 | ✅ 字段类型；通用 chat 已按传入文本计算 sha256 |
 | `AlwaysOnContext` | 冻结 `blocks: tuple[ContextBlock, ...]` | 构造时转为 tuple | 只固定 system 与状态内稳定 auxiliary／工具文本；不重复 method／boundary；startup 模板不进入此区 | AGENT 3.1、3.5 | `openlibr/agent/context.py` L90 | ✅ 由装配器生成 |
 | `StartupMessage` | `content: str`、`role="user"`（init=False） | 构造 | 由 profile 的 startup 模板经 `prompts.composeStartup` 用 startupData 渲染 | AGENT 3.1、3.5 | `openlibr/agent/context.py` L100 | ✅ |
 | `ContextManifest` | 冻结 `sourceStates: tuple[Mapping[str, str], ...]`、`loadDecisions: tuple[Mapping[str, str], ...]`、`unresolvedReferences: tuple[str, ...]` | 构造时转为 tuple | 逐来源记录实际状态；startup 模板也记入 sourceStates／loadDecisions；可选缺失只记 unresolved／skip | AGENT 3.1、3.5 | `openlibr/agent/context.py` L106 | ✅ 由装配器生成；见 G4 |
@@ -181,7 +181,7 @@
   - `AgentExecutor._blockText`（executor.py L84）对 `loadedRange="none"` 的 block 调用 `prompts.referenceLocation` 渲染定位模板，正文不进入 always-on 文本；新增 `test_executor_context.py` 验证参考来源正文被排除。
   - `WorkflowRunner._profile`（`openlibr/workflows/runner.py` L154）只构造 system、auxiliary/tools、startup（或 finish）的 `ContextSource` 并交给 `AgentInvocation`；`_startupData`（L190）提供 activity／action／readAccess／finishOnly 和材料数据；runner 不再导入或创建 `ContextBlock`／`ContextManifest`／`ContextPlan`。
 - 非阻断观察：
-  - 通用 chat 的显式 plan 仍以 `resolvedRevision=None` 构造 `ContextBlock`；字段注解为 `str`，而 `_validatePlan` 只要求 `content` 为文本，未逐项校验 `sourceReference`／`resolvedRevision`／`contentKind`／`loadedRange` 的类型。该路径不属于 profile 装配，未影响 workflow。
+  - 通用 chat 的显式 plan 原以 `resolvedRevision=None` 构造 `ContextBlock`，已在 `c174be2` 按传入文本计算 sha256 修正；`_validatePlan` 未逐项强制 `sourceReference`／`resolvedRevision`／`contentKind`／`loadedRange` 的值类型，该显式 caller plan 路径不属于 workflow 的 profile 装配。
   - `_validateManifest` 强制 `sourceStates`／`loadDecisions` 条目为 Mapping 且 `source` 为非空文本，并校验 unresolved／skip 一致性；但未逐项强制其余值为 `str`（`ContextManifest` 注解为 `Mapping[str, str]`）。装配器自己生成的 manifest 全部使用文本值；显式 plan 由调用方构造，属门禁宽度而非 workflow 解析错误。
   - AGENT 3.5 的 ContextAssembler 行仍写“核对 `prompts/` 来源”；当前显式 plan 校验核对 id、类型、消息与 manifest，不检查 `sourceReference` 是否位于 `prompts/`。通用 chat 的 always-on 来源本来可以是显式文件，这是目标表与实现的措辞差异，不作为本项阻断。
 - 状态：✅ 第 5 项装配职责与来源解析已落实；manifest 值类型的严格门禁和非 profile 显式 plan 的来源检查列为后续可选加固，不宣称真实模型闭环或全部上下文上限能力已验收。
@@ -270,11 +270,11 @@
 | ContextPlan 字段 | `ContextPlan` L118—L124 | 已无 `budgetAssessment`；`assemblyStatus` 限定 ready／failed；不实现预算门禁 |
 | 模型类型同步 | `ContextProfile`／`ContextManifest`／`AlwaysOnContext` 与 AGENT 3.5 表 | 表已为 tuple；本轮把 AGENT 类图中的对应 `List` 同步为 `Tuple`，未新增字段 |
 
-结论：G4 关闭；未发现第 5 项范围内的实质阻断 bug。非阻断观察为通用 chat 的 `ContextBlock.resolvedRevision=None`、显式 plan 不校验 `prompts/` 来源、manifest 其余值类型未逐项强制三点；均不影响 workflow 的 profile 装配。
+结论：G4 关闭；未发现第 5 项范围内的实质阻断 bug。通用 chat 的修订哈希已在提交前修正；显式 caller plan 不限定为 `prompts/` 来源、manifest 其余值类型未逐项强制，均不影响 workflow 的 profile 装配。
 
 ## 10. 当前结论摘要（只限本表）
 
 - core 领域模型、storage 的写入／Git／历史、harness 抽象与执行设施、bootstrap／CLI／Config／RunLog 的现有契约总体与主文档一致；逐行结论见上表。
 - G1（`parseContents`／`resourceIds`）、G2（controller 无重复 parser）、G3（提示词唯一归属与两类投放）、G4（上下文装配与来源解析）、G5（details 当前权限行）和 G6（阶段读边界真实执行点）均已关闭。
-- **第 3／4／5 项实际阻断项：无。** 第 5 项范围内未发现实质阻断 bug；非阻断观察为通用 chat 的 `resolvedRevision=None`、显式 plan 不检查 `prompts/` 来源、manifest 其余值类型未逐项强制。不宣称真实模型闭环、上下文上限估算或装配记录持久化已经全部完成。
+- **第 3／4／5 项实际阻断项：无。** 第 5 项范围内未发现实质阻断 bug；显式 caller plan 不限定为 `prompts/` 来源、manifest 其余值类型未逐项强制，不影响 workflow 的 profile 装配。真实模型闭环另有[实际验收证据](real-model-acceptance-20261030.md)，不由本结构审计代替；上下文上限估算与装配记录持久化不在本轮承诺中。
 - 本文件没有把计划项写成“测试通过”或“已验收”，也没有重复运行测试。
