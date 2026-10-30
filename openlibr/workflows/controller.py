@@ -345,10 +345,6 @@ class WorkflowController:
             self._derivedVisible = True
             self._task = self._newTask(
                 "compose_answer", None,
-                "Choose an entry point and explore experiences and tags. locate_entry, "
-                "explore, and compose_answer are methods in the same session; do not "
-                "submit intermediate entry or exploration JSON. Submit one final answer "
-                "only.",
                 {"abstract": "Findings, applicability and gaps.", "reference": [
                     {"id": "factual-example", "title": "A recorded check", "cue": "Conditions."}
                 ]},
@@ -370,8 +366,6 @@ class WorkflowController:
         self._action = "prepare_input"
         self._task = self._newTask(
             "prepare_input", None,
-            "Turn the text material into factual records. Embed fixed facts and "
-            "evidence; do not read derived experiences.",
             {
                 "facts": [{
                     "title": "A recorded observation",
@@ -1140,10 +1134,6 @@ class WorkflowController:
                     self._derivedScope = set()
                     self._task = self._newTask(
                         "reorganize_tags", None,
-                        "Scope review is complete. Reorganize tags from the marks and "
-                        "affected facts, or submit noChange:true to confirm no "
-                        "reorganization is needed. Do not modify out-of-scope facts; "
-                        "derived experiences remain unreadable in this stage.",
                         {"changes": [{"expId": "factual-example", "detach": [],
                                       "connect": [{"tag": "split", "relation": "Association",
                                                    "reason": "The fact belongs to a narrower class."}],
@@ -1155,8 +1145,6 @@ class WorkflowController:
                     self._derivedVisible = True
                     self._task = self._newTask(
                         "tag_derived", None,
-                        "Assign updated tags to related derived experiences first; submit "
-                        "only the in-scope derived changes array.",
                         {"changes": [{"expId": "derived-example", "detach": [], "connect": [], "revise": []}]},
                         self._scopeDetails(derived=True),
                     )
@@ -1165,9 +1153,6 @@ class WorkflowController:
                     self._derivedVisible = True
                     self._task = self._newTask(
                         "edit_description", None,
-                        "Finally modify the shared editable fields title, cue, and "
-                        "conclusion of affected factual experiences; fixed facts and "
-                        "evidence remain unchanged.",
                         {"changes": [{"expId": "factual-example", "patch": {"title": "Updated title"}}]},
                         self._scopeDetails(),
                     )
@@ -1299,9 +1284,6 @@ class WorkflowController:
         self._derivedScope = set()
         self._task = self._newTask(
             "judge_current", self._currentItem,
-            "Decide whether the current fact needs new question tags; submit marks "
-            "only, do not rewrite experiences or reorganize tags. An empty array means "
-            "no additions.",
             {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
         )
 
@@ -1349,9 +1331,6 @@ class WorkflowController:
             self._currentItem = nextId
             self._task = self._newTask(
                 "judge_current", nextId,
-                "Decide whether the current fact needs new question tags; submit marks "
-                "only, do not rewrite experiences or reorganize tags. An empty array "
-                "means no additions.",
                 {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
             )
             return SubmissionResult(
@@ -1392,10 +1371,6 @@ class WorkflowController:
         self._action = "edit_derived"
         self._task = self._newTask(
             "edit_derived", None,
-            "Tag reorganization has been applied or confirmed unnecessary. Derived "
-            "reading is now open for the first time. Maintain derived content first "
-            "and submit create, update, delete; only modify related derived "
-            "experiences.",
             {
                 "create": [{"title": "An explanatory model", "cue": "A possible relationship.",
                             "conclusion": "Conditional.", "desc": "## Interpretation\n..."}],
@@ -1519,8 +1494,6 @@ class WorkflowController:
         self._action = phase or "tag_facts"
         self._task = self._newTask(
             "tag_facts", None,
-            "Derived associations have been applied. Now submit new tag associations "
-            "for affected factual experiences; do not modify out-of-scope facts.",
             {"changes": [{"expId": "factual-example", "detach": [], "connect": [], "revise": []}]},
             self._scopeDetails(),
         )
@@ -1838,8 +1811,6 @@ class WorkflowController:
         expId = self._entryQueue.popleft()
         self._task = self._newTask(
             "tag_fact", expId,
-            "Propose provisional tag associations for the entry fact; submit expId "
-            "and connect array. Derived experiences remain invisible.",
             {"expId": expId, "connect": [
                 {"tag": "condition", "relation": "Association", "reason": "Why this tag applies."}
             ]},
@@ -1941,27 +1912,32 @@ class WorkflowController:
                 f"{activity}/{action} expects {expected}, got {derivedVisible}"
             )
 
-    def validateTaskPrompt(
-        self, task: WorkflowTask, guidance: str | None = None,
-    ) -> None:
-        """Require an active task's frozen guidance to match current sources."""
+    def validateTaskPrompt(self, task: WorkflowTask) -> None:
+        """Require an active task's frozen instruction to match current resources."""
         if not isinstance(task, WorkflowTask):
             raise WorkflowError("Active task prompt validation requires a WorkflowTask")
         self.validateStagePermissions(task.activity, task.action, self._derivedVisible)
-        if guidance is None:
-            from ..prompts import PromptError, taskGuidance
+        from ..prompts import PromptError, taskInstruction
 
-            try:
-                guidance = taskGuidance(
-                    task.activity, task.action, self._derivedVisible,
-                )
-            except PromptError as error:
-                raise WorkflowError(f"Prompt composition failed: {error}") from error
-        if not task.instruction.endswith(f"\n\n{guidance}"):
+        try:
+            instruction = taskInstruction(
+                task.activity, task.action, self._derivedVisible,
+            )
+        except PromptError as error:
+            raise WorkflowError(f"Prompt composition failed: {error}") from error
+        if task.instruction != instruction:
             raise WorkflowError(
-                "Active task prompt guidance is missing or does not match "
+                "Active task instruction is missing or does not match "
                 "current prompt sources"
             )
+
+    def _permissionDetail(self, action: str, itemId: str | None) -> str:
+        readAccess = "allowed" if self._derivedVisible else "denied"
+        item = itemId if itemId is not None else "(none)"
+        return (
+            f"Stage permissions: activity={self._activity}, action={action}, "
+            f"item={item}, derivedRead={readAccess}"
+        )
 
     def _scopeDetails(self, *, derived: bool = False) -> tuple[str, ...]:
         lines: list[str] = []
@@ -1981,20 +1957,22 @@ class WorkflowController:
         return tuple(lines)
 
     def _newTask(
-        self, action: str, itemId: str | None, instruction: str,
+        self, action: str, itemId: str | None,
         example: dict | None, details: tuple[str, ...] = (),
     ) -> WorkflowTask:
-        from ..prompts import PromptError, taskGuidance
+        from ..prompts import PromptError, taskInstruction
 
         self.validateStagePermissions(self._activity, action, self._derivedVisible)
         try:
-            guidance = taskGuidance(self._activity, action, self._derivedVisible)
+            instruction = taskInstruction(
+                self._activity, action, self._derivedVisible,
+            )
         except PromptError as error:
             raise WorkflowError(f"Prompt composition failed: {error}") from error
         self._counter += 1
         self._action = action
         return WorkflowTask(
             f"task-{self._counter}-{uuid4().hex[:8]}",
-            self._activity, action, itemId,
-            f"{instruction}\n\n{guidance}", example, details,
+            self._activity, action, itemId, instruction, example,
+            (self._permissionDetail(action, itemId), *details),
         )

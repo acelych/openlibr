@@ -19,10 +19,15 @@ from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.prompts import (
     PromptError,
-    finishSource,
+    alwaysOnSources,
+    chatSubmission,
+    composeStartup,
+    renderStartup,
     stageBoundary,
     stageMethod,
+    startupSource,
     systemSource,
+    taskInstruction,
 )
 from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.channel import WorkflowChannel
@@ -71,10 +76,7 @@ def completion(controller):
 def usePromptCopy(tmp_path, monkeypatch):
     source = Path(__file__).resolve().parents[2] / "openlibr" / "prompts"
     destination = tmp_path / "prompt-sources"
-    (destination / "methods").mkdir(parents=True)
-    shutil.copy2(source / "system.md", destination / "system.md")
-    for method in (source / "methods").glob("*.md"):
-        shutil.copy2(method, destination / "methods" / method.name)
+    shutil.copytree(source, destination)
     import openlibr.prompts as promptModule
 
     monkeypatch.setattr(promptModule, "_SOURCE_ROOT", destination)
@@ -95,10 +97,62 @@ def allStageTasks(tmp_path):
 
 def test_all_static_prompt_sources_are_english():
     prompts = Path(__file__).resolve().parents[2] / "openlibr" / "prompts"
-    sources = [prompts / "system.md", *sorted((prompts / "methods").glob("*.md"))]
-    assert len(sources) == 9
+    sources = sorted(prompts.rglob("*.md"))
+    assert len(sources) >= 9
+    assert (prompts / "tasks" / "prepare_input.md").is_file()
+    assert (prompts / "boundaries" / "prepare_input.md").is_file()
+    assert (prompts / "auxiliary" / "tools.md").is_file()
+    assert (prompts / "startup.md").is_file()
+    assert (prompts / "finish.md").is_file()
     for source in sources:
         assertNoCjk(source.read_text(encoding="utf-8"), str(source.relative_to(prompts)))
+
+
+def test_task_instruction_is_composed_from_resources():
+    instruction = taskInstruction("initialize_experience", "prepare_input", False)
+    assert "Turn the text material into factual records." in instruction
+    assert "prompts/tasks/prepare_input.md" in instruction
+    taskRevision = sha256(
+        (Path(__file__).resolve().parents[2] / "openlibr" / "prompts"
+         / "tasks" / "prepare_input.md").read_bytes()
+    ).hexdigest()
+    assert f"sha256:{taskRevision}" in instruction
+    assert "prompts/methods/ingest.md" in instruction
+    methodRevision = sha256(stageMethod("prepare_input", False)[2].encode("utf-8")).hexdigest()
+    boundaryRevision = stageBoundary(
+        "initialize_experience", "prepare_input", False,
+    )[1]
+    assert f"sha256:{methodRevision}" in instruction
+    assert f"sha256:{boundaryRevision}" in instruction
+    assert "prompts/boundaries/prepare_input.md" in instruction
+    assert "prompts/methods/tag.md" not in instruction
+
+
+def test_chat_submission_guidance_is_a_resource():
+    command = "python -m openlibr submit --json '{}'"
+    text = chatSubmission(command)
+    assert text.startswith("Before finishing, submit your JSON result using ")
+    assert command in text
+
+
+def test_startup_and_finish_templates_are_resource_sources():
+    startupReference, startupRevision, startupTemplate = startupSource()
+    finishReference, finishRevision, finishTemplate = startupSource(finishOnly=True)
+    assert startupReference == "prompts/startup.md"
+    assert finishReference == "prompts/finish.md"
+    assert startupRevision == sha256(startupTemplate.encode("utf-8")).hexdigest()
+    assert finishRevision == sha256(finishTemplate.encode("utf-8")).hexdigest()
+    assert "{{activity}}" in startupTemplate and "{{materials}}" in startupTemplate
+    assert "{{readAccess}}" in finishTemplate
+
+
+def test_render_startup_keeps_caller_text_verbatim():
+    template = "value={{value}}"
+    assert renderStartup(template, {"value": "中文 {{not-a-placeholder}}"}) == (
+        "value=中文 {{not-a-placeholder}}"
+    )
+    with pytest.raises(PromptError, match="missing"):
+        renderStartup(template, {})
 
 
 @pytest.mark.parametrize("action,derived,filename", [
@@ -137,12 +191,14 @@ def test_generated_boundaries_and_startups_are_english(activity, action, derived
             activity, action, derived, finishOnly=finishOnly,
         )[2]
         assertNoCjk(boundary, f"{action} boundary finishOnly={finishOnly}")
-    assertNoCjk(finishSource(activity, action, derived)[2], f"{action} finish source")
-    runner = WorkflowRunner(SimpleNamespace(request=None))
-    assertNoCjk(runner._startup(activity, action, derived), f"{action} startup")
+    data = {
+        "activity": activity, "action": action,
+        "readAccess": "allowed" if derived else "denied",
+        "text": "caller material",
+    }
+    assertNoCjk(composeStartup(data), f"{action} startup")
     assertNoCjk(
-        runner._finishStartup(activity, action, derived),
-        f"{action} finish startup",
+        composeStartup(data, finishOnly=True), f"{action} finish startup",
     )
 
 
@@ -186,6 +242,17 @@ def test_invalid_utf8_prompt_source_is_a_prompt_error(tmp_path, monkeypatch):
         stageMethod("tag_fact", False)
 
 
+def test_symlinked_prompt_source_is_rejected(tmp_path, monkeypatch):
+    prompts = usePromptCopy(tmp_path, monkeypatch)
+    target = tmp_path / "outside-task.md"
+    target.write_text("external text", encoding="utf-8")
+    taskFile = prompts / "tasks" / "prepare_input.md"
+    taskFile.unlink()
+    taskFile.symlink_to(target)
+    with pytest.raises(PromptError, match="unavailable"):
+        taskInstruction("initialize_experience", "prepare_input", False)
+
+
 def test_retag_uses_one_method_with_the_explicit_current_action_policy():
     derivedReference, _derivedRevision, derived = stageMethod("tag_derived", True)
     factReference, _factRevision, fact = stageMethod("tag_facts", True)
@@ -199,7 +266,7 @@ def test_retag_uses_one_method_with_the_explicit_current_action_policy():
     )
     assert "Current action: tag_derived" in derivedBoundary
     assert "tag associations of related derived experiences" in derivedBoundary
-    assert factBoundaryReference.endswith("/tag_facts")
+    assert factBoundaryReference == "prompts/boundaries/tag_facts.md"
     assert "Current action: tag_facts" in factBoundary
     assert "tag associations of affected factual experiences" in factBoundary
     assertNoCjk(derivedBoundary, "tag_derived boundary")
@@ -234,22 +301,19 @@ def test_runner_context_fails_closed_on_inconsistent_permission(tmp_path):
         WorkflowRunner(controller)._context("bad")
 
 
-def test_context_plan_has_only_system_boundary_and_current_method(tmp_path):
+def test_always_on_has_only_system_and_stable_auxiliary(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addDerived(library, "hidden", title="SECRET-DERIVED-TITLE", desc="SECRET-DERIVED-DESC")
     controller = WorkflowController(
         library, WorkflowRequest("add", text="untrusted caller wording"),
     )
     plan = WorkflowRunner(controller)._context("invocation")
+    task = controller.task()
 
     references = sourceReferences(plan)
-    assert references == [
-        "prompts/system.md",
-        "prompts/boundary/initialize_experience/prepare_input",
-        "prompts/methods/ingest.md",
-    ]
-    assert "prompts/methods/tag.md" not in references
-    assert "prompts/methods/question.md" not in references
+    assert references == ["prompts/system.md", "prompts/auxiliary/tools.md"]
+    assert not any(reference.startswith("prompts/methods/") for reference in references)
+    assert not any(reference.startswith("prompts/boundaries/") for reference in references)
     for block in plan.alwaysOnContext.blocks:
         assert block.contentKind == "text"
         assert block.loadedRange == "full"
@@ -258,6 +322,14 @@ def test_context_plan_has_only_system_boundary_and_current_method(tmp_path):
     assert "SECRET-DERIVED-TITLE" not in combined
     assert "SECRET-DERIVED-DESC" not in combined
     assert "SECRET-DERIVED-TITLE" not in plan.startupMessage.content
+    assert "Turn the text material into factual records." not in combined
+    assert "Allowed mutations:" not in combined
+    assert "derivedRead=" not in combined
+
+    assert "Turn the text material into factual records." in task.instruction
+    assert "prompts/methods/ingest.md" in task.instruction
+    assert "prompts/boundaries/prepare_input.md" in task.instruction
+    assert "derivedRead=denied" in "\n".join(task.details)
 
     assert [state["source"] for state in plan.manifest.sourceStates] == references
     assert all(state["state"] == "loaded" for state in plan.manifest.sourceStates)
@@ -269,9 +341,7 @@ def test_context_plan_has_only_system_boundary_and_current_method(tmp_path):
         for decision in plan.manifest.loadDecisions
     )
     assert plan.manifest.unresolvedReferences == []
-    boundary = plan.alwaysOnContext.blocks[1].content
     startup = plan.startupMessage.content
-    assertNoCjk(boundary, "prepare_input boundary")
     assertNoCjk(startup, "prepare_input startup")
     assert "Backend stage: activity=initialize_experience, action=prepare_input" in startup
     assert "derived experience read access: denied" in startup
@@ -299,22 +369,35 @@ def test_next_context_switches_method_only_with_the_controller_action(tmp_path):
     controller.submit({"expId": task.itemId, "connect": []}, task.taskId)
     completion(controller)
     question = controller.task()
-    questionPlan = runner._context("question")
-    assert sourceReferences(questionPlan)[-1] == "prompts/methods/question.md"
+    runner._context("question")
+    assert "prompts/methods/question.md" in question.instruction
     controller.submit({"questionTags": []}, question.taskId)
     completion(controller)
 
     assert controller.action == "reorganize_tags"
+    reorganize = controller.task()
     reorganizePlan = runner._context("reorganize")
-    assert "prompts/methods/reorganize.md" in sourceReferences(reorganizePlan)
-    assert "prompts/methods/maintain_derived.md" not in sourceReferences(reorganizePlan)
+    assert "prompts/methods/reorganize.md" in reorganize.instruction
+    assert "prompts/methods/maintain_derived.md" not in reorganize.instruction
+    assert "derivedRead=denied" in "\n".join(reorganize.details)
+    reorganizeAuxiliary = "\n".join(
+        block.content for block in reorganizePlan.alwaysOnContext.blocks
+    )
+    assert "derivedRead=" not in reorganizeAuxiliary
 
-    task = controller.task()
-    controller.submit({"noChange": True}, task.taskId)
+    controller.submit({"noChange": True}, reorganize.taskId)
     assert controller.action == "edit_derived"
+    derived = controller.task()
     derivedPlan = runner._context("derived")
-    assert "prompts/methods/maintain_derived.md" in sourceReferences(derivedPlan)
-    assert "prompts/methods/reorganize.md" not in sourceReferences(derivedPlan)
+    assert "prompts/methods/maintain_derived.md" in derived.instruction
+    assert "prompts/methods/reorganize.md" not in derived.instruction
+    assert "derivedRead=allowed" in "\n".join(derived.details)
+    assert sourceReferences(derivedPlan) == [
+        "prompts/system.md", "prompts/auxiliary/tools.md",
+    ]
+    assert "\n".join(
+        block.content for block in derivedPlan.alwaysOnContext.blocks
+    ) == reorganizeAuxiliary
 
 
 def test_new_task_guidance_is_frozen_in_next_task_and_cached_receipt(tmp_path):
@@ -325,14 +408,17 @@ def test_new_task_guidance_is_frozen_in_next_task_and_cached_receipt(tmp_path):
         library, WorkflowRequest("merge", mergeIds=("f1", "f2")),
     )
     first = controller.task()
+    assert "Propose provisional tag associations for the entry fact" in first.instruction
     assert "prompts/methods/tag.md" in first.instruction
     assert "prompts/methods/ingest.md" not in first.instruction
+    assert "derivedRead=denied" in "\n".join(first.details)
     assertNoCjk(first.instruction, "first task instruction")
     original = controller.submit({"expId": "f1", "connect": []}, first.taskId)
     assert original.nextTask is not None
     nextInstruction = original.nextTask.instruction
     assert "prompts/methods/tag.md" in nextInstruction
     assert "prompts/methods/question.md" not in nextInstruction
+    assert "derivedRead=denied" in "\n".join(original.nextTask.details)
     assertNoCjk(nextInstruction, "next task instruction")
 
     second = controller.task()
@@ -370,8 +456,7 @@ def test_checkpoint_recovery_keeps_method_guidance_and_task_id(tmp_path):
     plan = WorkflowRunner(recovered)._context("recovered")
     assert sourceReferences(plan) == [
         "prompts/system.md",
-        "prompts/boundary/initialize_experience/tag_fact",
-        "prompts/methods/tag.md",
+        "prompts/auxiliary/tools.md",
     ]
 
 
@@ -672,24 +757,19 @@ def test_finish_only_context_omits_completed_methods_materials_and_tasks(tmp_pat
         materialDirectories=(materialDirectory,),
     )._context("finish")
     references = sourceReferences(plan)
-    assert references[0] == "prompts/system.md"
-    assert any(reference.endswith("/finish") for reference in references)
+    assert references == ["prompts/system.md", "prompts/auxiliary/tools.md"]
     assert not any(reference.startswith("prompts/methods/") for reference in references)
+    assert not any(reference.startswith("prompts/boundaries/") for reference in references)
     assert [state["source"] for state in plan.manifest.sourceStates] == references
     combined = "\n".join(block.content for block in plan.alwaysOnContext.blocks)
     ingest = stageMethod("prepare_input", False)[2]
     tag = stageMethod("tag_fact", False)[2]
     assert ingest not in combined
     assert tag not in combined
-    finishBoundary = next(
-        block.content for block in plan.alwaysOnContext.blocks
-        if block.sourceReference.endswith("/finish")
-    )
     startup = plan.startupMessage.content
-    assertNoCjk(finishBoundary, "finish boundary")
     assertNoCjk(startup, "finish startup")
-    assert "Derived experience read access: denied" in finishBoundary
-    assert "Allowed mutations: none" in finishBoundary
+    assert "derived experience read access: denied" in startup
+    assert "Allowed mutations: none" not in startup
     assert "stateComplete" in startup
     assert "task --get" in startup
     assert "SECRET-INPUT-MATERIAL" not in startup
@@ -814,6 +894,9 @@ def test_all_nine_stage_tasks_have_english_instructions_details_and_examples(tmp
     } == {task.action for task in tasks}
     for task in tasks:
         assertNoCjk(task.instruction, f"{task.action} instruction")
+        assert task.details
+        assert task.details[0].startswith("Stage permissions:")
+        assert f"action={task.action}" in task.details[0]
         for detail in task.details:
             assertNoCjk(detail, f"{task.action} detail")
         if task.example is not None:
@@ -873,7 +956,11 @@ def test_prompt_package_has_no_controller_or_knowledge_dependency():
     projectRoot = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((projectRoot / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["tool"]["setuptools"]["package-data"]["openlibr"] == [
-        "prompts/*.md", "prompts/methods/*.md",
+        "prompts/*.md",
+        "prompts/methods/*.md",
+        "prompts/tasks/*.md",
+        "prompts/boundaries/*.md",
+        "prompts/auxiliary/*.md",
     ]
     source = (projectRoot / "openlibr" / "prompts" / "__init__.py").read_text(
         encoding="utf-8",

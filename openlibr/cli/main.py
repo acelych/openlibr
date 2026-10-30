@@ -18,6 +18,7 @@ from ..bootstrap import createExecutor, validateWorkflowResources
 from ..config import Config
 from ..harness.exec.environment import EnvironmentUnavailable
 from ..logging import RunLog
+from ..prompts import chatSubmission
 from ..workflows.controller import (
     SubmissionResult, WorkflowError, WorkflowTask, requestKey,
 )
@@ -612,9 +613,9 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
         text = path.read_text(encoding="utf-8") if path else ""
     message = args.message
     if args.require_submission:
-        message += "\nBefore finishing, submit your JSON result using " + shlex.join([
+        message += "\n" + chatSubmission(shlex.join([
             sys.executable, "-m", "openlibr", "submit", "--json", '{"result":"your result"}',
-        ]) + ". Replace the example JSON with your actual result. Fix any validation error in this session."
+        ]))
     plan = ContextPlan(
         uuid4().hex, "ready", None,
         AlwaysOnContext([ContextBlock(str(path or "argument"), None, "text", None, text)] if text else []),

@@ -1,0 +1,1 @@
+Scope review is complete. Reorganize tags from the marks and affected facts, or submit noChange:true to confirm no reorganization is needed. Do not modify out-of-scope facts; derived experiences remain unreadable in this stage.

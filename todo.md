@@ -7,14 +7,14 @@
 1. [x] **提交当前修改**：检查并提交目前工作区中的修改，形成可追溯基线；提交不代表下列结构问题已经解决，也不代表真实模型闭环已验收。
 2. [x] **重新审查三份主设计文档的 UML 并迭代建模**：以 `docs/DESIGN.md`、`docs/DATA.md`、`docs/AGENT.md` 为入口，结合下述结构问题审查类型职责、边界与协作；不能只把当前实现补进文档就视为建模完成。完成后提交。
 3. [x] **类型、字段、行为、关系逐项对应 UML**：建立可核对的对应记录，明确所有权和生命周期；区分合理的内部算法分解与未建模的业务职责，修正错位、重复及无依据的成员或调用，不机械拆类、拆文件。提示词与上下文的已映射差距按第 4／5 项逐项落实，不提前标为实现完成。
-4. [ ] **提示词唯一归属及两类投放边界**：落实下文的详细约定，所有提示词集中于 `openlibr/prompts/`，task 任务说明通过 CLI 呈现，工具使用等辅助内容进入本轮 Agent 的 always-on；两类均自动引用、拼接。完成后提交。
+4. [x] **提示词唯一归属及两类投放边界**：落实下文的详细约定，所有提示词集中于 `openlibr/prompts/`，task 任务说明通过 CLI 呈现，工具使用等辅助内容进入本轮 Agent 的 always-on；两类均自动引用、拼接。完成后提交。
 5. [ ] **上下文装配职责归位、来源解析**：按确认后的 UML 落实 `ContextAssembler`、来源声明与解析的职责，解决 runner 实际承担装配、相关类型仍有占位及 `ReferenceResolver` 未实现的问题。完成后提交。
 6. [ ] **测试分类与选择机制整理**：维护单元、集成、端到端测试的明确边界与选择方式，区分替身驱动与真实模型驱动，落实 `AGENTS.md` 的测试纪律并复用已有有效结果。完成后提交。
 7. [ ] **真实模型完整 `add → ask` 闭环**：从公开入口验证真实 Agent 的状态内 get/set、跨状态推进、阶段权限、知识持久化和最终检索回答，记录实际结果及未完成事项；不以替身测试或通过数量替代实测。完成后提交。
 
 ## 已确认的结构问题与未完成事项
 
-- [ ] **提示词正文分散与投放重复**：controller 中仍有任务描述；runner 的 `_startup()`、`_finishStartup()`、`_inputMaterials()` 中仍有辅助提示词正文；当前方法及边界同时进入 task instruction 和 always-on，尚未按两类职责归位。详细要求见下节。
+- [x] **提示词正文分散与投放重复**：第 4 项已集中迁入 prompts 文本资源，方法与当前边界仅进入 task，always-on 仅保留 system 与状态内稳定工具辅助。
 - [ ] **上下文装配类型与实际行为错位**：`ContextAssembler.assemble()` 当前主要校验已构造的 `ContextPlan`，实际装配在 `WorkflowRunner._context()`；`ContextProfile`、`ContextSource` 仍有 `object` 占位，`ReferenceResolver.resolve()` 仍抛出 `NotImplementedError`。
 - [x] **知识文件解析重复且错误处理不一致**：第 3 项已删除 controller 的平行解析，统一使用 KnowledgeLibrary 的严格公开接口；非法及非对象快照均拒绝。
 - [x] **控制面的职责需要逐项核对**：第 3 项已建立字段／操作／关系证据表，按职责落实存储解析与纯 checkpoint 回滚；任务正文迁移明确留待第 4 项，不按文件长度机械拆类。
@@ -36,8 +36,8 @@
 
 ### 已确认未完成的问题
 
-- [ ] **task 任务描述的职责尚未完全归入 prompt**：当前 `workflows/controller.py` 的 `_start()`、`advanceState()` 及各 action handler 仍硬编码任务描述字符串，再由 `_newTask()` 与提示词内容拼接。不能把“最终拼入 instruction”视为已完成职责收拢；须将这些任务描述正文迁入提示词资源。
-- [ ] **task 说明与 always-on 辅助内容尚未按两类提示词明确分开**：当前 `taskGuidance()` 将方法正文和权限边界整体追加到任务 instruction，runner 又将当前方法和边界放入 always-on。须逐项按职责归类，分别确定 CLI task 说明与 always-on 辅助内容的来源和组合位置，避免不加区分地重复投放。
+- [x] **task 任务描述的职责尚未完全归入 prompt**：第 4 项已迁移 controller 各 action 正文至 tasks 资源，controller 只提供任务数据、JSON 示例与校验。
+- [x] **task 说明与 always-on 辅助内容尚未按两类提示词明确分开**：第 4 项已消除重复，instruction 完整精确校验，当前权限随 details 返回。
 
 ### 目标与验收边界
 
@@ -74,4 +74,11 @@
 - 完成范围：KnowledgeLibrary 提供统一严格 `parseContents`／`resourceIds`，加载与历史复用解析；controller 删除平行 JSONL 解析，经 graph 公共方法检查范围；confirmStateEnd、prepareFinalize、recordCommit 与 advanceState 的纯 checkpoint 写失败回滚，不重装知识、不误设 faulted。复核访问边界由 bootstrap／exec／controller 联合执行，修正遗留 access 模块的占位说明。
 - 验收：子代理定向测试 storage library 25 passed、Git／history 60 passed、controller／recovery 55 passed。主代理发现预留函数仍宽松跳过非对象快照，已删除并补三种边界测试，单条参数化测试 3 passed。主代理阅读最终差异与故障分支，独立映射代理复核 G1／G2／G6；未重复运行上述测试、未运行全量。
 - 剩余问题：审计 G3／G5（正文资源、两类投放、当前权限行）进入第 4 项，G4（装配与解析）进入第 5 项；测试分层与真实模型闭环仍待第 6／7 项。
-- 提交：本记录随第 3 项提交，哈希在下一项补记。
+- 提交：`b13fe05`。
+
+### 第 4 项：提示词资源唯一归属与双通道投放
+
+- 完成范围：tasks、boundaries、startup／finish、工具／材料辅助和组合模板全部迁入 `openlibr/prompts/` 文本资源；prompts Python 仅映射、读取与组合。controller 不再持有 instruction 正文，当前权限行放入原 details 元组；JSON 示例、校验、scope 数据仍由 controller 提供。runner 的 AO 只装 system＋tools；CLI chat 的附加提交指导也已资源化。更新包资源清单。
+- 验收：实现代理运行提示词、controller／recovery、CLI 输出与受影响 startup／阶段权限用例，共 133 passed；主代理检查最终代码和包资源清单，独立 reviewer 未发现本项阻断问题并更新审计 G3／G5。未重复运行已有测试、未运行全量。
+- 剩余问题：runner 暂仍创建 plan／blocks／manifest，按第 5 项归位；当前任务边界的修订标识按渲染文本计算，来源模板与实际渲染内容区别在来源解析阶段统一核对。真实模型闭环仍未验收。
+- 提交：本记录随第 4 项提交，哈希在下一项补记。

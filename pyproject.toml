@@ -20,7 +20,13 @@ where = ["."]
 include = ["openlibr*"]
 
 [tool.setuptools.package-data]
-openlibr = ["prompts/*.md", "prompts/methods/*.md"]
+openlibr = [
+    "prompts/*.md",
+    "prompts/methods/*.md",
+    "prompts/tasks/*.md",
+    "prompts/boundaries/*.md",
+    "prompts/auxiliary/*.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

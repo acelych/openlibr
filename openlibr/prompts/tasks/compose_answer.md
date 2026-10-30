@@ -1,0 +1,1 @@
+Choose an entry point and explore experiences and tags. locate_entry, explore, and compose_answer are methods in the same session; do not submit intermediate entry or exploration JSON. Submit one final answer only.
