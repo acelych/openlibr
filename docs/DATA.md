@@ -470,7 +470,7 @@ KnowledgeLibrary 的公开操作：
 | `assertIterationStart() -> void` | 新一轮更新开始前拒绝无 checkpoint 授权的未提交知识变化、外来暂存文件、非本库仓库根和其他受跟踪文件 |
 | `finalizeIteration(finalize: dict) -> dict` | 核对最终快照、基线、可选预留数组和仓库根后提交一次；只跟踪三份 JSONL。无变化不提交；已有匹配提交时在有限祖先中验证而不重建；HEAD 外移且无匹配时拒绝 |
 
-三份 JSONL 的逐行解析、记录结构校验、资源 id 提取和图构建只有 `KnowledgeLibrary` 一个所有者；`reload`、历史读取、`parseContents`、`resourceIds` 共用同一严格解析规则，不静默跳过非法记录。controller 的 scope 校验使用 `parseContents` 返回图的公开查询方法，恢复、journal／base 快照预留把原始文本交给 `parseContents`／`resourceIds`；不保留私有 `_parseKnowledge` 或跳过非法行的平行实现。9e897db 中 controller 仍有一份私有解析，属于待下一阶段删除的重复实现，不能作为当前设计的一部分。
+三份 JSONL 的逐行解析、记录结构校验、资源 id 提取和图构建只有 `KnowledgeLibrary` 一个所有者；`reload`、历史读取、`parseContents`、`resourceIds` 共用同一严格解析规则，不静默跳过非法记录。controller 的 scope 校验使用 `parseContents` 返回图的公开查询方法，恢复、journal／base 快照预留把原始文本交给 `parseContents`／`resourceIds`；不保留私有 `_parseKnowledge` 或跳过非法行的平行实现。当前工作区已删除 controller 的私有解析，统一使用这些公开接口。
 
 更新流程在取得非阻塞库锁后先 `reload`，再读取知识原文和 `baseVersion`；其他 config 在打开库与取得锁之间提交的版本因此不会被旧图覆盖。锁被占用时直接报 LibraryBusyError，不排队等待。
 

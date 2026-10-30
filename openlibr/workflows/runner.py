@@ -9,21 +9,10 @@ from threading import Event
 from time import monotonic
 from uuid import uuid4
 
-from ..agent.context import (
-    AlwaysOnContext,
-    ContextBlock,
-    ContextManifest,
-    ContextPlan,
-    StartupMessage,
-)
+from ..agent.context import ContextProfile, ContextSource
 from ..agent.executor import AgentInvocation, AgentExecutor
 from ..logging import RunLog
-from ..prompts import (
-    PromptError,
-    alwaysOnSources,
-    composeStartup,
-    systemSource,
-)
+from ..prompts import PromptError, sourcePath
 from .channel import WorkflowChannel
 from .controller import WorkflowController, WorkflowError
 
@@ -126,9 +115,12 @@ class WorkflowRunner:
                     }},
                 )
             try:
+                profile = self._profile(finishOnly=finishOnly)
+                startupData = self._startupData(finishOnly=finishOnly)
                 result = executor.run(AgentInvocation(
                     invocationId,
-                    self._context(invocationId),
+                    profile=profile,
+                    startupData=startupData,
                     requireSubmission=False,
                     requiredCapabilities=frozenset({"loopback"}),
                     cancellation=cancellation,
@@ -159,55 +151,40 @@ class WorkflowRunner:
         path.unlink(missing_ok=True)
         return path
 
-    def _context(self, invocationId: str) -> ContextPlan:
+    def _profile(self, *, finishOnly: bool) -> ContextProfile:
         activity = self.controller.activity
         action = self.controller.action
         derivedVisible = self.controller.derivedVisible
-        task = self.controller.task()
-        if task is None and not self.controller.stateComplete:
-            raise WorkflowError("No current task")
         self.controller.validateStagePermissions(
             activity, action, derivedVisible,
         )
-        try:
-            sources = [(*systemSource(), "common system prompt")]
-            for reference, revision, content in alwaysOnSources():
-                sources.append((
-                    reference, revision, content,
-                    "state-stable auxiliary guidance",
-                ))
+        task = self.controller.task()
+        if finishOnly:
             if task is not None:
-                self.controller.validateTaskPrompt(task)
-            finishOnly = task is None
-            startup = composeStartup(
-                self._startupData(finishOnly=finishOnly), finishOnly=finishOnly,
+                raise WorkflowError("Finish-only invocation still has a task")
+        elif task is None:
+            raise WorkflowError("No current task")
+        if task is not None:
+            self.controller.validateTaskPrompt(task)
+        try:
+            system = ContextSource(
+                reference=sourcePath("system.md"), purpose="system",
+                loadMode="full",
+            )
+            auxiliary = ContextSource(
+                reference=sourcePath("auxiliary/tools.md"),
+                purpose="auxiliary", loadMode="full",
+            )
+            startup = ContextSource(
+                reference=sourcePath("finish.md" if finishOnly else "startup.md"),
+                purpose="startup", loadMode="full",
             )
         except PromptError as error:
             raise WorkflowError(f"Prompt composition failed: {error}") from error
-        blocks = [
-            ContextBlock(reference, revision, "text", "full", content)
-            for reference, revision, content, _reason in sources
-        ]
-        manifest = ContextManifest(
-            [
-                {
-                    "source": reference,
-                    "revision": revision,
-                    "kind": "text",
-                    "range": "full",
-                    "state": "loaded",
-                }
-                for reference, revision, _content, _reason in sources
-            ],
-            [
-                {"source": reference, "decision": "include", "reason": reason}
-                for reference, _revision, _content, reason in sources
-            ],
-            [],
-        )
-        return ContextPlan(
-            invocationId, "ready", None,
-            AlwaysOnContext(blocks), StartupMessage(startup), manifest,
+        return ContextProfile(
+            role="workflow",
+            systemPromptReference=system,
+            alwaysOnSources=(auxiliary, startup),
         )
 
     def _startupData(self, *, finishOnly: bool) -> dict:
@@ -215,6 +192,7 @@ class WorkflowRunner:
             "activity": self.controller.activity,
             "action": self.controller.action,
             "readAccess": "allowed" if self.controller.derivedVisible else "denied",
+            "finishOnly": finishOnly,
         }
         if finishOnly:
             return data

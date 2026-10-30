@@ -15,6 +15,7 @@ import tomllib
 
 import pytest
 
+from openlibr.agent.context import ContextAssembler
 from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.prompts import (
@@ -23,6 +24,7 @@ from openlibr.prompts import (
     chatSubmission,
     composeStartup,
     renderStartup,
+    sourcePath,
     stageBoundary,
     stageMethod,
     startupSource,
@@ -66,6 +68,28 @@ def addDerived(library, expId, *, title="D", desc="body"):
 
 def sourceReferences(plan):
     return [block.sourceReference for block in plan.alwaysOnContext.blocks]
+
+
+class CapturingExecutor:
+    def __init__(self):
+        self.invocations = []
+
+    def run(self, invocation, *, onEvent=None):
+        self.invocations.append(invocation)
+        return SimpleNamespace(status="failed", submitted=False, complete=False)
+
+
+def captureInvocation(runner):
+    executor = CapturingExecutor()
+    assert runner.run(executor).status == "failed"
+    assert len(executor.invocations) == 1
+    return executor.invocations[0]
+
+
+def assembleInvocation(invocation):
+    assert invocation.contextPlan is None
+    assert invocation.profile is not None
+    return ContextAssembler().assemble(invocation)
 
 
 def completion(controller):
@@ -298,7 +322,24 @@ def test_runner_context_fails_closed_on_inconsistent_permission(tmp_path):
     )
     controller._derivedVisible = True
     with pytest.raises(WorkflowError, match="inconsistent"):
-        WorkflowRunner(controller)._context("bad")
+        WorkflowRunner(controller)._profile(finishOnly=False)
+
+
+def test_runner_leaves_plan_generation_to_the_assembler(tmp_path):
+    controller = WorkflowController(
+        KnowledgeLibrary(tmp_path / "library"), WorkflowRequest("add", text="raw"),
+    )
+    invocation = captureInvocation(WorkflowRunner(controller))
+    assert invocation.contextPlan is None
+    assert invocation.profile is not None
+    assert invocation.startupData["finishOnly"] is False
+
+    plan = ContextAssembler().assemble(invocation)
+    assert plan.id == invocation.id
+    assert plan.manifest.sourceStates
+    assert sourceReferences(plan) == [
+        sourcePath("system.md"), sourcePath("auxiliary/tools.md"),
+    ]
 
 
 def test_always_on_has_only_system_and_stable_auxiliary(tmp_path):
@@ -307,13 +348,15 @@ def test_always_on_has_only_system_and_stable_auxiliary(tmp_path):
     controller = WorkflowController(
         library, WorkflowRequest("add", text="untrusted caller wording"),
     )
-    plan = WorkflowRunner(controller)._context("invocation")
+    invocation = captureInvocation(WorkflowRunner(controller))
+    plan = assembleInvocation(invocation)
     task = controller.task()
 
     references = sourceReferences(plan)
-    assert references == ["prompts/system.md", "prompts/auxiliary/tools.md"]
-    assert not any(reference.startswith("prompts/methods/") for reference in references)
-    assert not any(reference.startswith("prompts/boundaries/") for reference in references)
+    expected = [sourcePath("system.md"), sourcePath("auxiliary/tools.md")]
+    assert references == expected
+    assert not any("methods/" in reference for reference in references)
+    assert not any("boundaries/" in reference for reference in references)
     for block in plan.alwaysOnContext.blocks:
         assert block.contentKind == "text"
         assert block.loadedRange == "full"
@@ -331,16 +374,16 @@ def test_always_on_has_only_system_and_stable_auxiliary(tmp_path):
     assert "prompts/boundaries/prepare_input.md" in task.instruction
     assert "derivedRead=denied" in "\n".join(task.details)
 
-    assert [state["source"] for state in plan.manifest.sourceStates] == references
+    stateSources = [state["source"] for state in plan.manifest.sourceStates]
+    assert expected[0] in stateSources and expected[1] in stateSources
     assert all(state["state"] == "loaded" for state in plan.manifest.sourceStates)
-    assert [
-        decision["source"] for decision in plan.manifest.loadDecisions
-    ] == references
+    decisions = [decision["source"] for decision in plan.manifest.loadDecisions]
+    assert expected[0] in decisions and expected[1] in decisions
     assert all(
         decision["decision"] == "include"
         for decision in plan.manifest.loadDecisions
     )
-    assert plan.manifest.unresolvedReferences == []
+    assert not plan.manifest.unresolvedReferences
     startup = plan.startupMessage.content
     assertNoCjk(startup, "prepare_input startup")
     assert "Backend stage: activity=initialize_experience, action=prepare_input" in startup
@@ -369,14 +412,14 @@ def test_next_context_switches_method_only_with_the_controller_action(tmp_path):
     controller.submit({"expId": task.itemId, "connect": []}, task.taskId)
     completion(controller)
     question = controller.task()
-    runner._context("question")
+    assembleInvocation(captureInvocation(runner))
     assert "prompts/methods/question.md" in question.instruction
     controller.submit({"questionTags": []}, question.taskId)
     completion(controller)
 
     assert controller.action == "reorganize_tags"
     reorganize = controller.task()
-    reorganizePlan = runner._context("reorganize")
+    reorganizePlan = assembleInvocation(captureInvocation(runner))
     assert "prompts/methods/reorganize.md" in reorganize.instruction
     assert "prompts/methods/maintain_derived.md" not in reorganize.instruction
     assert "derivedRead=denied" in "\n".join(reorganize.details)
@@ -388,12 +431,12 @@ def test_next_context_switches_method_only_with_the_controller_action(tmp_path):
     controller.submit({"noChange": True}, reorganize.taskId)
     assert controller.action == "edit_derived"
     derived = controller.task()
-    derivedPlan = runner._context("derived")
+    derivedPlan = assembleInvocation(captureInvocation(runner))
     assert "prompts/methods/maintain_derived.md" in derived.instruction
     assert "prompts/methods/reorganize.md" not in derived.instruction
     assert "derivedRead=allowed" in "\n".join(derived.details)
     assert sourceReferences(derivedPlan) == [
-        "prompts/system.md", "prompts/auxiliary/tools.md",
+        sourcePath("system.md"), sourcePath("auxiliary/tools.md"),
     ]
     assert "\n".join(
         block.content for block in derivedPlan.alwaysOnContext.blocks
@@ -453,10 +496,10 @@ def test_checkpoint_recovery_keeps_method_guidance_and_task_id(tmp_path):
     )
     assert recovered.task().taskId == task.taskId
     assert recovered.task().instruction == task.instruction
-    plan = WorkflowRunner(recovered)._context("recovered")
+    plan = assembleInvocation(captureInvocation(WorkflowRunner(recovered)))
     assert sourceReferences(plan) == [
-        "prompts/system.md",
-        "prompts/auxiliary/tools.md",
+        sourcePath("system.md"),
+        sourcePath("auxiliary/tools.md"),
     ]
 
 
@@ -697,7 +740,7 @@ def test_runner_rejects_source_changed_after_task_validation(
 
     monkeypatch.setattr(controller, "task", taskThenChange)
     with pytest.raises(WorkflowError, match="missing or does not match"):
-        WorkflowRunner(controller)._context("race")
+        WorkflowRunner(controller)._profile(finishOnly=False)
     assert controller._task.taskId == task.taskId
 
 
@@ -752,15 +795,17 @@ def test_finish_only_context_omits_completed_methods_materials_and_tasks(tmp_pat
     )
     assert controller.stateComplete and controller.task() is None
 
-    plan = WorkflowRunner(
+    plan = assembleInvocation(captureInvocation(WorkflowRunner(
         controller, materialsFile=materialFile,
         materialDirectories=(materialDirectory,),
-    )._context("finish")
+    )))
     references = sourceReferences(plan)
-    assert references == ["prompts/system.md", "prompts/auxiliary/tools.md"]
-    assert not any(reference.startswith("prompts/methods/") for reference in references)
-    assert not any(reference.startswith("prompts/boundaries/") for reference in references)
-    assert [state["source"] for state in plan.manifest.sourceStates] == references
+    expected = [sourcePath("system.md"), sourcePath("auxiliary/tools.md")]
+    assert references == expected
+    assert not any("methods/" in reference for reference in references)
+    assert not any("boundaries/" in reference for reference in references)
+    stateSources = [state["source"] for state in plan.manifest.sourceStates]
+    assert expected[0] in stateSources and expected[1] in stateSources
     combined = "\n".join(block.content for block in plan.alwaysOnContext.blocks)
     ingest = stageMethod("prepare_input", False)[2]
     tag = stageMethod("tag_fact", False)[2]
@@ -914,13 +959,17 @@ def test_user_supplied_chinese_material_question_and_tags_are_preserved(tmp_path
     ask = WorkflowController(
         library, WorkflowRequest("ask", question="中文问题"),
     )
-    askStartup = WorkflowRunner(ask)._context("ask").startupMessage.content
+    askStartup = assembleInvocation(
+        captureInvocation(WorkflowRunner(ask)),
+    ).startupMessage.content
     assert "中文问题" in askStartup
 
     add = WorkflowController(
         library, WorkflowRequest("add", text="中文原始材料"),
     )
-    addStartup = WorkflowRunner(add)._context("add").startupMessage.content
+    addStartup = assembleInvocation(
+        captureInvocation(WorkflowRunner(add)),
+    ).startupMessage.content
     assert "中文原始材料" in addStartup
 
     controller = WorkflowController(

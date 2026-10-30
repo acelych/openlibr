@@ -33,7 +33,7 @@ class EchoRuntime(HarnessRuntime):
 
 
 def context():
-    return ContextPlan("current", "ready", None, AlwaysOnContext([]), StartupMessage("hello"), ContextManifest([], [], []))
+    return ContextPlan("current", "ready", AlwaysOnContext(()), StartupMessage("hello"), ContextManifest((), (), ()))
 
 
 def registry_for_echo(tmp_path, instances):
@@ -127,10 +127,12 @@ def test_native_failure_preserves_accepted_receipt_and_closes_both_resources(tmp
         submit(variables, {"result": "too late"})
 
 
-def test_unresolved_context_does_not_construct_or_run_native_product(tmp_path):
+def test_non_ready_context_does_not_construct_or_run_native_product(tmp_path):
     calls = []
-    plan = context()
-    plan.manifest.unresolvedReferences = ["missing"]
+    plan = ContextPlan(
+        "current", "failed", AlwaysOnContext(()), StartupMessage("hello"),
+        ContextManifest((), (), ()),
+    )
     executor = AgentExecutor(ContextAssembler(), lambda: calls.append(True))
     with pytest.raises(ValueError, match="executable"):
         executor.run(AgentInvocation("current", plan))

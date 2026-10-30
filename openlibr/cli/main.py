@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -617,8 +618,11 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
             sys.executable, "-m", "openlibr", "submit", "--json", '{"result":"your result"}',
         ]))
     plan = ContextPlan(
-        uuid4().hex, "ready", None,
-        AlwaysOnContext([ContextBlock(str(path or "argument"), None, "text", None, text)] if text else []),
+        uuid4().hex, "ready",
+        AlwaysOnContext([ContextBlock(
+            str(path or "argument"), hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "text", "full", text,
+        )] if text else []),
         StartupMessage(message), ContextManifest([], [], []),
     )
     # Make the same source-tree CLI available to a child in another workdir.

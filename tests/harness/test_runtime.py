@@ -185,7 +185,7 @@ good = subprocess.run([sys.executable, "-m", "openlibr", "submit", "--json", '{"
 assert good.returncode == 0, good.stderr
 print("4")
 '''
-    plan = ContextPlan("sandbox", "ready", None, AlwaysOnContext([]), StartupMessage(code), ContextManifest([], [], []))
+    plan = ContextPlan("sandbox", "ready", AlwaysOnContext(()), StartupMessage(code), ContextManifest((), (), ()))
     def validate(value):
         if value != {"result": 4}:
             raise ValueError("Expected result=4")

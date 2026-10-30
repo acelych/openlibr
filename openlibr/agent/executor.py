@@ -1,6 +1,6 @@
 """Invocation orchestration. HarnessRuntime is the only harness boundary type."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -10,15 +10,17 @@ from threading import Event
 
 from ..harness import HarnessRuntime
 from ..core.experience import JsonValue
-from .context import ContextAssembler, ContextPlan, ContextProfile
+from ..prompts import referenceLocation
+from .context import ContextAssembler, ContextBlock, ContextPlan, ContextProfile
 from .submission import SubmissionChannel, SubmissionReceipt
 
 
 @dataclass(frozen=True)
 class AgentInvocation:
     id: str
-    contextPlan: ContextPlan
+    contextPlan: ContextPlan | None = None
     profile: ContextProfile | None = None
+    startupData: Mapping[str, JsonValue] = field(default_factory=dict)
     sessionID: str | None = None
     requiredCapabilities: frozenset[str] = frozenset()
     requireSubmission: bool = True
@@ -28,13 +30,61 @@ class AgentInvocation:
     environment: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
-        if not self.id or self.contextPlan.id != self.id:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("Invocation id must be a nonempty string")
+        if self.contextPlan is not None and not isinstance(self.contextPlan, ContextPlan):
+            raise TypeError("Invocation context plan must be a ContextPlan")
+        if self.profile is not None and not isinstance(self.profile, ContextProfile):
+            raise TypeError("Invocation profile must be a ContextProfile")
+        if self.contextPlan is None and self.profile is None:
+            raise ValueError("An invocation needs a context plan or context profile")
+        if self.contextPlan is not None and self.contextPlan.id != self.id:
             raise ValueError("Invocation and ContextPlan ids must match")
+        if not isinstance(self.startupData, Mapping):
+            raise TypeError("Invocation startup data must be a mapping")
+        if any(not isinstance(key, str) for key in self.startupData):
+            raise ValueError("Invocation startup data keys must be strings")
+        startupData = dict(self.startupData)
+        _validateJsonValue(startupData, "Invocation startup data", set())
+        object.__setattr__(self, "startupData", startupData)
         if self.timeout is not None and (
             isinstance(self.timeout, bool) or not isinstance(self.timeout, (int, float))
             or not math.isfinite(self.timeout) or self.timeout <= 0
         ):
             raise ValueError("Invocation timeout must be finite and positive")
+
+
+def _validateJsonValue(value, location: str, seen: set[int]) -> None:
+    if value is None or isinstance(value, (str, bool, int)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{location} must use finite JSON numbers")
+        return
+    if isinstance(value, (list, dict)):
+        identity = id(value)
+        if identity in seen:
+            raise ValueError(f"{location} contains a cycle")
+        seen.add(identity)
+        try:
+            if isinstance(value, list):
+                for index, item in enumerate(value):
+                    _validateJsonValue(item, f"{location}[{index}]", seen)
+            else:
+                for key, item in value.items():
+                    if not isinstance(key, str):
+                        raise ValueError(f"{location} keys must be strings")
+                    _validateJsonValue(item, f"{location}.{key}", seen)
+        finally:
+            seen.discard(identity)
+        return
+    raise ValueError(f"{location} is not a JSON value")
+
+
+def _blockText(block: ContextBlock) -> str:
+    if block.loadedRange == "none":
+        return referenceLocation(block.sourceReference, block.loadedRange)
+    return block.content
 
 
 @dataclass(frozen=True)
@@ -88,7 +138,7 @@ class AgentExecutor:
             required.add("loopback")
         with (channel if channel is not None else nullcontext()):
             runtime.run(
-                invocation.id, "\n\n".join(block.content for block in plan.alwaysOnContext.blocks),
+                invocation.id, "\n\n".join(_blockText(block) for block in plan.alwaysOnContext.blocks),
                 plan.startupMessage.content, sessionID=invocation.sessionID, timeout=invocation.timeout,
                 cancellation=invocation.cancellation, requiredFeatures=required, onEvent=onEvent,
                 environment={**invocation.environment, **(channel.environment() if channel else {})},

@@ -1,12 +1,13 @@
-# OpenLibr UML 实现逐项对应审计（第 3 项）
+# OpenLibr UML 实现逐项对应审计（第 3—5 项）
 
 - 审计入口：`8591c9f` 的 `AGENTS.md`、`docs/DESIGN.md`、`docs/DATA.md`、`docs/AGENT.md`，以及 `todo.md` 第 3—5 项。
 - 审计方式：只读源码与测试中的架构定义；第 2 轮复核只读最终差异和文档接口表，未重复运行测试，未提交。
 - 第 4 项复核：只读第 4 项当前工作区差异，未改源码、测试、todo 或主文档，未提交，未运行测试（复用用户报告的 133 passed）；结论见 G3／G5 与 §9“第 4 项差异复核”。
-- 本次允许的写入：本审计文档；三主文档仅补现有接口表的公开签名；`openlibr/agent/access.py` 仅改 docstring 指向已有实现。未改其他源码、测试或 todo。
-- 工作区状态：storage/controller 两代理已完成；复核时 `git status --short` 仍显示这两个源文件和三个定向测试文件为未提交修改（按用户要求不提交）。本表按最终工作区差异复核，不重复运行测试；主代理报告 storage 25、Git/history 60、controller/recovery 55 通过，本审计未重跑，结论仍以源码与架构定义核对为准。
+- 第 5 项复核：只读当前工作区差异并核对 `ContextAssembler`、来源解析与 runner 装配职责；未改源码、测试或 todo，未提交，未运行 pytest。复用用户报告的 agent 17＋新增 12、harness 7＋真沙箱 1、workflow prompts 64＋E2E 70＋CLI 66；结论见 G4 与 §9“第 5 项差异复核”。
+- 本次允许的写入：本审计文档；三主文档仅同步当前已实现状态与已授权模型的准确类型，不新增类型、字段或命令。未改源码、测试或 todo。
+- 工作区状态：当前未提交修改为 `openlibr/agent/context.py`、`openlibr/agent/executor.py`、`openlibr/workflows/runner.py`、`openlibr/prompts/__init__.py`、`openlibr/cli/main.py` 及四个受影响测试文件，另有新增 `openlibr/prompts/auxiliary/reference-location.md`、`tests/agent/test_context.py`、`tests/agent/test_executor_context.py`。本表按最终工作区差异复核，不重复运行测试；结论以源码与架构定义核对为准。
 - 测试架构参考：已阅读 `tests/harness/test_structure.py`（唯一抽象 Runtime、Agent 只导入 HarnessRuntime、exec 不反向依赖、CLI 不直接装配 exec）与 `tests/core/test_structure.py` 的模型断言；这些只作为代码结构的静态旁证，不代替运行验收。
-- 源文件行号为审计阅读时 `8591c9f` 加最终工作区差异的行号；复核时以符号名为准。
+- 源文件行号为本次复核时的工作区行号；复核以符号名为准。
 - 本文件只记录实现与文档的对应关系，不新增类型、字段、命令或测试；也不以模块长度、私有函数数量或测试通过数替代逐项验收。
 
 ## 0. 判定记号
@@ -15,11 +16,11 @@
 | --- | --- |
 | ✅ 完全对应 | 当前源文件的成员、公开操作、关系与主文档描述一致；仅限本行范围。 |
 | 🔵 todo 第 4 项差距 | 提示词唯一归属或 task／always-on 两类投放未完成；G3／G5 已在本轮第 4 项差异复核后关闭，此记号仅保留历史含义。 |
-| 🟣 todo 第 5 项差距 | `ContextAssembler`、来源解析、profile／startupData 未完成；不计通过。 |
+| 🟣 原 todo 第 5 项差距 | 第 5 项复核后 G4 已关闭；此记号仅保留历史含义。 |
 | ⚪ 内部实现 | 私有辅助、适配或观察代码，不是新增业务模型；不单独作为验收项。 |
 | △ 文档缺项／文字差异 | 实现存在但主文档表未列出，或仅签名表述不同；不是职责冲突，需文档同步。 |
 
-原 🟡 修正项已在代理最终差异上复核并改为 ✅；见 G1／G2。G3／G5 已在第 4 项工作区差异上复核关闭，G4 仍是第 5 项计划差距，G6 已按真实执行点复核。
+原 🟡 修正项已在代理最终差异上复核并改为 ✅；见 G1／G2。G3／G5 已在第 4 项工作区差异上复核关闭，G4 已在第 5 项工作区差异上复核关闭，G6 已按真实执行点复核。
 
 “完全对应”只说明该类型的模型契约，不宣称整个模块、整个 workflow 或真实模型闭环已验收。
 
@@ -78,29 +79,29 @@
 
 | 类型 | 成员组 | 公开操作 | 关系／生命周期 | 文档 | 源文件 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `WorkflowRunner` | `controller`、`taskDirectory`、`materialsFile`、`materialDirectories`、`workDirectory`、`pythonPath` | `run(executor, run)`；`_invoke` 为内部调用 | 每个业务状态启动一个 Agent 与一个 WorkflowChannel；只在 Runtime status succeeded、`stateComplete`、`stateEndConfirmed` 同时成立时跨状态；不拥有知识存储 | DESIGN 3.3、3.5、3.7；AGENT 3.6、4.6 | `openlibr/workflows/runner.py` L43—L150 | ✅ 运行与跨状态职责 |
-| `WorkflowRunner` 的上下文选择 | `_context()`、`_startupData()`、`_directoryData()` | runner 仍构造 `ContextBlock`／`ContextManifest`／`ContextPlan`，但正文已改为 `systemSource()`／`alwaysOnSources()`／`composeStartup()` 资源组合；`_startupData` 只提供结构化启动数据 | 目标：只选择已授权来源与 `startupData`，由 ContextAssembler 生成 plan；不得由 runner 自建 blocks／manifest（item 5 未做） | AGENT 3.4—3.6；todo 第 5 项 | `openlibr/workflows/runner.py` L162—L246、L390 | 🟣 装配职责仍未归位；提示词正文已不在 runner（见 G3） |
+| `WorkflowRunner` | `controller`、`taskDirectory`、`materialsFile`、`materialDirectories`、`workDirectory`、`pythonPath` | `run(executor, run)`；`_invoke` 为内部调用 | 每个业务状态启动一个 Agent 与一个 WorkflowChannel；只在 Runtime status succeeded、`stateComplete`、`stateEndConfirmed` 同时成立时跨状态；不拥有知识存储 | DESIGN 3.3、3.5、3.7；AGENT 3.6、4.6 | `openlibr/workflows/runner.py` L48—L140 | ✅ 运行与跨状态职责 |
+| `WorkflowRunner` 的上下文选择 | `_profile()`、`_startupData()`、`_directoryData()` | runner 只选择 system／auxiliary／startup（或 finish）的 `ContextSource` 构造 `ContextProfile`，并把 `_startupData` 的结构化数据交给 `AgentInvocation`；不创建 `ContextBlock`／`ContextManifest`／`ContextPlan` | 装配职责由 `ContextAssembler` 承担；finish-only 只切换 finish 模板并拒绝仍存在的 task；启动数据仍由 runner 提供 | AGENT 3.4—3.6；DESIGN 3.4 | `openlibr/workflows/runner.py` L154—L215 | ✅ 装配职责已归位，见 G4 |
 | `WorkflowChannel` | `invocationId`、`controller`、`cancellation`；私有 `_token`、`_lock`、`_fatalReason`、`_taskFile`、server／thread；只读属性 `taskFile`、`fatalReason` | `environment()`、GET／POST `/workflow/task`、POST `/workflow/query`、`__enter__`／`__exit__`、`_noteFatal` | 单次 invocation 的本机回环路由；转发 controller 并只编码 HTTP JSON；不持有业务状态、不写 checkpoint；token 私有 | DESIGN 3.7、3.4；AGENT 4.3、4.6 | `openlibr/workflows/channel.py` L101—L286 | ✅ |
-| `_ObservedController`、`_RunObserver` | 代理 controller、记录 invocation／activity／action／item 时钟与消费事件 | 只在 `run` 被传入 RunLog 时启用；`__getattr__` 委托 controller | 把 CLI 请求路径内的任务消费写入 RunLog；不改变 controller 业务字段；`stateAdvanced` 时 invocationId 置空 | DESIGN 8.4、8.6；AGENT 1.1 | `openlibr/workflows/runner.py` L329—L452 | ⚪ 观察适配，不是新业务模型 |
+| `_ObservedController`、`_RunObserver` | 代理 controller、记录 invocation／activity／action／item 时钟与消费事件 | 只在 `run` 被传入 RunLog 时启用；`__getattr__` 委托 controller | 把 CLI 请求路径内的任务消费写入 RunLog；不改变 controller 业务字段；`stateAdvanced` 时 invocationId 置空 | DESIGN 8.4、8.6；AGENT 1.1 | `openlibr/workflows/runner.py` L242—L385 | ⚪ 观察适配，不是新业务模型 |
 
 ## 4. agent：调用、上下文与提交
 
 | 类型 | 成员组 | 公开操作 | 关系／生命周期 | 文档 | 源文件 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `AgentInvocation` | `id`、`contextPlan`、`profile`、`sessionID`、`requiredCapabilities`、`requireSubmission`、`validateSubmission`、`timeout`、`cancellation`、`environment` | `__post_init__` 校验 id／plan／timeout | 一次 Agent 调用的输入；AgentExecutor 的 run 参数 | AGENT 2.1、2.5 | `openlibr/agent/executor.py` L18 | 🟣 `contextPlan` 实际非 Optional；目标字段 `startupData` 缺失；见 G4 |
-| `AgentResult` | `invocationId`、`status`、`text`、`sessionID`、`error`、`stderr`、`returncode`、`artifacts`、`submission`、`requireSubmission` | `submitted`、`complete` 只读属性；不持有 Runtime／RunEnvironment | Runtime 普通值快照 + 本次 SubmissionReceipt；complete 语义见 AGENT 4.5 | AGENT 2.4、2.5、4.5 | `openlibr/agent/executor.py` L41 | ✅ |
-| `AgentExecutor` | `assembler`、私有 `_buildRuntime` | `run(invocation, onEvent=None)` | 通过 assembler 取得 plan；每次调用通过普通构造入口创建新 Runtime；管理可选 SubmissionChannel；不管理 RunEnvironment | AGENT 2.2、2.6、4.3 | `openlibr/agent/executor.py` L71—L103 | ✅ 调用生命周期；plan 生成能力受 G4 限制 |
+| `AgentInvocation` | `id`、`contextPlan: ContextPlan \| None`、`profile`、`startupData: Mapping[str, JsonValue]`、`sessionID`、`requiredCapabilities`、`requireSubmission`、`validateSubmission`、`timeout`、`cancellation`、`environment` | `__post_init__` 校验 id／plan／profile／startupData JSON 值／timeout；`contextPlan` 与 `profile` 至少一个 | 一次 Agent 调用的输入；AgentExecutor 的 run 参数；`startupData` 只承载结构化启动数据 | AGENT 2.1、2.5 | `openlibr/agent/executor.py` L18 | ✅ 字段与校验完整 |
+| `AgentResult` | `invocationId`、`status`、`text`、`sessionID`、`error`、`stderr`、`returncode`、`artifacts`、`submission`、`requireSubmission` | `submitted`、`complete` 只读属性；不持有 Runtime／RunEnvironment | Runtime 普通值快照 + 本次 SubmissionReceipt；complete 语义见 AGENT 4.5 | AGENT 2.4、2.5、4.5 | `openlibr/agent/executor.py` L90 | ✅ |
+| `AgentExecutor` | `assembler`、私有 `_buildRuntime` | `run(invocation, onEvent=None)` | 通过 `assembler.assemble(invocation, invocation.profile)` 取得 plan；每次调用通过普通构造入口创建新 Runtime；reference-only block 交由 `prompts.referenceLocation` 渲染定位；管理可选 SubmissionChannel；不管理 RunEnvironment | AGENT 2.2、2.6、4.3 | `openlibr/agent/executor.py` L121—L153 | ✅ 调用生命周期与定位交付；见 G4 |
 | `SubmissionChannel` | `invocationId`、`validator`；私有 `_receipt`、`_token`、`_lock` | `receipt` 属性、`accept(invocationId, payload)`、`environment()`、`__enter__`／`__exit__` | 本次调用临时回环服务；保存最新有效回执；不建立提交日志或业务队列 | AGENT 2.5、4.4 | `openlibr/agent/submission.py` L30 | ✅ |
 | `SubmissionReceipt` | 冻结 `invocationId`、`receiptId`、`payload` | `toDict()` | 只在 agent 提交协议内使用；随 AgentResult 保留 | AGENT 2.5、4.4 | `openlibr/agent/submission.py` L21 | ✅ |
-| `ContextSource` | `reference`、`purpose`、`loadMode`、`required`、`revisionHint`（当前为类属性占位） | 无方法 | 来源声明；只声明用途，不授予权限 | AGENT 3.5 | `openlibr/agent/context.py` L6 | 🟣 占位 `object`，无实际解析方；见 G4 |
-| `ContextProfile` | `role`、`systemPromptReference`、`methodReferences`、`projectBackgroundReferences`、`boundaryReferences`、`alwaysOnSources` | 无方法 | 显式职责与状态来源声明；目标不得保留无消费者的 method／boundary 占位 | AGENT 3.5 | `openlibr/agent/context.py` L16 | 🟣 仍有 `methodReferences`／`boundaryReferences`；未使用 |
-| `ContextBlock` | `sourceReference`、`resolvedRevision`、`contentKind`、`loadedRange`、`content`（当前占位类型） | 构造 | 来源、实际修订、装载范围随内容；目标为 text／full 或摘录 | AGENT 3.5 | `openlibr/agent/context.py` L26 | 🟣 字段类型占位，由 runner 直接构造 |
-| `AlwaysOnContext` | `blocks: list[ContextBlock]` | 构造 | 只固定 system 与状态内稳定 auxiliary／工具文本；不重复 method／boundary | AGENT 3.1、3.5 | `openlibr/agent/context.py` L35 | 🟣 类型本身存在；第 4 项已让 runner 只放 system＋tools，装配职责仍待第 5 项 |
-| `StartupMessage` | `content`、`role="user"` | 构造 | 首条用户消息；目标由 startup／finish 模板经 prompts 渲染 | AGENT 3.1、3.5 | `openlibr/agent/context.py` L42 | 🟣 正文已由 `prompts.composeStartup` 渲染；profile 驱动的装配仍待第 5 项 |
-| `ContextManifest` | `sourceStates`、`loadDecisions`、`unresolvedReferences`（当前占位类型） | 构造 | 逐来源记录 loaded／excerpt／reference／unresolved／skip | AGENT 3.1、3.5 | `openlibr/agent/context.py` L48 | 🟣 类型存在但由 runner 拼装；来源解析未实现 |
-| `ContextPlan` | `id`、`assemblyStatus`、`budgetAssessment`、`alwaysOnContext`、`startupMessage`、`manifest` | 构造 | 目标不包含 `budgetAssessment`，不实现预算门禁 | AGENT 3.5 | `openlibr/agent/context.py` L55 | 🟣 `budgetAssessment` 仍是字段；见 G4 |
-| `ContextAssembler` | 无第二份知识库；不依赖 harness 类型 | `assemble(invocation, profile=None)` | 当前只校验已构造 plan 的 id／ready／非空消息／文本 block；未按 profile 经 ReferenceResolver 装配 | AGENT 3.5；todo 第 5 项 | `openlibr/agent/context.py` L64—L78 | 🟣 未完成 |
-| `ReferenceResolver` | 无 | `resolve(source)` | 当前直接抛 `NotImplementedError`；目标是只解析显式授权的 UTF-8 普通文件 | AGENT 3.5 | `openlibr/agent/context.py` L80—L82 | 🟣 未实现 |
+| `ContextSource` | 冻结 `reference: str`、`purpose: str`、`loadMode: full \| reference \| ("excerpt", start, end)`、`required: bool`、`revisionHint: str \| None` | 构造时校验 | 显式来源声明；只声明用途，不授予权限 | AGENT 3.5 | `openlibr/agent/context.py` L20 | ✅ 类型与校验；见 G4 |
+| `ContextProfile` | 冻结 `role: str`、`systemPromptReference: ContextSource \| None`、`projectBackgroundReferences: tuple[ContextSource, ...]`、`alwaysOnSources: tuple[ContextSource, ...]` | 构造时校验并转为 tuple | 显式职责与状态来源声明；无 method／boundary 占位 | AGENT 3.5 | `openlibr/agent/context.py` L51 | ✅ |
+| `ContextBlock` | 冻结 `sourceReference: str`、`resolvedRevision: str`、`contentKind: Literal["text"]`、`loadedRange: full \| none \| tuple[int, int]`、`content: str` | 构造 | 来源、实际修订、装载范围随内容；`reference` 模式 content 为空 | AGENT 3.5 | `openlibr/agent/context.py` L81 | ✅ 字段类型；通用 chat 仍传 revision=None，见 §9 非阻断观察 |
+| `AlwaysOnContext` | 冻结 `blocks: tuple[ContextBlock, ...]` | 构造时转为 tuple | 只固定 system 与状态内稳定 auxiliary／工具文本；不重复 method／boundary；startup 模板不进入此区 | AGENT 3.1、3.5 | `openlibr/agent/context.py` L90 | ✅ 由装配器生成 |
+| `StartupMessage` | `content: str`、`role="user"`（init=False） | 构造 | 由 profile 的 startup 模板经 `prompts.composeStartup` 用 startupData 渲染 | AGENT 3.1、3.5 | `openlibr/agent/context.py` L100 | ✅ |
+| `ContextManifest` | 冻结 `sourceStates: tuple[Mapping[str, str], ...]`、`loadDecisions: tuple[Mapping[str, str], ...]`、`unresolvedReferences: tuple[str, ...]` | 构造时转为 tuple | 逐来源记录实际状态；startup 模板也记入 sourceStates／loadDecisions；可选缺失只记 unresolved／skip | AGENT 3.1、3.5 | `openlibr/agent/context.py` L106 | ✅ 由装配器生成；见 G4 |
+| `ContextPlan` | 冻结 `id: str`、`assemblyStatus: Literal["ready", "failed"]`、`alwaysOnContext`、`startupMessage`、`manifest` | 构造 | 不包含 `budgetAssessment`；不实现预算门禁 | AGENT 3.5 | `openlibr/agent/context.py` L118 | ✅ 已无预算字段 |
+| `ContextAssembler` | 无第二份知识库；不依赖 harness 类型；不持久注入 resolver，装配过程内创建局部 `ReferenceResolver` | `assemble(invocation, profile=None)`；内部 `_assembleProfile`／`_validatePlan`／`_validateManifest` | profile 存在时按来源逐项解析并生成 plan／manifest；显式 plan 作为候选复核；显式 profile 与 invocation.profile 冲突拒绝；profile 为 None 时只校验显式 ready plan；manifest 校验可选 unresolved／skip 一致性 | AGENT 3.5；todo 第 5 项 | `openlibr/agent/context.py` L127—L325 | ✅ 见 G4 |
+| `ReferenceResolver` | 无 | `resolve(source: ContextSource) -> ContextBlock` | 只读取显式来源的 UTF-8 普通文件；支持 full／reference／excerpt；拒绝 symlink、非普通文件、非法 UTF-8、revision 不符和摘录越界；可选来源仅在文件不存在时由装配器记 unresolved／skip | AGENT 3.5 | `openlibr/agent/context.py` L328—L405 | ✅ 见 G4 |
 | `agent/access.py` | 仅模块说明，无公开类型或函数；docstring 指向现有执行点 | — | 阶段读边界由 bootstrap 的资源预检、exec 的 protectedRoots／`_bind` 和 controller 的查询过滤共同落实；该文件不新增类型 | AGENT 3.2、4.7；DESIGN 4 | `openlibr/agent/access.py`；机制见 §G6 | ✅ 遗留说明已更新为指向现有实现，不是独立安全边界 |
 
 ## 5. harness：抽象基类、OpenCode 与执行设施
@@ -135,7 +136,7 @@
 
 ## 7. 已关闭项、计划差距与实际阻断
 
-以下各项均有源码证据。G1／G2／G6 已在代理最终差异和工作区执行点上复核关闭；G3／G5 已在第 4 项工作区差异上复核关闭；G4 是 todo 第 5 项计划差距，不能标为本项通过。
+以下各项均有源码证据。G1／G2／G6 已在代理最终差异和工作区执行点上复核关闭；G3／G5 已在第 4 项工作区差异上复核关闭；G4 已在第 5 项工作区差异上复核关闭。
 
 ### G1 KnowledgeLibrary 公开严格解析入口（已关闭）
 
@@ -167,17 +168,23 @@
   - `renderStartup` 对模板中未匹配的 `{{name}}` 保持原样而不报错；当前全部模板键均有数据，未触发。
 - 状态：✅ 第 4 项的两类投放与正文归位已关闭；上述三点为后续清理项，不改变本项结论。
 
-### G4 上下文装配职责与来源解析未落实（todo 第 5 项）
+### G4 上下文装配职责与来源解析（第 5 项，已关闭）
 
 - 文档要求：`AgentInvocation.contextPlan` 可为 None；此时 profile 必须有效，由 `ContextAssembler` 经 `ReferenceResolver` 生成 ContextPlan 与 manifest；runner 只选择已授权来源与 `startupData`，不创建 blocks／manifest；`ContextProfile` 不得保留无消费者的 method／boundary 占位；`ContextPlan` 不设 `budgetAssessment`；来源只接受显式授权的 UTF-8 普通文件（AGENT 3.4—3.5；todo 第 5 项）。
-- 当前证据：
-  - `openlibr/agent/context.py`：`ContextSource`、`ContextProfile`、`ContextBlock`、`ContextManifest` 字段大量使用 `object` 占位；`ContextProfile` 仍有 `methodReferences`（L19）／`boundaryReferences`（L21）；`ContextPlan` 仍有 `budgetAssessment`（L58）。
-  - `ContextAssembler.assemble`（L64—L78）只校验 `invocation.contextPlan` 的 id、ready、消息与文本 block，不按 profile 解析来源。
-  - `ReferenceResolver.resolve`（L80—L82）抛 `NotImplementedError`。
-  - `AgentInvocation.contextPlan`（`openlibr/agent/executor.py` L18）是非 Optional；目标字段 `startupData` 在 `AgentInvocation` 中不存在。
-  - `WorkflowRunner._context`（`openlibr/workflows/runner.py` L164）自行创建 `ContextBlock`（L198）、`ContextManifest`（L201）、`ContextPlan`（L218）；runner 不选择 ContextProfile，也不传 `startupData`。
-  - 生产代码中 `ContextProfile`／`ContextSource`／`ReferenceResolver` 除类型注解外没有实际使用点（`grep` 证据）。
-- 状态：🟣 未完成，不计通过。
+- 当前证据（第 5 项工作区差异）：
+  - `openlibr/agent/context.py`：`ContextSource`、`ContextProfile`、`ContextBlock`、`AlwaysOnContext`、`StartupMessage`、`ContextManifest`、`ContextPlan` 均为具体字段类型；`ContextProfile` 已删除 `methodReferences`／`boundaryReferences`，`ContextPlan` 已删除 `budgetAssessment`（L118—L124）。
+  - `ContextAssembler.assemble`（L130）区分显式 profile 与已解析候选 plan：profile 存在时先复核候选，再由 `_assembleProfile`（L156）生成新 plan；profile 为 None 时只调用 `_validatePlan`；显式 profile 与 `invocation.profile` 都存在且不相等时抛 `ValueError`，不会有任一 profile 被静默忽略。
+  - `_assembleProfile` 在装配过程内创建局部 `ReferenceResolver()`（L162），未给 assembler 增加持久 resolver 注入字段；按 system → project background → alwaysOn 顺序解析；`purpose="startup"` 的来源只取模板、不进入 blocks；用 `composeStartup` 与 `invocation.startupData` 渲染 `StartupMessage`；实际解析的 startup 模板同样写入 manifest 的 `sourceStates`／`loadDecisions`。
+  - `_validatePlan`（L245）核对 plan 类型、id、ready 状态、`alwaysOnContext`／`startupMessage`／`manifest` 类型、用户消息、block 类型与文本，并调用 `_validateManifest`（L273）。显式 ready plan 的 unresolved 只有在 sourceState 记录 `state="unresolved"`／`required="false"` 且 loadDecision 为 `skip` 时才允许；其余未解析（含必需来源）拒绝。manifest 的 sourceState／loadDecision 条目必须是带非空 `source` 的 Mapping。
+  - `ReferenceResolver.resolve`（L331）只读取显式来源：路径组件含 symlink、非普通文件、非法 UTF-8、revisionHint 不符、摘录越界均拒绝；optional 仅 `FileNotFoundError` 由装配器记 unresolved／skip，祖先不是目录转 `ValueError`，不当作缺失。
+  - `AgentInvocation`（`openlibr/agent/executor.py` L18）的 `contextPlan` 可为 None，新增 `startupData: Mapping[str, JsonValue]`；`__post_init__` 递归拒绝非 JSON 值、非字符串键、NaN／Infinity 与循环引用。
+  - `AgentExecutor._blockText`（executor.py L84）对 `loadedRange="none"` 的 block 调用 `prompts.referenceLocation` 渲染定位模板，正文不进入 always-on 文本；新增 `test_executor_context.py` 验证参考来源正文被排除。
+  - `WorkflowRunner._profile`（`openlibr/workflows/runner.py` L154）只构造 system、auxiliary/tools、startup（或 finish）的 `ContextSource` 并交给 `AgentInvocation`；`_startupData`（L190）提供 activity／action／readAccess／finishOnly 和材料数据；runner 不再导入或创建 `ContextBlock`／`ContextManifest`／`ContextPlan`。
+- 非阻断观察：
+  - 通用 chat 的显式 plan 仍以 `resolvedRevision=None` 构造 `ContextBlock`；字段注解为 `str`，而 `_validatePlan` 只要求 `content` 为文本，未逐项校验 `sourceReference`／`resolvedRevision`／`contentKind`／`loadedRange` 的类型。该路径不属于 profile 装配，未影响 workflow。
+  - `_validateManifest` 强制 `sourceStates`／`loadDecisions` 条目为 Mapping 且 `source` 为非空文本，并校验 unresolved／skip 一致性；但未逐项强制其余值为 `str`（`ContextManifest` 注解为 `Mapping[str, str]`）。装配器自己生成的 manifest 全部使用文本值；显式 plan 由调用方构造，属门禁宽度而非 workflow 解析错误。
+  - AGENT 3.5 的 ContextAssembler 行仍写“核对 `prompts/` 来源”；当前显式 plan 校验核对 id、类型、消息与 manifest，不检查 `sourceReference` 是否位于 `prompts/`。通用 chat 的 always-on 来源本来可以是显式文件，这是目标表与实现的措辞差异，不作为本项阻断。
+- 状态：✅ 第 5 项装配职责与来源解析已落实；manifest 值类型的严格门禁和非 profile 显式 plan 的来源检查列为后续可选加固，不宣称真实模型闭环或全部上下文上限能力已验收。
 
 ### G5 task details 的当前权限行（第 4 项相关，已关闭）
 
@@ -237,15 +244,37 @@
 | 旧回执与冻结资源 | `validateTaskPrompt` L1915、`_restoreController`、`_completed` | 任务 instruction 创建时冻结，`nextTask`／`task --get` 同一快照；缓存回执原样返回；恢复时按当前资源精确比对，缺失／不一致失败关闭 |
 | AO 权限不冻结 | `auxiliary/tools.md`；`_context` | 常驻辅助文本不含 derivedRead／当前 action 权限；当前权限随 `WorkflowTask.details` 与 instruction 的 boundary 返回 |
 | 材料原语言／不二次模板 | `renderStartup` L83、`_materialSections` L171、`composeStartup` L225 | 替换函数只扫描模板，不递归扫描已插入值；调用方 `{{...}}` 原文保留；测试 `test_render_startup_keeps_caller_text_verbatim` 覆盖 |
-| 必需读取失败 | `_readSource` L47 | 缺失、空文件、symlink、非普通文件、非 UTF-8 均抛 `PromptError`；runner／controller 转为 `WorkflowError` 失败关闭 |
+| 必需读取失败 | `_readSource` L47；`ContextAssembler._assembleProfile` | task／method／boundary 的 `_readSource` 失败转为 `WorkflowError`；上下文来源由 assembler 在启动前以 `FileNotFoundError`／`ValueError` 失败关闭，CLI 统一报错 |
 | 资源打包 | `pyproject.toml`、磁盘资源清单 | `prompts/*.md`＋`methods`／`tasks`／`boundaries`／`auxiliary` 的 `*.md` 全部覆盖，无遗漏 |
 | 修订语义 | `stageBoundary` L119；`taskGuidance` L135 | tasks／methods revision 为源文件 sha256；boundary revision 为渲染后内容 sha256（非阻断观察，见 G3） |
 
 结论：G3／G5 关闭；未发现本项实质阻断 bug。非阻断观察仅为 boundary 修订语义、`boundaries/finish.md` 无生产调用点、未匹配占位符不报错三点。
 
+### 第 5 项差异复核（上下文装配与来源解析，2026-10-30）
+
+复核对象为第 5 项当前工作区差异（`openlibr/agent/context.py`、`openlibr/agent/executor.py`、`openlibr/workflows/runner.py`、`openlibr/prompts/__init__.py`、`openlibr/cli/main.py`、新增 `openlibr/prompts/auxiliary/reference-location.md`，以及 `tests/agent/test_context.py`、`tests/agent/test_executor_context.py` 和受影响测试）。按用户要求只读源码与差异，未改源码／测试／todo，未提交，未运行 pytest；复用用户报告的 agent 17＋新增 12、harness 7＋真沙箱 1、workflow prompts 64＋E2E 70＋CLI 66。
+
+| 核对项 | 只读命令／符号 | 结果 |
+| --- | --- | --- |
+| 装配 owner | `ContextAssembler.assemble` L130、`_assembleProfile` L156 | profile 存在时由 assembler 解析来源并生成 plan／manifest；显式 plan 只作为候选复核；profile 为 None 时只校验已解析 plan |
+| runner 职责 | `WorkflowRunner._profile` L154、`_startupData` L190；runner 导入 | 只构造 `ContextProfile`＋`ContextSource` 与结构化 startupData；不再导入或创建 `ContextBlock`／`ContextManifest`／`ContextPlan` |
+| resolver 归属 | `_assembleProfile` L162 | 装配过程内创建局部 `ReferenceResolver()`；未增加持久 resolver 注入字段；类图仍只表达 assembler 使用 resolver 的依赖 |
+| 实际 manifest | `_assembleProfile` resolve 记录；`test_manifest_records_actual_sources_including_startup_template` | system、auxiliary、startup 模板都写入 sourceStates／loadDecisions；startup 模板只进入启动消息，不进入常驻 blocks |
+| profile 冲突 | `assemble` L136—L147；`test_profile_drives_assembly_even_when_a_resolved_plan_is_present` | 显式 profile 与 invocation.profile 都存在且不相等时 `ValueError`；profile 存在时不被 contextPlan 取代或静默忽略 |
+| 显式 ready plan | `_validatePlan` L245、`_validateManifest` L273；`test_explicit_plan_allows_only_recorded_optional_skip` | 只有 sourceState 为可选 unresolved 且 loadDecision 为 skip 的引用才允许；必需未解析、空清单引用或不一致记录均拒绝 |
+| manifest 类型 | `test_ready_plan_rejects_invalid_context_types`；`_validateManifest` L273 | `alwaysOnContext`／`startupMessage`／`manifest`／block 类型错误抛 `TypeError`；manifest 条目必须是 Mapping 且 `source` 为非空文本；其余值类型未逐项强制，见 G4 非阻断观察 |
+| 来源拒绝 | `ReferenceResolver.resolve` L331、`_readablePath` L371；`test_reference_resolver_*` | symlink、非普通文件、非法 UTF-8、revision 不符、摘录越界均拒绝；可选缺失只在 `FileNotFoundError` 记 unresolved／skip，祖先非目录不当作缺失 |
+| 装载模式 | `ContextSource.loadMode`、`resolve` full／reference／excerpt | full 保留全文，reference 产出空正文与 `loadedRange="none"`，excerpt 记录闭区间并校验范围 |
+| 定位模板交付 | `AgentExecutor._blockText` L84、`prompts.referenceLocation`；`test_reference_mode_delivers_location_without_source_body` | reference block 经 executor 交付 `auxiliary/reference-location.md` 渲染的定位；正文未进入 always-on 文本 |
+| startupData | `AgentInvocation.__post_init__` L32；`test_invocation_*startup_data` | 顶层 Mapping、字符串键、嵌套 JSON 值；拒绝 tuple／对象／非字符串键／NaN／Infinity／循环 |
+| ContextPlan 字段 | `ContextPlan` L118—L124 | 已无 `budgetAssessment`；`assemblyStatus` 限定 ready／failed；不实现预算门禁 |
+| 模型类型同步 | `ContextProfile`／`ContextManifest`／`AlwaysOnContext` 与 AGENT 3.5 表 | 表已为 tuple；本轮把 AGENT 类图中的对应 `List` 同步为 `Tuple`，未新增字段 |
+
+结论：G4 关闭；未发现第 5 项范围内的实质阻断 bug。非阻断观察为通用 chat 的 `ContextBlock.resolvedRevision=None`、显式 plan 不校验 `prompts/` 来源、manifest 其余值类型未逐项强制三点；均不影响 workflow 的 profile 装配。
+
 ## 10. 当前结论摘要（只限本表）
 
 - core 领域模型、storage 的写入／Git／历史、harness 抽象与执行设施、bootstrap／CLI／Config／RunLog 的现有契约总体与主文档一致；逐行结论见上表。
-- G1（`parseContents`／`resourceIds`）、G2（controller 无重复 parser）、G3（提示词唯一归属与两类投放）、G5（details 当前权限行）和 G6（阶段读边界真实执行点）已关闭；G4 仍是 todo 第 5 项计划差距，不能标为通过。
-- **第 3／4 项实际阻断项：无。** 第 4 项范围内未发现实质阻断 bug；第 5 项上下文装配未做不作为本项阻断。不宣称上下文装配或真实模型闭环已经全部完成。
+- G1（`parseContents`／`resourceIds`）、G2（controller 无重复 parser）、G3（提示词唯一归属与两类投放）、G4（上下文装配与来源解析）、G5（details 当前权限行）和 G6（阶段读边界真实执行点）均已关闭。
+- **第 3／4／5 项实际阻断项：无。** 第 5 项范围内未发现实质阻断 bug；非阻断观察为通用 chat 的 `resolvedRevision=None`、显式 plan 不检查 `prompts/` 来源、manifest 其余值类型未逐项强制。不宣称真实模型闭环、上下文上限估算或装配记录持久化已经全部完成。
 - 本文件没有把计划项写成“测试通过”或“已验收”，也没有重复运行测试。

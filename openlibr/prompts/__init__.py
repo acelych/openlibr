@@ -62,6 +62,15 @@ def _source(relative: str) -> tuple[str, str, str]:
     return f"prompts/{relative}", _revision(content), content
 
 
+def sourcePath(reference: str) -> str:
+    """Map a prompt source reference to its real filesystem path."""
+    if not isinstance(reference, str) or not reference:
+        raise PromptError("Prompt source reference must be nonempty text")
+    prefix = "prompts/"
+    relative = reference[len(prefix):] if reference.startswith(prefix) else reference
+    return str(_SOURCE_ROOT / relative)
+
+
 def _methodFile(action: str) -> str:
     if not isinstance(action, str):
         raise PromptError("Action must be text")
@@ -166,6 +175,18 @@ def alwaysOnSources() -> tuple[tuple[str, str, str], ...]:
 def startupSource(*, finishOnly: bool = False) -> tuple[str, str, str]:
     """Return the startup or finish template as a source triple."""
     return _source("finish.md" if finishOnly else "startup.md")
+
+
+def referenceLocation(sourceReference: str, loadedRange: str = "none") -> str:
+    """Render the location notice for a reference-only context source."""
+    if not isinstance(sourceReference, str) or not sourceReference:
+        raise PromptError("Reference source must be nonempty text")
+    if not isinstance(loadedRange, str) or not loadedRange:
+        raise PromptError("Reference range must be nonempty text")
+    return renderStartup(
+        _readSource("auxiliary/reference-location.md"),
+        {"sourceReference": sourceReference, "loadedRange": loadedRange},
+    ).strip()
 
 
 def _materialSections(data: Mapping[str, object]) -> str:

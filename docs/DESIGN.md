@@ -372,7 +372,7 @@ question_experiences 的循环是同一 Agent 内部的 CLI 往返，不是业�
 
 action 表达同一状态中的任务阶段；current 可另记 preparing、waiting_agent、consuming_result、updating_queue 等当前处理情况。提交格式修正留在原会话和当前工作项，不因无效提交推进阶段、计数或队列。
 
-`openlibr/prompts/` 是所有提示词英文正文和组合入口的唯一归属，controller、runner、CLI 只传状态、阶段、权限和任务数据，不保存正文。正文以资源文件提供，例如 `prompts/tasks/<action>.md`、`prompts/methods/<file>.md`、`prompts/boundaries/<action>.md`、`prompts/auxiliary/<file>.md`、`startup.md`／`finish.md`；`prompts` 的 Python 只读取、映射和组合，不硬编码正文，也不新增任务类或权限类。任务说明、当前 action 的 method 与 boundary 通过 CLI `task --get` 的 `WorkflowTask.instruction` 呈现；AlwaysOnContext 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。当前 activity／action、scope 和派生读取等权限值随 `WorkflowTask.details` 或 backend 结构化任务数据返回，由 CLI 统一呈现；details 仍是现有字符串元组，CLI 以“范围”键列出，目标权限行继续放入同一元组。startup 中 activity 可保留，但 action／item／权限只是启动时快照，以最新 task 为准；辅助文本不冻结旧权限，同一状态内换 action 不因旧文本阻碍后段。controller 是合法 activity／action 与派生读取权限的唯一来源；提示词模块不得反向依赖 controller／storage／harness，也不授予权限。缺失必需来源或权限不一致在消费和启动前失败关闭，不裁剪或回退。finish-only 只保留系统文本、完成说明与状态内稳定辅助，不重发方法、任务或材料。9e897db 仍有任务说明在 controller、startup／辅助正文在 runner、method／boundary 重复投放的差距，目标清单见 AGENT 3.4—3.6。
+`openlibr/prompts/` 是所有提示词英文正文和组合入口的唯一归属，controller、runner、CLI 只传状态、阶段、权限和任务数据，不保存正文。正文以资源文件提供，例如 `prompts/tasks/<action>.md`、`prompts/methods/<file>.md`、`prompts/boundaries/<action>.md`、`prompts/auxiliary/<file>.md`、`startup.md`／`finish.md`；`prompts` 的 Python 只读取、映射和组合，不硬编码正文，也不新增任务类或权限类。任务说明、当前 action 的 method 与 boundary 通过 CLI `task --get` 的 `WorkflowTask.instruction` 呈现；AlwaysOnContext 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。当前 activity／action、scope 和派生读取等权限值随 `WorkflowTask.details` 或 backend 结构化任务数据返回，由 CLI 统一呈现；details 仍是现有字符串元组，CLI 以“范围”键列出，目标权限行继续放入同一元组。startup 中 activity 可保留，但 action／item／权限只是启动时快照，以最新 task 为准；辅助文本不冻结旧权限，同一状态内换 action 不因旧文本阻碍后段。controller 是合法 activity／action 与派生读取权限的唯一来源；提示词模块不得反向依赖 controller／storage／harness，也不授予权限。缺失必需来源或权限不一致在消费和启动前失败关闭，不裁剪或回退。finish-only 只保留系统文本、完成说明与状态内稳定辅助，不重发方法、任务或材料。当前工作区已把任务说明、startup／辅助正文和 method／boundary 投放归位到 `prompts` 资源，runner 只提供 ContextProfile 与 startupData；目标清单见 AGENT 3.4—3.6。
 
 状态、阶段和对象的耗时分别统计。同一 Agent 内换阶段只更新阶段开始时间，换经验只更新对象开始时间及循环计数；仅跨业务状态启动新 Agent 时更新调用 ID 和状态进入时间。CLI 消费当前判断与选择下一对象时，先写 journal 再安装知识、保存 checkpoint 并返回下一工作项，避免重复提交造成重复入队或连续弹出多项。重复提交按 taskId 返回原回执；同一请求的重试从 checkpoint 恢复，不重做已消费判断。运行中只把最近确认持久化的原始知识当作 `knownKnowledge`，不会把运行期间被外部改写的 JSONL 当成下一次提交的 before 基线；submit、确认结束、推进和 finalize 都先核对当前原文仍等于该已知值，不等即拒绝。安装失败或安装后的 checkpoint 发布失败后，本进程标记为 faulted，task、seek、重复回执和后续成功提交都失败，只有新进程按 checkpoint 重试恢复后才可继续；安装前 journal 写入失败则回滚当前提交，不进入 faulted。
 
@@ -393,7 +393,7 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 | 知识读取 | `seek` 只读，按请求时的阶段过滤后交给 storage | 不改状态、不预拼材料包、不接受放宽范围的参数 |
 | 提交处理 | 核对当前任务与格式，应用修改，消费并选择下一任务 | 不把业务修改放进纯 validator，不等会话结束后才消费 |
 
-控制面使用以下既有类型，不新增平行类族；下表是**目标字段—操作—关系映射，不表示 9e897db 已全部实现**。DATA 的 core 接口表和 AGENT 的 harness 接口表继续保留，代码与字段逐项对应在下一阶段按此表核对，不以实现现状反向修改本表。
+控制面使用以下既有类型，不新增平行类族；下表是**目标字段—操作—关系映射，不表示当前工作区已全部实现**。DATA 的 core 接口表和 AGENT 的 harness 接口表继续保留，代码与字段逐项对应仍按此表核对，不以实现现状反向修改本表。
 
 | 类型 | 字段 | 操作 | 关系与职责 |
 | --- | --- | --- | --- |
@@ -497,7 +497,7 @@ CLI 的终端输出只由一个统一出口负责：handler 返回现有的 Work
 
 更新流程在取得非阻塞库锁后先重新读取知识库，再确定知识原文和基线版本；其他 config 已提交时不会被打开时的旧图覆盖。库锁被占用立即报 LibraryBusyError，不等待。阶段安装只写入图表示真正变化的 JSONL，未变文件保留原始字节。Git finalize 只跟踪三份 JSONL，要求库路径是自身仓库根；无变化不初始化旧库、不空提交；另一 config 已提交时，在最多 100 个祖先中按 message、父版本和 Git clean／filter 后的 blob oid 找到本 checkpoint 的提交，找到只确认，不覆盖新 HEAD；找不到则拒绝。工作区外变仍按原始文本比较，Git 匹配尊重 autocrlf 和 gitattributes。
 
-实现状态（9e897db）：`workflows/controller.py` 已实现五个更新／整理状态、`answer_question` 的任务绑定、校验、即时消费、进程内 taskId 缓存、完成记录、材料清单与请求 key、已知持久化知识、外部变化检测、faulted 阻断、跨字段恢复校验、前后知识快照 journal 与 checkpoint 恢复；资源 id 由 graph 的 SHA-256 分配器和统一校验器生成／校验，controller 只经经验工厂取得新 id，不维护前缀或身份预留规则；`workflows/runner.py` 为每个业务状态启动一个 Agent，并且只在 Runtime 正常结束且 `stateComplete` 且 `stateEndConfirmed` 时跨状态；`storage/library.py` 提供非阻塞知识库锁、锁内 reload、Git 版本检查、clean/filter blob 验证与整轮 finalize；`workflows/channel.py` 提供 task／seek 路由，`cli/knowledge.py`、`cli/workflows.py`、`add`／`ask` 入口均已接入。三份 JSONL 文件仍不是跨文件原子写入，外部并发读取语义不超出 DATA 第 7 节的说明。与上述目标模型的差距是：提示词正文仍分散在 controller／runner，runner 仍自建 ContextPlan 的 blocks／manifest，`ContextAssembler`／`ReferenceResolver` 仍未承担来源装配，controller 仍私有解析 JSONL 快照（目标改用 `KnowledgeLibrary.parseContents`），纯 checkpoint 写点中只有 `advanceState` 已做失败回滚；这些由下一阶段代码落实，不改变已实现的回执、队列和恢复语义。
+实现状态（当前工作区）：`workflows/controller.py` 已实现五个更新／整理状态、`answer_question` 的任务绑定、校验、即时消费、进程内 taskId 缓存、完成记录、材料清单与请求 key、已知持久化知识、外部变化检测、faulted 阻断、跨字段恢复校验、前后知识快照 journal 与 checkpoint 恢复；资源 id 由 graph 的 SHA-256 分配器和统一校验器生成／校验，controller 只经经验工厂取得新 id，不维护前缀或身份预留规则；`workflows/runner.py` 为每个业务状态启动一个 Agent，并且只在 Runtime 正常结束且 `stateComplete` 且 `stateEndConfirmed` 时跨状态；`storage/library.py` 提供非阻塞知识库锁、锁内 reload、Git 版本检查、clean/filter blob 验证与整轮 finalize；`workflows/channel.py` 提供 task／seek 路由，`cli/knowledge.py`、`cli/workflows.py`、`add`／`ask` 入口均已接入。三份 JSONL 文件仍不是跨文件原子写入，外部并发读取语义不超出 DATA 第 7 节的说明。上下文装配已由 `ContextAssembler` 经装配过程内的 `ReferenceResolver` 生成 plan／manifest，runner 只提供 ContextProfile 与 startupData；提示词正文由 `prompts` 资源承担；controller 的 scope 与预留解析走 `KnowledgeLibrary.parseContents`／`resourceIds`；纯 checkpoint 写点均有失败回滚。这些归位不改变已实现的回执、队列和恢复语义。
 
 ## 4. 可见范围与操作边界
 
