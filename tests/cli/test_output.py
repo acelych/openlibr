@@ -27,15 +27,15 @@ def test_cli_writes_yaml_without_losing_result_content(value, capsys):
 def test_task_document_is_yaml_with_a_clearly_labeled_json_example():
     task = WorkflowTask(
         "task-1", "initialize_experience", "prepare_input", None,
-        "把文字素材整理为事实记录。",
+        "Turn the text material into factual records.",
         {"facts": [{"title": "T", "facts": {"environment": [], "background": "",
                                               "process": "", "results": []}}]},
-        ("标记 tag：a（reason）",),
+        ("Marked tags: a (reason)",),
     )
     loaded = yaml.safe_load(yaml.safe_dump(
         _taskDocument(task), allow_unicode=True, sort_keys=False,
     ))
     assert loaded["任务"]["action"] == "prepare_input"
-    assert loaded["范围"] == ["标记 tag：a（reason）"]
+    assert loaded["范围"] == ["Marked tags: a (reason)"]
     example = json.loads(loaded["提交格式（task --set 使用 JSON）"])
     assert example["facts"][0]["title"] == "T"

@@ -424,7 +424,7 @@ GraphExperienceBuilder 实现接口，持有目标 graph。工厂只决定生成
 - 检索：abstract 为 string，reference 每项必须含 id、title、cue，且与当前经验一致。
 - id 可选；缺省时由工厂按已校验 title 生成 `exp-XXXXXXXX`，显式 id 原样使用且无哈希格式限制。任何 id 不得与当前 Tag／Experience、已预留资源或同一操作中的 pending 候选 id 重复，也不得等于任何现有 name／title；任何 name／title 也不得等于当前或预留 id。新建事实的 tagAsso 只能为空，派生内容维护阶段也不能提交非空 tagAsso。
 
-各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。不要把输出示例或分散校验误解成新的协议。
+各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。WorkflowTask 沿用现有字段；新任务的 `instruction` 冻结当前 action 的方法与边界文本（含来源引用和 sha256 修订），不新增字段，旧回执保留原快照。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。不要把输出示例或分散校验误解成新的协议。
 
 ## 5. 结果引用
 

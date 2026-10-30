@@ -49,6 +49,13 @@ _ACTIONS_BY_ACTIVITY = {
 _UNSET = object()
 
 
+def expectedDerivedVisible(activity: str, action: str) -> bool:
+    """Authoritative derived-read permission for a validated stage pair."""
+    if activity == REORGANIZE:
+        return action == "edit_derived"
+    return activity in {RETAG, EDIT_FACTS, ANSWER}
+
+
 class WorkflowError(Exception):
     """A workflow request cannot be completed under the current state.
 
@@ -395,8 +402,10 @@ class WorkflowController:
             self._derivedVisible = True
             self._task = self._newTask(
                 "compose_answer", None,
-                "选择入口并沿经验与标签探索；locate_entry、explore 与 compose_answer 是同一会话内的"
-                "方法，不需要分别提交中间入口或探索 JSON。只提交一次最终回答。",
+                "Choose an entry point and explore experiences and tags. locate_entry, "
+                "explore, and compose_answer are methods in the same session; do not "
+                "submit intermediate entry or exploration JSON. Submit one final answer "
+                "only.",
                 {"abstract": "Findings, applicability and gaps.", "reference": [
                     {"id": "factual-example", "title": "A recorded check", "cue": "Conditions."}
                 ]},
@@ -418,7 +427,8 @@ class WorkflowController:
         self._action = "prepare_input"
         self._task = self._newTask(
             "prepare_input", None,
-            "把文字素材整理为事实记录；固定事实与依据内嵌，不读取派生经验。",
+            "Turn the text material into factual records. Embed fixed facts and "
+            "evidence; do not read derived experiences.",
             {
                 "facts": [{
                     "title": "A recorded observation",
@@ -602,11 +612,7 @@ class WorkflowController:
         if activity == QUESTION and self._task is not None:
             if self._currentItem != self._task.itemId:
                 raise WorkflowError("Checkpoint current question item does not match task")
-        if activity == REORGANIZE:
-            expectedDerivedVisible = action == "edit_derived"
-        else:
-            expectedDerivedVisible = activity in {RETAG, EDIT_FACTS, ANSWER}
-        if self._derivedVisible != expectedDerivedVisible:
+        if self._derivedVisible != expectedDerivedVisible(activity, action):
             raise WorkflowError(
                 "Checkpoint derived visibility does not match activity/action"
             )
@@ -924,6 +930,8 @@ class WorkflowController:
             controller._restoreController(checkpoint.get("controller"))
         except (KeyError, TypeError, ValueError) as error:
             raise WorkflowError("Workflow checkpoint controller state is invalid") from error
+        if controller._task is not None:
+            controller.validateTaskPrompt(controller._task)
 
         if pending is not None:
             controller._recoverPending(pending)
@@ -997,6 +1005,8 @@ class WorkflowController:
     def task(self) -> WorkflowTask | None:
         with self._lock:
             self._ensureUsable()
+            if self._task is not None:
+                self.validateTaskPrompt(self._task)
             return self._task
 
     def submit(self, payload: object, taskId: str | None = None) -> SubmissionResult:
@@ -1025,6 +1035,7 @@ class WorkflowController:
                 raise WorkflowError(
                     "Submission is not bound to the current task; run task --get"
                 )
+            self.validateTaskPrompt(task)
             return self._transaction(task, payload, canonical)
 
     def _transaction(self, task: WorkflowTask, payload: dict, canonical: str) -> SubmissionResult:
@@ -1143,59 +1154,73 @@ class WorkflowController:
                 )
             if self._finished:
                 return False
-            if self._activity == ANSWER:
-                self._finished = True
-                self._task = None
+            before = self._checkpointData()
+            try:
+                if self._activity == ANSWER:
+                    self._finished = True
+                    self._task = None
+                    self._stateEndConfirmed = False
+                    self._persistCheckpoint()
+                    return False
+                index = _ACTIVITY_ORDER.index(self._activity)
+                if index + 1 >= len(_ACTIVITY_ORDER):
+                    self._finished = True
+                    self._task = None
+                    self._stateEndConfirmed = False
+                    self._persistCheckpoint()
+                    return False
+                self._activity = _ACTIVITY_ORDER[index + 1]
+                self._stateComplete = False
                 self._stateEndConfirmed = False
+                if self._activity == QUESTION:
+                    self._beginQuestion()
+                elif self._activity == REORGANIZE:
+                    self._action = "reorganize_tags"
+                    self._derivedVisible = False
+                    self._affectedFacts = set(self._checked) | set(self._entryIds)
+                    self._derivedScope = set()
+                    self._task = self._newTask(
+                        "reorganize_tags", None,
+                        "Scope review is complete. Reorganize tags from the marks and "
+                        "affected facts, or submit noChange:true to confirm no "
+                        "reorganization is needed. Do not modify out-of-scope facts; "
+                        "derived experiences remain unreadable in this stage.",
+                        {"changes": [{"expId": "factual-example", "detach": [],
+                                      "connect": [{"tag": "split", "relation": "Association",
+                                                   "reason": "The fact belongs to a narrower class."}],
+                                      "revise": []}]},
+                        self._scopeDetails(),
+                    )
+                elif self._activity == RETAG:
+                    self._action = "tag_derived"
+                    self._derivedVisible = True
+                    self._task = self._newTask(
+                        "tag_derived", None,
+                        "Assign updated tags to related derived experiences first; submit "
+                        "only the in-scope derived changes array.",
+                        {"changes": [{"expId": "derived-example", "detach": [], "connect": [], "revise": []}]},
+                        self._scopeDetails(derived=True),
+                    )
+                elif self._activity == EDIT_FACTS:
+                    self._action = "edit_description"
+                    self._derivedVisible = True
+                    self._task = self._newTask(
+                        "edit_description", None,
+                        "Finally modify the shared editable fields title, cue, and "
+                        "conclusion of affected factual experiences; fixed facts and "
+                        "evidence remain unchanged.",
+                        {"changes": [{"expId": "factual-example", "patch": {"title": "Updated title"}}]},
+                        self._scopeDetails(),
+                    )
                 self._persistCheckpoint()
-                return False
-            index = _ACTIVITY_ORDER.index(self._activity)
-            if index + 1 >= len(_ACTIVITY_ORDER):
-                self._finished = True
-                self._task = None
-                self._stateEndConfirmed = False
-                self._persistCheckpoint()
-                return False
-            self._activity = _ACTIVITY_ORDER[index + 1]
-            self._stateComplete = False
-            self._stateEndConfirmed = False
-            if self._activity == QUESTION:
-                self._beginQuestion()
-            elif self._activity == REORGANIZE:
-                self._action = "reorganize_tags"
-                self._derivedVisible = False
-                self._affectedFacts = set(self._checked) | set(self._entryIds)
-                self._derivedScope = set()
-                self._task = self._newTask(
-                    "reorganize_tags", None,
-                    "范围检查已完成；根据标记与受影响事实重组标签，或提交 noChange:true 确认无需改组。"
-                    "不得修改范围外事实，此阶段仍不得读取派生经验。",
-                    {"changes": [{"expId": "factual-example", "detach": [],
-                                  "connect": [{"tag": "split", "relation": "Association",
-                                               "reason": "The fact belongs to a narrower class."}],
-                                  "revise": []}]},
-                    self._scopeDetails(),
-                )
-            elif self._activity == RETAG:
-                self._action = "tag_derived"
-                self._derivedVisible = True
-                self._task = self._newTask(
-                    "tag_derived", None,
-                    "先为相关派生经验贴更新后的标签；只提交范围内的派生 changes 数组。",
-                    {"changes": [{"expId": "derived-example", "detach": [], "connect": [], "revise": []}]},
-                    self._scopeDetails(derived=True),
-                )
-            elif self._activity == EDIT_FACTS:
-                self._action = "edit_description"
-                self._derivedVisible = True
-                self._task = self._newTask(
-                    "edit_description", None,
-                    "最后修改受影响事实经验的共有可编辑字段 title、cue、conclusion；固定事实与依据不变。",
-                    {"changes": [{"expId": "factual-example", "patch": {"title": "Updated title"}}]},
-                    self._scopeDetails(),
-                )
-            self._persistCheckpoint()
-            return True
+                return True
+            except BaseException:
+                try:
+                    self._restoreKnowledge = deepcopy(self._knownKnowledge)
+                    self._restoreController(before["controller"])
+                except BaseException:
+                    self._faulted = True
+                raise
 
     # ------------------------------------------------------------- submissions
     def _apply(self, task: WorkflowTask, payload: dict) -> SubmissionResult:
@@ -1315,7 +1340,9 @@ class WorkflowController:
         self._derivedScope = set()
         self._task = self._newTask(
             "judge_current", self._currentItem,
-            "判断当前事实是否需要新增问题 tag；只提交标记，不改写经验或重组标签。空数组表示不新增。",
+            "Decide whether the current fact needs new question tags; submit marks "
+            "only, do not rewrite experiences or reorganize tags. An empty array means "
+            "no additions.",
             {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
         )
 
@@ -1363,7 +1390,9 @@ class WorkflowController:
             self._currentItem = nextId
             self._task = self._newTask(
                 "judge_current", nextId,
-                "判断当前事实是否需要新增问题 tag；只提交标记，不改写经验或重组标签。空数组表示不新增。",
+                "Decide whether the current fact needs new question tags; submit marks "
+                "only, do not rewrite experiences or reorganize tags. An empty array "
+                "means no additions.",
                 {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
             )
             return SubmissionResult(
@@ -1404,8 +1433,10 @@ class WorkflowController:
         self._action = "edit_derived"
         self._task = self._newTask(
             "edit_derived", None,
-            "标签重组已应用或确认无需改组。现在首次允许读取相关派生经验；先维护派生内容，"
-            "提交 create、update、delete，只可改相关工作派生。",
+            "Tag reorganization has been applied or confirmed unnecessary. Derived "
+            "reading is now open for the first time. Maintain derived content first "
+            "and submit create, update, delete; only modify related derived "
+            "experiences.",
             {
                 "create": [{"title": "An explanatory model", "cue": "A possible relationship.",
                             "conclusion": "Conditional.", "desc": "## Interpretation\n..."}],
@@ -1529,7 +1560,8 @@ class WorkflowController:
         self._action = phase or "tag_facts"
         self._task = self._newTask(
             "tag_facts", None,
-            "派生关联已应用；现在为受影响的事实经验提交新标签关联，不得修改范围外事实。",
+            "Derived associations have been applied. Now submit new tag associations "
+            "for affected factual experiences; do not modify out-of-scope facts.",
             {"changes": [{"expId": "factual-example", "detach": [], "connect": [], "revise": []}]},
             self._scopeDetails(),
         )
@@ -1847,7 +1879,8 @@ class WorkflowController:
         expId = self._entryQueue.popleft()
         self._task = self._newTask(
             "tag_fact", expId,
-            "为入口事实提出暂定标签关联；提交 expId 与 connect 数组。派生经验仍不可见。",
+            "Propose provisional tag associations for the entry fact; submit expId "
+            "and connect array. Derived experiences remain invisible.",
             {"expId": expId, "connect": [
                 {"tag": "condition", "relation": "Association", "reason": "Why this tag applies."}
             ]},
@@ -1927,30 +1960,82 @@ class WorkflowController:
                     related.add(experience.id)
         return related
 
+    def validateStagePermissions(
+        self, activity: str, action: str, derivedVisible: bool,
+    ) -> None:
+        """Validate a stage pair and derived bit against controller authority."""
+        if (
+            not isinstance(activity, str)
+            or not isinstance(action, str)
+            or type(derivedVisible) is not bool
+        ):
+            raise WorkflowError(
+                "Stage permissions require text activity/action and an explicit boolean"
+            )
+        legal = _ACTIONS_BY_ACTIVITY.get(activity)
+        if legal is None or action not in legal:
+            raise WorkflowError(f"Unknown activity/action pair: {activity}/{action}")
+        expected = expectedDerivedVisible(activity, action)
+        if derivedVisible is not expected:
+            raise WorkflowError(
+                "Derived visibility is inconsistent with the controller stage: "
+                f"{activity}/{action} expects {expected}, got {derivedVisible}"
+            )
+
+    def validateTaskPrompt(
+        self, task: WorkflowTask, guidance: str | None = None,
+    ) -> None:
+        """Require an active task's frozen guidance to match current sources."""
+        if not isinstance(task, WorkflowTask):
+            raise WorkflowError("Active task prompt validation requires a WorkflowTask")
+        self.validateStagePermissions(task.activity, task.action, self._derivedVisible)
+        if guidance is None:
+            from ..prompts import PromptError, taskGuidance
+
+            try:
+                guidance = taskGuidance(
+                    task.activity, task.action, self._derivedVisible,
+                )
+            except PromptError as error:
+                raise WorkflowError(f"Prompt composition failed: {error}") from error
+        if not task.instruction.endswith(f"\n\n{guidance}"):
+            raise WorkflowError(
+                "Active task prompt guidance is missing or does not match "
+                "current prompt sources"
+            )
+
     def _scopeDetails(self, *, derived: bool = False) -> tuple[str, ...]:
         lines: list[str] = []
         if self._marked:
             parts = []
             for tag in self._marked:
                 reasons = self._markedReasons.get(tag, [])
-                parts.append(f"{tag}（{'；'.join(reasons)}）" if reasons else tag)
-            lines.append("标记 tag：" + ", ".join(parts))
+                parts.append(f"{tag} ({'; '.join(reasons)})" if reasons else tag)
+            lines.append("Marked tags: " + ", ".join(parts))
         if self._checked:
-            lines.append("已查事实：" + ", ".join(sorted(self._checked)))
+            lines.append("Checked facts: " + ", ".join(sorted(self._checked)))
         if self._affectedFacts:
-            lines.append("待处理事实：" + ", ".join(sorted(self._affectedFacts)))
+            lines.append("Affected facts: " + ", ".join(sorted(self._affectedFacts)))
         if derived:
-            pending = ", ".join(sorted(self._derivedScope)) if self._derivedScope else "（无）"
-            lines.append("待处理派生：" + pending)
+            pending = ", ".join(sorted(self._derivedScope)) if self._derivedScope else "(none)"
+            lines.append("Affected derived: " + pending)
         return tuple(lines)
 
     def _newTask(
         self, action: str, itemId: str | None, instruction: str,
         example: dict | None, details: tuple[str, ...] = (),
     ) -> WorkflowTask:
+        from ..prompts import PromptError, taskGuidance
+
+        self.validateStagePermissions(self._activity, action, self._derivedVisible)
+        try:
+            guidance = taskGuidance(self._activity, action, self._derivedVisible)
+        except PromptError as error:
+            raise WorkflowError(f"Prompt composition failed: {error}") from error
         self._counter += 1
         self._action = action
         return WorkflowTask(
             f"task-{self._counter}-{uuid4().hex[:8]}",
-            self._activity, action, itemId, instruction, example, details,
+            self._activity, action, itemId,
+            f"{instruction}\n\n{guidance}", example, details,
         )

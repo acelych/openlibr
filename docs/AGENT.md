@@ -4,7 +4,7 @@
 
 全文只保留三张图：2.0 模块依赖 flowchart、2.1 唯一类图、4.3 完整调用时序。先看三张图理解结构与流程，再按章节查字段和接口表。类图表达同一个模型，每个类只声明一次；后文不再另画局部类图。全局日志、运行状态与 checkpoint 见 DESIGN 第 8 节；更新与整理的活动图、状态图分别见其第 3.3、3.5 节，检索流程见第 5 节。
 
-**实现状态：已迁移为单一抽象基类 HarnessRuntime，不采用抽象工厂。** `harness/entry/` 放原生对接和普通构造入口，`harness/exec/` 放执行环境与进程设施，基类位于 `harness/runtime.py`。Agent 只导入 HarnessRuntime，旧三件套和公共请求／执行实体已移除；迁移对照见 2.6。来源解析仍未实现；workflow 的阶段专用提交校验、checkpoint 恢复和整轮 Git 收尾已由控制面与存储层实现。资源不足直接报错停止，不设预算估算门禁。
+**实现状态：已迁移为单一抽象基类 HarnessRuntime，不采用抽象工厂。** `harness/entry/` 放原生对接和普通构造入口，`harness/exec/` 放执行环境与进程设施，基类位于 `harness/runtime.py`。Agent 只导入 HarnessRuntime，旧三件套和公共请求／执行实体已移除；迁移对照见 2.6。内置提示词来源已由 `prompts/` 按当前 action 自动组合，外部 ContextProfile／ReferenceResolver 的通用来源加载仍未实现；workflow 的阶段专用提交校验、checkpoint 恢复和整轮 Git 收尾已由控制面与存储层实现。资源不足直接报错停止，不设预算估算门禁。
 
 ## 1. 两条主线与明确入口
 
@@ -398,11 +398,11 @@ SQLite 持久会话需要创建 WAL／SHM 等旁文件，受保护 workflow 的�
 
 | 部分 | 内容 |
 | --- | --- |
-| AlwaysOnContext | OpenLibr 系统提示词、当前职责方法、必要项目背景、适用硬边界及 CLI 工具说明 |
-| StartupMessage | 首条用户消息：当前任务、工作项与范围定位、完成条件、查询与提交入口 |
-| ContextManifest | 实际使用的来源、修订提示、装载范围、方式与缺口；不默认把整份内部记录塞给模型 |
+| AlwaysOnContext | 内置来源：系统提示词、当前 action 的权限边界、当前 action 的方法及 CLI 工具说明；项目背景等外部来源仍为占位 |
+| StartupMessage | 首条用户消息：当前 activity／action、工作项与范围定位、完成条件、查询与提交入口；finish-only 只说明完成与结束 |
+| ContextManifest | 逐来源记录 `sourceStates`／`loadDecisions`、引用和 sha256 修订；不是匿名合并文本或空清单 |
 
-稳定阅读顺序是系统提示词 → 当前职责方法 → 项目背景 → 硬边界 → 允许资料。内容分区区分指令与材料；经验正文、引用和背景文件不因装进常驻区就能解除程序约束。
+稳定阅读顺序是系统提示词 → 当前 action 边界 → 当前 action 方法 → 启动消息中的任务与材料。内容分区区分指令与材料；经验正文、引用和背景文件不因装进常驻区就能解除程序约束。内置来源已实现，通用 ContextProfile／ReferenceResolver 加载仍待实现。
 
 “始终有效”是调用期间的执行契约，不等于每个 harness 都有 always-on 参数，也不是把全部实验材料重复复制进每轮消息。原生载体不同，由接入实现保持分区、顺序、来源与启动语义。
 
@@ -439,60 +439,60 @@ SQLite 持久会话需要创建 WAL／SHM 等旁文件，受保护 workflow 的�
 
 上下文上限覆盖宿主附加内容、常驻区、启动消息、工具往返及输出预留。依赖运行时上限和估算误差，不预设 tokenizer。必需指令和必需正文不静默丢弃；可选资料降为索引时记录实际装载情况。仍不能满足时直接报错停止并记录失败，不静默裁剪输入、不等待补充资源，具体规则见 DESIGN 6.1。
 
-### 3.4 启动提示词示意
+### 3.4 启动提示词与任务说明
+
+内置装配已实现，每次调用只组合当前 action：
 
 ```text
-AlwaysOnContext 的组成：
-  {{系统职责与通用边界}}
-  {{当前活动的方法占位}}
-  {{必要项目条件与硬边界}}
-  {{必要输入材料或其定位}}
-  {{CLI 查询入口、派生访问边界与提交入口}}
+AlwaysOnContext：
+  prompts/system.md
+  程序生成的 boundary（含 activity／action／派生读取权限／允许修改范围）
+  当前 action 的 prompts/methods/<file>.md
 
-StartupMessage 的组成：
-  当前活动与对象：{{本次活动、工作项及目标}}
-  判断任务：{{本次需要作出的判断}}
-  操作边界：{{本次允许完成的任务与不可修改项}}
-  提交入口：{{通过 CLI 获取格式说明并提交}}
-  结束条件：{{完成、信息不足、资源不足和失败的报告要求}}
+StartupMessage：
+  当前 activity／action、派生读取权限、CLI 入口、本轮材料定位
+  finish-only：stateComplete、无当前任务、不要重做
+
+WorkflowTask.instruction：
+  基础任务说明 + 当前 action 的完整 method + boundary（来源引用与 sha256 修订）
 ```
 
-以上是组合槽位，不是已定稿提示词。每次调用组合当前职责方法、任务与对象定位，知识内容通过 CLI 按需读取，具体组合见 3.6。提交格式及校验规则由 CLI 提供，提示词不复制一份 JSON schema 或字段约束；当前没有独立 JSON Schema 文件，字段约定分散在 DESIGN 3.7／5.4、DATA 约束和控制面／core 校验中。
+system 与 8 个方法文件为英文；boundary／startup／finish、任务说明、details 和合成示例也由程序生成英文。调用方原文、问题、证据和标签名保留原语言，可含中文。9 个 action 共用 8 个方法文件：`retag.md` 同时服务 `tag_derived` 与 `tag_facts`，由 boundary 的 `Current action` 限定当前阶段。提交格式及校验仍由 CLI 提供，提示词不复制 JSON schema 或字段约束。
 
-### 3.5 装配职责草图
+### 3.5 装配职责与实现边界
 
-以下保留原上下文设计的逻辑职责：它们是待实现的装配接口，不是给经验正文新增类型，不意味着来源版本机制或所有字段已经定稿。
+以下区分已实现的内置装配与仍未实现的外部来源加载；不新增经验类型，也不把占位接口当成已完成能力。
 
 | 上下文类型 | 字段或组成 | 装配职责／接口 |
 | --- | --- | --- |
-| ContextAssembler | 不持有第二份知识库，不依赖任何 harness 类型 | assemble(invocation, profile) → ContextPlan；装配系统指导、职责方法、必要背景及当前任务；显式上下文来源交给 ReferenceResolver，知识通过 CLI 按需查询；不接收能力对象 |
-| ReferenceResolver | 不自行扩大可见范围 | resolve(source)；只解析已允许来源，实际加载仍待实现 |
-| ContextProfile | role、systemPromptReference、methodReferences、projectBackgroundReferences、boundaryReferences、alwaysOnSources | 引用当前职责配置；组合零到多个 ContextSource |
-| ContextSource | reference、purpose、loadMode、required、revisionHint | 来源声明，不是原文件的副本 |
+| ContextAssembler | 不持有第二份知识库，不依赖任何 harness 类型 | assemble(invocation, profile) → ContextPlan；校验已解析计划；内置路径由 runner／prompts 组装，知识通过 CLI 按需查询 |
+| ReferenceResolver | 不自行扩大可见范围 | resolve(source)；通用外部来源加载仍未实现 |
+| ContextProfile | role、systemPromptReference、methodReferences、projectBackgroundReferences、boundaryReferences、alwaysOnSources | 外部职责配置仍为占位；内置路径不依赖 profile |
+| ContextSource | reference、purpose、loadMode、required、revisionHint | 来源声明；内置来源另带 sha256 修订与完整文本 |
 | ContextPlan | id、assemblyStatus；alwaysOnContext、startupMessage、manifest | 常驻部分、启动消息和装配记录各一份；装配失败不可执行 |
 | AlwaysOnContext | 有序 blocks | 组合 ContextBlock；不需要常驻内容的调用可为空 |
 | ContextBlock | sourceReference、resolvedRevision、contentKind、loadedRange、content | 来源、修订和实际装载范围伴随内容保留 |
 | StartupMessage | role=user、content | 本次任务消息；续会话时是继续任务，不冒称会话的第一条消息 |
-| ContextManifest | sourceStates、loadDecisions、unresolvedReferences | 记录实际来源、装载决定及未解析引用 |
+| ContextManifest | sourceStates、loadDecisions、unresolvedReferences | 内置装配逐来源记录实际的 loaded／include 状态 |
 
-ContextProfile 引用已有职责方法，不复制第二套方法真相；ContextSource 组合的是配置声明，不是原文件。ContextManifest 记录实际装入、摘录、仅引用及未装入内容；ContextPlan 装配失败时不可执行，不能以存在一个计划对象冒充上下文完整。
+内置来源的引用、修订和完整文本已进入 ContextBlock 与 ContextManifest；ContextProfile、ReferenceResolver 的外部通用加载仍是占位，不能据此宣称完整来源机制已实现。ContextManifest 记录实际装入、摘录、仅引用及未装入内容；ContextPlan 装配失败时不可执行。
 
 通用 ContextAssembler 决定装入什么；AgentExecutor 从计划整理出常驻文本和任务消息，作为 HarnessRuntime.run 的值参数传入。Runtime 不接收 ContextPlan 或 manifest，不自行扫描并拼接全部项目材料。基类管理执行流程，子类选择原生载体，OpenCode 的已验证方式见 6.1。阶段选择来自业务编排，不新增 Tag 或 Exp 可见性属性。
 
 ### 3.6 逐调用的任务与 CLI 契约
 
-每个业务状态由一个 Agent 调用承担，启动时组合该状态各阶段的方法文件、任务、必要背景及 CLI 入口。同一状态内换阶段或换经验不启动新调用。Agent 通过 CLI 自行查询事实、描述、标签、关联及理由，控制流不另设知识字段遮盖，也不预先拼完整材料包。
+每个业务状态由一个 Agent 调用承担，启动时只组合当前 action 的方法、boundary、任务与 CLI 入口；同一状态内换阶段或换经验不启动新调用。Agent 通过 CLI 自行查询事实、描述、标签、关联及理由，控制流不另设知识字段遮盖，也不预先拼完整材料包。
 
-| Agent 状态 | 方法组合 | 同一调用内的任务与 CLI 推进 | 派生经验读取权限 |
+| Agent 状态 | 当前 action 方法（9 actions → 8 files） | 同一调用内的任务与 CLI 推进 | 派生经验读取权限 |
 | --- | --- | --- | --- |
-| 初始化经验 | 经验化、事实与引用整理、事实分类、关联表达 | 整理输入并创建事实，再贴暂定标签；已有事实跳过创建 | 禁止 |
-| 经验质疑 | 事实关联质疑、CLI 续任务说明 | 提交当前判断，CLI 消费后返回下一待判断经验；原 Agent 继续直到 CLI 返回工作完成 | 禁止 |
-| 先验知识重组 | 标签组织、派生内容维护 | 先提交标签重组；应用后 CLI 返回派生维护阶段，原 Agent 继续维护内容 | 重组阶段禁止；重组应用后由程序开放 |
-| 经验再标签化 | 派生关联、事实关联、关联表达 | 先处理派生关联，再处理事实新关联；CLI 返回阶段与处理对象 | 允许 |
-| 事实描述维护 | 事实描述维护 | 更新已贴新标签事实的共有可编辑字段，固定事实及依据不变 | 允许 |
-| 检索 | 探索、证据与适用性判断 | 问题、真实条件、已尝试方法及参考目录 | 允许 |
+| 初始化经验 | `prepare_input` → `ingest.md`；`tag_fact` → `tag.md` | 先整理输入并创建事实，再贴暂定标签；已有事实跳过创建 | 禁止 |
+| 经验质疑 | `judge_current` → `question.md` | 提交当前判断，CLI 消费后返回下一待判断经验；原 Agent 继续直到 CLI 返回工作完成 | 禁止 |
+| 先验知识重组 | `reorganize_tags` → `reorganize.md`；`edit_derived` → `maintain_derived.md` | 先提交标签重组或 `noChange`；应用后才开放派生并交付维护方法 | 重组阶段禁止；重组应用后由程序开放 |
+| 经验再标签化 | `tag_derived`／`tag_facts` → 同一 `retag.md` | 先处理派生关联，再处理事实新关联；boundary 的当前 action 限定阶段 | 允许 |
+| 事实描述维护 | `edit_description` → `maintain_factual.md` | 更新已贴新标签事实的共有可编辑字段，固定事实及依据不变 | 允许 |
+| 检索 | `compose_answer` → `retrieve.md` | 问题、真实条件、已尝试方法及参考目录；只提交一次最终回答 | 允许 |
 
-方法名是提示词职责说明，实际方法文件由 runner 按状态组合。状态内的方法组合和阶段顺序在启动时给出，CLI 根据后端当前阶段提供格式说明、权限和后续工作；Agent 不能凭命令参数跳过阶段。经验化的完整迭代上下文仍按 3.3 提供，不静默改成摘要。
+方法映射由 `_METHOD_BY_ACTION` 固定到现有 8 个文件，`prompts` 模块只处理 controller 已授权的 action，不自行判定阶段或授予读取权限。同一 Agent 换阶段时，提交响应返回新 WorkflowTask，其 `instruction` 已包含该 action 的完整 method 与 boundary；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变 checkpoint 保留原文。controller 通过 `expectedDerivedVisible` 与 `validateStagePermissions` 唯一决定合法的 activity／action 组合和派生可见性；缺失必需来源、阶段非法或权限不一致在消费和启动前失败关闭，不裁剪、不回退。finish-only 调用只保留 system、finish boundary、完成说明，不重发方法、任务或材料。以上复用现有 WorkflowTask／ContextPlan／ContextManifest，不新增 schema 或类。经验化的完整迭代上下文仍按 3.3 提供，不静默改成摘要。
 
 新事实和新派生的 id 可省略；省略时由绑定 graph 的经验工厂按已校验 title 生成 `exp-XXXXXXXX`，显式 id 原样使用且不要求哈希格式。Agent 不计算或维护资源 id；controller 只把可选 id 与内容交给现有工厂并读取返回的 `experience.id`，分配算法和名称／标题交叉唯一性集中在 graph，不复制到 CLI、storage 或各个 handler。
 
@@ -564,7 +564,7 @@ CLI 提供 DATA 已定义的知识操作及任务结果提交。下表只规定�
 
 ### 4.3 调用时序
 
-这是本文唯一的调用时序。R 始终是同一个具体 Runtime 对象：公共 run 来自抽象基类，`_executeNative` 动态分派到具体子类，不是两件需要配套创建的产品。V 表示独立 Execution 中的环境与本次作用域，只有 R 打开和关闭它。查询分支展开 `seek`／`hist`／`trace` 的 `@` 对象传递、请求时的阶段权限，以及 `hist`／`trace` 对 Git 历史数据的只读读取；历史查询不改变当前 graph、workflow checkpoint 或提交格式。来源解析的完整加载仍待实现，但查询链本身不再经过手工渲染。
+这是本文唯一的调用时序。R 始终是同一个具体 Runtime 对象：公共 run 来自抽象基类，`_executeNative` 动态分派到具体子类，不是两件需要配套创建的产品。V 表示独立 Execution 中的环境与本次作用域，只有 R 打开和关闭它。查询分支展开 `seek`／`hist`／`trace` 的 `@` 对象传递、请求时的阶段权限，以及 `hist`／`trace` 对 Git 历史数据的只读读取；历史查询不改变当前 graph、workflow checkpoint 或提交格式。内置提示词来源已按当前 action 组合并记录修订，通用 ContextProfile／ReferenceResolver 的外部来源加载仍待实现，但查询链本身不再经过手工渲染。
 
 ```mermaid
 sequenceDiagram
@@ -580,8 +580,8 @@ sequenceDiagram
     Note over U: 顶层业务入口拥有 RunLog，覆盖以下完整调用；不向 Runtime 传递记录对象
     U->>E: run(AgentInvocation, onEvent)
     E->>C: assemble(invocation, profile)
-    opt 需要来源解析，完整加载待实现
-        C->>C: 通过 ReferenceResolver 只解析阶段允许来源
+    opt 外部来源解析，通用加载待实现
+        C->>C: 内置来源已由 prompts 组合；ReferenceResolver 只解析阶段允许来源
     end
     C-->>E: ContextPlan 与装配记录
     alt 材料缺失或装配不可执行
@@ -811,7 +811,7 @@ hist @ seek --exp example    # 类型错误：列表没有定义接收方
 
 对每个 harness 分别核验：原生接入及目标版本；系统／项目指令载体和自动加载范围；材料路径与实际已读内容；首条消息、工具、权限范围；结构化成果与产物定位；错误、中断、压缩和恢复；上下文上限及估算；标签组织完成前的派生过滤，以及进入派生维护时的首次加载。
 
-阶段专用提示词仍在细化，workflow 的提交字段与校验已在控制面实现；原生会话复用策略、上下文上限估算、装配记录持久化，以及无法满足阶段范围的 harness 应如何接入仍未确定。同一请求的 checkpoint 恢复已实现；资源不足直接报错停止，不自动等待。本次调用与回执的基础绑定已实现。这里不假设三种 harness 同一原生协议，也不新增后台通用审查或无限自动修复链。
+内置阶段提示词（system、8 个方法文件、boundary／startup／finish 与任务说明）已按当前 action 自动组合；通用 ContextProfile／ReferenceResolver 外部来源加载仍在细化。workflow 的提交字段与校验已在控制面实现；原生会话复用策略、上下文上限估算、装配记录持久化，以及无法满足阶段范围的 harness 应如何接入仍未确定。同一请求的 checkpoint 恢复已实现；资源不足直接报错停止，不自动等待。本次调用与回执的基础绑定已实现。这里不假设三种 harness 同一原生协议，也不新增后台通用审查或无限自动修复链。
 
 ### 6.1 OpenCode CLI 接入
 
@@ -848,7 +848,7 @@ OpenCode 产品配置由 OpenCodeConfig 表示；普通 entry 为每次调用构
 
 #### Always-on 与消息
 
-`ContextPlan` 组合 `alwaysOnContext`、`startupMessage` 和 `manifest`，常驻部分持有有序 blocks。调用方可增删、修改、重排文本块。Agent 按确定顺序生成常驻文本与任务消息，作为 Runtime.run 的普通值参数传入；OpenCodeRuntime 不接收 manifest，也不负责阶段材料选择。prepare／nativeInput 路径已移除。ContextAssembler 核对已解析计划与文本，引用加载和上下文上限估算仍待实现。
+`ContextPlan` 组合 `alwaysOnContext`、`startupMessage` 和 `manifest`，常驻部分持有有序 blocks。调用方可增删、修改、重排文本块。Agent 按确定顺序生成常驻文本与任务消息，作为 Runtime.run 的普通值参数传入；OpenCodeRuntime 不接收 manifest，也不负责阶段材料选择。prepare／nativeInput 路径已移除。内置来源已按当前 action 组装并核对，通用 ContextProfile／ReferenceResolver 引用加载和上下文上限估算仍待实现。
 
 `promptMode` 是 **OpenCode 产品配置**，不属于 HarnessRuntime 的公共 run 参数或 ContextPlan。哪个原生字段承载 always-on、是否存在可替换的 agent prompt，都由具体子类决定。其他 harness 若没有对应槽位，应报告不支持，不能为了满足统一签名伪造一个 replace。
 
