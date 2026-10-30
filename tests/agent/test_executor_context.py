@@ -2,10 +2,15 @@
 
 from pathlib import Path
 
+import pytest
+
 from openlibr.agent.context import ContextAssembler, ContextProfile, ContextSource
 from openlibr.agent.executor import AgentExecutor, AgentInvocation
 from openlibr.harness import HarnessRuntime
 from openlibr.harness.exec.environment import EnvironmentPolicy, ExecutionEnvironment
+
+
+pytestmark = pytest.mark.integration
 
 
 def text(path: Path, content: str) -> Path:

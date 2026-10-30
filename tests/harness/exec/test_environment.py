@@ -13,6 +13,9 @@ from openlibr.harness.exec.environment import (
 from openlibr.harness.exec.process import ProcessRunner
 
 
+pytestmark = pytest.mark.integration
+
+
 def policy(tmp_path, **kwargs):
     return EnvironmentPolicy(tempRoot=tmp_path / "temporary", artifactDirectory=tmp_path / "artifacts", **kwargs)
 

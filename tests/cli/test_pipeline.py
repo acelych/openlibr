@@ -19,6 +19,9 @@ from openlibr.workflows.controller import (
 )
 
 
+pytestmark = pytest.mark.integration
+
+
 ROOT_RESPONSE = {
     "kind": "history",
     "source": {"kind": "commit", "short": "a" * 8},
@@ -582,6 +585,7 @@ def _call_names(tree):
             yield node, owner(node)
 
 
+@pytest.mark.unit
 def test_command_handlers_do_not_print_or_dump_stdout():
     import ast
 
@@ -623,6 +627,7 @@ def test_command_handlers_do_not_print_or_dump_stdout():
     "openlibr/workflows/controller.py",
     "openlibr/workflows/runner.py",
 ])
+@pytest.mark.unit
 def test_lower_layers_have_no_terminal_rendering(relative):
     import ast
 

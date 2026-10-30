@@ -10,6 +10,9 @@ from openlibr.core import DerivedExperience, FactualExperience, RelationType, Ta
 from openlibr.storage.library import KnowledgeLibrary
 
 
+pytestmark = pytest.mark.unit
+
+
 def test_library_round_trip_uses_only_three_jsonl_files(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     builder = library.graph.createExperienceBuilder()
@@ -171,6 +174,7 @@ def _commit(library, message):
     return marker["commit"]
 
 
+@pytest.mark.integration
 def test_committed_deleted_and_cross_kind_ids_are_reserved_across_reload(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     builder = library.graph.createExperienceBuilder()
@@ -356,6 +360,7 @@ def test_resource_ids_rejects_invalid_snapshots_instead_of_skipping(
         library.resourceIds(contents)
 
 
+@pytest.mark.integration
 def test_historical_id_extraction_rejects_invalid_committed_record(tmp_path):
     """Integration: history scanning reuses the strict snapshot parse."""
     root = tmp_path / "library"

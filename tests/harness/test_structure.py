@@ -10,6 +10,9 @@ from openlibr.harness import HarnessRuntime
 from openlibr.harness.entry.opencode import OpenCodeRuntime
 
 
+pytestmark = pytest.mark.unit
+
+
 def test_single_abstract_runtime_and_shared_lifecycle():
     assert isabstract(HarnessRuntime)
     assert HarnessRuntime.__abstractmethods__ == {"_executeNative"}

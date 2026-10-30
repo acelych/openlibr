@@ -16,6 +16,9 @@ from openlibr.core import (
 from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
 
 
+pytestmark = pytest.mark.integration
+
+
 def git(root, *args, input=None):
     return subprocess.run(
         ["git", "-C", str(root), *args],
@@ -376,6 +379,7 @@ def test_dangling_worktree_symlink_is_rejected_instead_of_empty(tmp_path):
     assert target.is_symlink()
 
 
+@pytest.mark.unit
 def test_worktree_fifo_is_rejected_without_opening_it(tmp_path):
     root = tmp_path / "library"
     root.mkdir()
@@ -385,6 +389,7 @@ def test_worktree_fifo_is_rejected_without_opening_it(tmp_path):
         KnowledgeLibrary(root)
 
 
+@pytest.mark.unit
 def test_worktree_socket_is_rejected_without_opening_it(tmp_path):
     root = tmp_path / "library"
     root.mkdir()
@@ -460,6 +465,7 @@ def test_missing_repository_has_empty_history_but_resolution_errors(tmp_path):
 
 
 @pytest.mark.parametrize("limit", [True, "1", 1.0, None])
+@pytest.mark.unit
 def test_history_rejects_non_integer_limits(tmp_path, limit):
     library = KnowledgeLibrary(tmp_path / "library")
     with pytest.raises(TypeError):
@@ -467,6 +473,7 @@ def test_history_rejects_non_integer_limits(tmp_path, limit):
 
 
 @pytest.mark.parametrize("limit", [0, -1])
+@pytest.mark.unit
 def test_history_rejects_non_positive_limits(tmp_path, limit):
     library = KnowledgeLibrary(tmp_path / "library")
     with pytest.raises(ValueError):

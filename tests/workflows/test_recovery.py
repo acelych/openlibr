@@ -11,6 +11,9 @@ from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.controller import WorkflowController, WorkflowError, WorkflowRequest
 
 
+pytestmark = pytest.mark.integration
+
+
 FACT = {
     "title": "T", "cue": "C", "conclusion": "X",
     "facts": {"environment": [], "background": "b", "process": "p", "results": []},
@@ -618,6 +621,7 @@ def test_material_changes_are_rejected_by_direct_controller_recovery(tmp_path):
         )
 
 
+@pytest.mark.unit
 def test_material_manifest_rejects_symlinks_and_unknown_entries(tmp_path):
     from openlibr.workflows.controller import requestKey
 

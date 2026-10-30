@@ -49,6 +49,9 @@ FACT = {
 CJK = re.compile(r"[\u3400-\u9fff]")
 
 
+pytestmark = pytest.mark.integration
+
+
 def assertNoCjk(text, label):
     match = CJK.search(text)
     assert match is None, f"{label} contains CJK: {match.group(0) if match else ''}"
@@ -119,6 +122,7 @@ def allStageTasks(tmp_path):
     return add, addExecutor, ask, askExecutor
 
 
+@pytest.mark.unit
 def test_all_static_prompt_sources_are_english():
     prompts = Path(__file__).resolve().parents[2] / "openlibr" / "prompts"
     sources = sorted(prompts.rglob("*.md"))
@@ -132,6 +136,7 @@ def test_all_static_prompt_sources_are_english():
         assertNoCjk(source.read_text(encoding="utf-8"), str(source.relative_to(prompts)))
 
 
+@pytest.mark.unit
 def test_task_instruction_is_composed_from_resources():
     instruction = taskInstruction("initialize_experience", "prepare_input", False)
     assert "Turn the text material into factual records." in instruction
@@ -152,6 +157,7 @@ def test_task_instruction_is_composed_from_resources():
     assert "prompts/methods/tag.md" not in instruction
 
 
+@pytest.mark.unit
 def test_chat_submission_guidance_is_a_resource():
     command = "python -m openlibr submit --json '{}'"
     text = chatSubmission(command)
@@ -159,6 +165,7 @@ def test_chat_submission_guidance_is_a_resource():
     assert command in text
 
 
+@pytest.mark.unit
 def test_startup_and_finish_templates_are_resource_sources():
     startupReference, startupRevision, startupTemplate = startupSource()
     finishReference, finishRevision, finishTemplate = startupSource(finishOnly=True)
@@ -170,6 +177,7 @@ def test_startup_and_finish_templates_are_resource_sources():
     assert "{{readAccess}}" in finishTemplate
 
 
+@pytest.mark.unit
 def test_render_startup_keeps_caller_text_verbatim():
     template = "value={{value}}"
     assert renderStartup(template, {"value": "中文 {{not-a-placeholder}}"}) == (
@@ -190,6 +198,7 @@ def test_render_startup_keeps_caller_text_verbatim():
     ("edit_description", True, "maintain_factual.md"),
     ("compose_answer", True, "retrieve.md"),
 ])
+@pytest.mark.unit
 def test_stage_method_mapping_is_action_specific(action, derived, filename):
     reference, revision, content = stageMethod(action, derived)
     assert reference == f"prompts/methods/{filename}"
@@ -209,6 +218,7 @@ def test_stage_method_mapping_is_action_specific(action, derived, filename):
     ("edit_facts", "edit_description", True),
     ("answer_question", "compose_answer", True),
 ])
+@pytest.mark.unit
 def test_generated_boundaries_and_startups_are_english(activity, action, derived):
     for finishOnly in (False, True):
         boundary = stageBoundary(
@@ -237,6 +247,7 @@ def test_generated_boundaries_and_startups_are_english(activity, action, derived
     ("edit_facts", "edit_description", True),
     ("answer_question", "compose_answer", True),
 ])
+@pytest.mark.unit
 def test_finish_boundaries_do_not_reuse_completed_normal_scope(
     activity, action, derived,
 ):
@@ -251,6 +262,7 @@ def test_finish_boundaries_do_not_reuse_completed_normal_scope(
     assert "Current business state work is complete" in finish
 
 
+@pytest.mark.unit
 def test_edit_derived_boundary_allows_content_mutation_and_supporting_facts():
     boundary = stageBoundary("reorganize_prior", "edit_derived", True)[2]
     assert "Create, update, or delete related derived experiences" in boundary
@@ -259,6 +271,7 @@ def test_edit_derived_boundary_allows_content_mutation_and_supporting_facts():
     assert "do not modify factual descriptions" in boundary
 
 
+@pytest.mark.unit
 def test_invalid_utf8_prompt_source_is_a_prompt_error(tmp_path, monkeypatch):
     prompts = usePromptCopy(tmp_path, monkeypatch)
     (prompts / "methods" / "tag.md").write_bytes(b"\xff\xfe")
@@ -266,6 +279,7 @@ def test_invalid_utf8_prompt_source_is_a_prompt_error(tmp_path, monkeypatch):
         stageMethod("tag_fact", False)
 
 
+@pytest.mark.unit
 def test_symlinked_prompt_source_is_rejected(tmp_path, monkeypatch):
     prompts = usePromptCopy(tmp_path, monkeypatch)
     target = tmp_path / "outside-task.md"
@@ -277,6 +291,7 @@ def test_symlinked_prompt_source_is_rejected(tmp_path, monkeypatch):
         taskInstruction("initialize_experience", "prepare_input", False)
 
 
+@pytest.mark.unit
 def test_retag_uses_one_method_with_the_explicit_current_action_policy():
     derivedReference, _derivedRevision, derived = stageMethod("tag_derived", True)
     factReference, _factRevision, fact = stageMethod("tag_facts", True)
@@ -1001,6 +1016,7 @@ def test_user_supplied_chinese_material_question_and_tags_are_preserved(tmp_path
     assertNoCjk(reorgTask.instruction, "reorganize_tags instruction")
 
 
+@pytest.mark.unit
 def test_prompt_package_has_no_controller_or_knowledge_dependency():
     projectRoot = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((projectRoot / "pyproject.toml").read_text(encoding="utf-8"))

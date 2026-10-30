@@ -11,6 +11,9 @@ from openlibr.harness.exec.process import ProcessExecution, ProcessRunner
 from openlibr import Config
 
 
+pytestmark = pytest.mark.integration
+
+
 def runtime(tmp_path, **settings):
     work = settings.setdefault("workDirectory", tmp_path / "work")
     work.mkdir(parents=True, exist_ok=True)
@@ -84,6 +87,7 @@ def test_cli_v1_permissions_use_the_engine_supported_syntax(native, tmp_path, mo
         OpenCodeConfig(permissions=[{"action": "*", "resource": "*", "effect": "allow"}])
 
 
+@pytest.mark.unit
 def test_native_tools_are_observed_as_string_diagnostics():
     kind, content, session, error = OpenCodeRuntime._decodeEvent({
         "type": "tool_use", "sessionID": "ses_example",
@@ -143,6 +147,7 @@ def test_malformed_or_error_event_cannot_be_success(monkeypatch, tmp_path, event
     assert not list((tmp_path / "private-runs").iterdir())
 
 
+@pytest.mark.unit
 def test_configuration_errors_are_explicit(tmp_path):
     with pytest.raises(FileNotFoundError):
         OpenCodeConfig.fromFile(tmp_path / "missing.jsonc")

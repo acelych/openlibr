@@ -22,6 +22,9 @@ from openlibr.workflows.runner import WorkflowRunner
 ROOT = Path(__file__).resolve().parents[2]
 
 
+pytestmark = pytest.mark.integration
+
+
 class CliDrivingExecutor:
     """A fake Agent that uses the same task/seek CLI a real harness would."""
 
@@ -93,6 +96,8 @@ def configured(tmp_path):
     return config
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
@@ -466,6 +471,8 @@ def test_replaying_an_old_task_does_not_report_the_current_task_as_consumed(tmp_
         run.finish("incomplete")
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, capsys):
     from openlibr.core import RelationType, Tag, TagAssociation
     from openlibr.harness.exec.environment import (
@@ -757,6 +764,7 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
         pass
 
 
+@pytest.mark.unit
 def test_prompt_methods_follow_phase_permissions():
     from openlibr.prompts import stageBoundary, stageMethod
 
@@ -868,6 +876,8 @@ def _gitStatus(root):
     ).stdout
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
@@ -890,6 +900,8 @@ def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatc
     assert not config.getPath("state").exists()
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     tmp_path, monkeypatch, capsys,
 ):
@@ -918,6 +930,8 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     assert not config.getPath("state").exists()
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_commit_failure_retry_only_commits_and_never_reruns_business(
     tmp_path, monkeypatch, capsys,
 ):
@@ -957,6 +971,8 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
     assert not config.getPath("state").exists()
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version(
     tmp_path, monkeypatch, capsys,
 ):
@@ -1053,6 +1069,8 @@ class NoChangeMergeExecutor(CliDrivingExecutor):
             assert submitted.returncode == 0, (action, submitted.stderr, submitted.stdout)
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(
     tmp_path, monkeypatch, capsys,
 ):
@@ -1079,6 +1097,8 @@ def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(
     assert not config.getPath("state").exists()
 
 
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path, monkeypatch, capsys):
     from contextlib import contextmanager
     from openlibr.storage.library import KnowledgeLibrary

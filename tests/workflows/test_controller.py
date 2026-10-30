@@ -11,6 +11,9 @@ from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.controller import WorkflowController, WorkflowError, WorkflowRequest
 
 
+pytestmark = pytest.mark.integration
+
+
 def addFacts(library, expId, title="T", cue="C"):
     builder = library.graph.createExperienceBuilder()
     if any(experience.id == expId for experience in library.graph.getExperiences()):
@@ -567,6 +570,7 @@ def test_cli_tag_names_resolve_to_allocated_tag_resources(tmp_path):
     assert library.graph.getExperience("f").tagAssociations[0].tag is renamed
 
 
+@pytest.mark.unit
 def test_workflow_layer_delegates_resource_identity_to_the_factory():
     import openlibr.workflows.controller as controller_module
 

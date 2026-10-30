@@ -13,6 +13,9 @@ from openlibr.harness import HarnessRuntime
 from openlibr.harness.exec import EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment, ProcessRunner
 
 
+pytestmark = pytest.mark.integration
+
+
 FEATURES = {"alwaysOn", "sessionResume", "timeout", "cancellation", "streaming", "scopedEnvironment"}
 
 

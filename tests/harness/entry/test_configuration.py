@@ -8,6 +8,9 @@ from openlibr import Config
 from openlibr.harness.entry.opencode import _configure
 
 
+pytestmark = pytest.mark.integration
+
+
 def test_resources_environment_and_settings_reach_factory(tmp_path):
     native_file = tmp_path / "native.jsonc"
     native_file.write_text("{}")

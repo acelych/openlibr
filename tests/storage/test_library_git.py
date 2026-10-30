@@ -12,6 +12,9 @@ from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
 
 
+pytestmark = pytest.mark.integration
+
+
 def addFact(library, expId):
     library.graph.createExperienceBuilder().createFactual(expId, {
         "environment": [], "background": "b", "process": "p", "results": [],

@@ -17,6 +17,9 @@ from openlibr.core import (
 )
 
 
+pytestmark = pytest.mark.unit
+
+
 @pytest.fixture
 def description():
     return {

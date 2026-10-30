@@ -18,6 +18,9 @@ from openlibr.harness.exec.process import ProcessExecution, ProcessRunner
 from openlibr.logging import RunLog
 
 
+pytestmark = pytest.mark.integration
+
+
 def test_entry_point_initializes_default_user_config(capsys, monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert main([]) == 0

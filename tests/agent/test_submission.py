@@ -12,6 +12,9 @@ from openlibr.agent.submission import SubmissionChannel, submit
 from openlibr.agent.executor import AgentResult
 
 
+pytestmark = pytest.mark.integration
+
+
 def validator(payload):
     if not isinstance(payload, dict) or set(payload) != {"result"}:
         raise ValueError("Expected exactly the result field")
@@ -57,6 +60,7 @@ def test_wrong_token_and_untrusted_text_are_not_receipts():
         AgentResult("current", "succeeded", submission={"accepted": True})
 
 
+@pytest.mark.unit
 def test_receipt_is_preserved_but_not_complete_after_crash():
     channel = SubmissionChannel("current")
     receipt = channel.accept("current", {"result": 1})
@@ -65,6 +69,7 @@ def test_receipt_is_preserved_but_not_complete_after_crash():
     assert not result.complete
 
 
+@pytest.mark.unit
 def test_result_rejects_foreign_receipts_and_copies_accepted_payload():
     receipt = SubmissionChannel("current").accept("current", {"result": 1})
     with pytest.raises(ValueError, match="different invocation"):
@@ -74,6 +79,7 @@ def test_result_rejects_foreign_receipts_and_copies_accepted_payload():
     assert result.submission.payload == {"result": 1}
 
 
+@pytest.mark.unit
 def test_validator_cannot_silently_accept_false_or_rewrite_payload():
     rejected = SubmissionChannel("current", lambda payload: False)
     with pytest.raises(TypeError, match="return None"):

@@ -15,6 +15,9 @@ from openlibr.harness.registry import HarnessDescriptor, HarnessOption, HarnessR
 from openlibr.harness.exec.environment import EnvironmentPolicy, ExecutionEnvironment
 
 
+pytestmark = pytest.mark.integration
+
+
 def host(tmp_path):
     return ExecutionEnvironment(EnvironmentPolicy(mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts"))
 

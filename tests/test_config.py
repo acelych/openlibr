@@ -10,6 +10,9 @@ import pytest
 from openlibr import Config
 
 
+pytestmark = pytest.mark.unit
+
+
 def test_first_run_creates_complete_json_only(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     config = Config.load()

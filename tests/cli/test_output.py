@@ -8,6 +8,9 @@ import json
 from openlibr.workflows.controller import WorkflowTask
 
 
+pytestmark = pytest.mark.unit
+
+
 @pytest.mark.parametrize("value", [
     {"abstract": "Findings: applicable # conditionally", "reference": [
         {"id": "factual-1", "title": "A recorded check", "cue": "Conditions."},

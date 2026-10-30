@@ -11,6 +11,8 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
+import pytest
+
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.harness.exec.process import ProcessRunner
 from openlibr.storage.library import KnowledgeLibrary
@@ -20,6 +22,9 @@ from openlibr.workflows.runner import WorkflowRunner, _ObservedController
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+pytestmark = pytest.mark.integration
 
 
 def addFacts(library, expId):

@@ -16,6 +16,9 @@ from openlibr import Config
 from openlibr.logging import RunAlreadyActive, RunLog, RunLogError
 
 
+pytestmark = pytest.mark.integration
+
+
 def records(run):
     return [json.loads(line) for line in run.logFile.read_text().splitlines()]
 

@@ -4,7 +4,12 @@ import os
 import sys
 from threading import Event
 
+import pytest
+
 from openlibr.harness.exec.process import ProcessRunner
+
+
+pytestmark = pytest.mark.integration
 
 
 def test_streams_before_exit_and_supports_cancellation(tmp_path):

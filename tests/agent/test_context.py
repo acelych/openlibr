@@ -19,6 +19,9 @@ from openlibr.agent.context import (
 from openlibr.agent.executor import AgentInvocation
 
 
+pytestmark = pytest.mark.unit
+
+
 def text(path: Path, content: str) -> Path:
     path.write_text(content, encoding="utf-8")
     return path
