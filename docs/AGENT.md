@@ -4,7 +4,7 @@
 
 全文只保留三张图：2.0 模块依赖 flowchart、2.1 唯一类图、4.3 完整调用时序。先看三张图理解结构与流程，再按章节查字段和接口表。类图表达同一个模型，每个类只声明一次；后文不再另画局部类图。全局日志、运行状态与 checkpoint 见 DESIGN 第 8 节；更新与整理的活动图、状态图分别见其第 3.3、3.5 节，检索流程见第 5 节。
 
-**实现状态：已迁移为单一抽象基类 HarnessRuntime，不采用抽象工厂。** `harness/entry/` 放原生对接和普通构造入口，`harness/exec/` 放执行环境与进程设施，基类位于 `harness/runtime.py`。Agent 只导入 HarnessRuntime，旧三件套和公共请求／执行实体已移除；迁移对照见 2.6。内置提示词来源已由 `prompts/` 按当前 action 自动组合，外部 ContextProfile／ReferenceResolver 的通用来源加载仍未实现；workflow 的阶段专用提交校验、checkpoint 恢复和整轮 Git 收尾已由控制面与存储层实现。资源不足直接报错停止，不设预算估算门禁。
+**实现状态：已迁移为单一抽象基类 HarnessRuntime，不采用抽象工厂。** `harness/entry/` 放原生对接和普通构造入口，`harness/exec/` 放执行环境与进程设施，基类位于 `harness/runtime.py`。Agent 只导入 HarnessRuntime，旧三件套和公共请求／执行实体已移除；迁移对照见 2.6。workflow 的阶段专用提交校验、checkpoint 恢复和整轮 Git 收尾已由控制面与存储层实现。**9e897db 的现实与本文目标仍有差距：** `prompts/` 只冻结了 system 与 8 个方法文件，任务说明仍硬编码在 controller，startup 与辅助正文仍在 runner，当前 method 与 boundary 同时进入 task instruction 和 AlwaysOnContext；`ContextAssembler` 只校验已构造的 ContextPlan，实际 blocks／manifest 由 runner 创建，`ReferenceResolver` 仍是占位；三份 JSONL 快照的 id 提取仍有一份 controller 私有解析，目标改由 `KnowledgeLibrary.parseContents`／`resourceIds` 统一承担。下文 3.4—3.6、4.6 和 5 的对应条目是目标模型，不能据 9e897db 的实现现状宣称已经完成。资源不足直接报错停止，不设预算估算门禁；`ContextPlan` 的 `budgetAssessment` 占位在目标模型中取消。
 
 ## 1. 两条主线与明确入口
 
@@ -100,11 +100,12 @@ openlibr/harness/
 | HarnessRuntime 抽象基类 | Execution、标准库；拥有本次状态和运行作用域 | agent 的 ContextPlan、SubmissionReceipt、AgentResult |
 | entry 中的具体子类与普通入口 | HarnessRuntime、exec、自己的原生配置；入口读取 Config | agent、知识内容、提交完成判断 |
 | exec 执行设施 | Config、标准库、exec 内部类型 | agent、entry、Runtime 状态类型、提交内容的业务含义 |
-| agent | HarnessRuntime、core | harness 其他类型、Execution 运行资源、具体产品类、原生事件字典 |
+| agent | HarnessRuntime、core、prompts 的组合入口 | harness 其他类型、Execution 运行资源、具体产品类、原生事件字典 |
 | bootstrap | agent、产品注册入口、执行设施、Config | 业务规则、会话状态、模型调用 |
 | config | 标准库 | agent、harness、bootstrap |
 | logging | Config、标准库 | agent、harness、core、业务字段和提交语义 |
-| workflow | storage、core 的公开接口、agent 调用入口、logging；经独立 WorkflowChannel 暴露 task／seek | 具体 harness 产品、直接构造 Runtime、第二份知识存储 |
+| prompts | 标准库和自身目录下的文本资源 | controller、storage、harness、agent 类型；不判定阶段或授予权限 |
+| workflow | storage、core 的公开接口、agent 调用入口、prompts 的组合入口、logging；经独立 WorkflowChannel 暴露 task／seek | 具体 harness 产品、直接构造 Runtime、第二份知识存储、在自己的源码中保存提示词正文 |
 | storage | core、标准库；由调用方传入路径或 Config | harness、agent、workflow 业务状态 |
 | cli | bootstrap、config、logging、agent 的提交入口、workflow；加载 storage，管理调用作用域内的临时输入资源 | 具体产品细节、直接构造 Runtime、直接构造 exec 策略、把装配策略做成新子系统或让业务规则进入 exec |
 
@@ -112,11 +113,13 @@ openlibr/harness/
 
 - **唯一通信类型是 HarnessRuntime。** Agent 只调用它的公共操作、读取普通值属性；不创建 HarnessRequest，不接收 HarnessExecution／HarnessEvent，不查询 HarnessCapabilities 对象，也不把它们塞进 AgentResult。
 - **HarnessRuntime 是有实现的抽象基类。** 公共 run 流程负责能力校验、状态转换、打开环境、调用原生步骤、整理执行情况和回收资源；受保护的 `_executeNative` 是具体子类实现的原生交互步骤。
-- **Agent 只拥有任务与提交协议。** ContextAssembler 选择材料；AgentExecutor 管理 SubmissionChannel、调用 Runtime、核对本次调用并保存最终值快照。它不打开或关闭 RunEnvironment。
+- **Agent 只拥有任务与提交协议。** ContextAssembler 按显式 profile 解析材料并生成计划；runner 只选择已授权来源与启动数据。AgentExecutor 管理 SubmissionChannel、调用 Runtime、核对本次调用并保存最终值快照。它不打开或关闭 RunEnvironment。
 - **Execution 独立，运行使用权由基类统一管理。** 执行设施负责进程和隔离机制，不认识 Agent 或 harness 协议；具体子类借用基类打开的作用域，不重复回收，也不跳过公共 run 流程。
 - **产品内部转换不自动成为抽象产品。** OpenCode 写 AGENTS.md、构造命令、解码事件都在具体子类及其内部函数中完成，不再创建 Adapter／ResultAdapter 类族。
 - **bootstrap 只是 composition root。** 保留 createExecutor 这样的装配函数即可，不为装配另造类或继承体系。Config 只提供资源设置，不创建运行对象。workflow 的执行策略装配也属于这一职责，不应成为 exec 的业务规则。
 - **workflow 是业务控制面。** 它可依赖 storage 与 core 的公开接口；runner 为每个业务状态启动一个 Agent，并以 Runtime status、controller.stateComplete 和 controller.stateEndConfirmed 共同决定跨状态，不使用通用 SubmissionChannel。
+- **提示词只有一个归属。** `openlibr/prompts/` 拥有全部提示词英文正文和组合入口。controller 保存任务、队列、权限、结构化 details、JSON 示例和校验，CLI 负责统一 YAML 呈现；controller／runner 只把状态、阶段、权限和启动数据交给 `prompts`，不在源码中保留正文。task instruction 呈现任务说明、当前 method 与 boundary；AlwaysOnContext 只放 system 与状态内稳定的辅助／工具文本，不重复 method／boundary，也不冻结当前权限。
+- **上下文计划由装配器生成。** runner 只选择已授权来源与启动数据；`ContextAssembler` 从显式 `ContextProfile` 经 `ReferenceResolver` 生成 `ContextPlan` 与 manifest，不能用 runner 自建 blocks／manifest 代替。来源解析只接受显式授权的 UTF-8 普通文件，不得隐式扫描知识库、越权加载或把必需正文换成摘要。
 - **原生迭代材料归一化与执行端分开考虑。** 输入来源 harness 可以与执行 harness 不同；其入口尚未确定，不强制每个 Runtime 实现一个只会报不支持的归一化方法。
 
 类型归属：
@@ -145,17 +148,60 @@ classDiagram
     direction TB
     namespace Agent {
         class AgentExecutor
-        class AgentInvocation
+        class AgentInvocation {
+            +id : String
+            +contextPlan : Optional~ContextPlan~
+            +profile : Optional~ContextProfile~
+            +startupData : Mapping~String, JsonValue~
+            +sessionID : Optional~String~
+            +requireSubmission : bool
+        }
         class AgentResult
-        class ContextAssembler
-        class ReferenceResolver
-        class ContextProfile
-        class ContextSource
-        class ContextPlan
-        class AlwaysOnContext
-        class ContextBlock
-        class StartupMessage
-        class ContextManifest
+        class ContextAssembler {
+            +assemble(invocation, profile) ContextPlan
+        }
+        class ReferenceResolver {
+            +resolve(source: ContextSource) ContextBlock
+        }
+        class ContextProfile {
+            +role : String
+            +systemPromptReference : Optional~ContextSource~
+            +projectBackgroundReferences : List~ContextSource~
+            +alwaysOnSources : List~ContextSource~
+        }
+        class ContextSource {
+            +reference : String
+            +purpose : String
+            +loadMode : String
+            +required : bool
+            +revisionHint : Optional~String~
+        }
+        class ContextPlan {
+            +id : String
+            +assemblyStatus : String
+            +alwaysOnContext : AlwaysOnContext
+            +startupMessage : StartupMessage
+            +manifest : ContextManifest
+        }
+        class AlwaysOnContext {
+            +blocks : List~ContextBlock~
+        }
+        class ContextBlock {
+            +sourceReference : String
+            +resolvedRevision : String
+            +contentKind : String
+            +loadedRange : String
+            +content : String
+        }
+        class StartupMessage {
+            +role : String
+            +content : String
+        }
+        class ContextManifest {
+            +sourceStates : List
+            +loadDecisions : List
+            +unresolvedReferences : List
+        }
         class SubmissionChannel
         class SubmissionReceipt
     }
@@ -203,11 +249,11 @@ classDiagram
     AgentExecutor ..> AgentInvocation : run 输入
     AgentExecutor ..> SubmissionChannel : 按需创建
     AgentExecutor ..> AgentResult : run 返回
-    AgentInvocation "1" --> "1" ContextPlan : contextPlan
+    AgentInvocation "1" --> "0..1" ContextPlan : contextPlan 可为空
     AgentInvocation "1" --> "0..1" ContextProfile : profile
 
-    ContextAssembler ..> AgentInvocation : 阶段与任务
-    ContextAssembler ..> ContextProfile : 职责配置
+    ContextAssembler ..> AgentInvocation : 阶段、任务与 startupData
+    ContextAssembler ..> ContextProfile : 显式来源声明
     ContextAssembler ..> ReferenceResolver : 解析允许来源
     ContextAssembler ..> ContextPlan : 生成或校验
     ContextProfile "1" *-- "0..*" ContextSource : 来源声明
@@ -232,6 +278,8 @@ classDiagram
 ```
 
 run 的内容和控制参数、查询属性、取消操作都属于 HarnessRuntime 的同一份公共契约。内部请求、能力表、事件记录和原生执行对象若有实现需要，可以私有保存，但不能重新成为 Agent 的成员、参数或返回类型。ContextAssembler 不认识 Runtime；它的材料选择和装配校验不会随产品内部对象结构而修改。
+
+`AgentInvocation.contextPlan` 允许为空：有 plan 时只校验 id 与可执行性；plan 为空时必须由有效 profile 驱动 ContextAssembler 生成。`startupData` 是 runner 的结构化启动数据，不进入提示词正文，也不替代 ContextProfile 的来源声明。
 
 RunLog 与 Config 是分区外的全局设施。CLI 在 AgentExecutor 外层拥有记录作用域，根据 AgentResult 解释本次执行与提交的完成情况，再发布观测元数据并请求结束及相应结果。RunLog 不导入 AgentResult，不校验事实或提交字段，不进入 Agent／Harness 的通信契约。checkpoint 内容是业务控制面的数据，RunLog 只按 key 继承、校验并持久化，不解释 controller 语义。
 
@@ -309,11 +357,11 @@ AgentResult 属于 agent，保存 invocationId、status、text、sessionID、err
 
 ### 2.5 调用生命周期与提交协作模型
 
-AgentInvocation 是调用输入，不能用全局配置代替；超时、取消、会话、能力要求和本次环境属于它。ContextPlan.id 与调用 id 必须一致。validateSubmission 是程序回调：校验通过返回 None，不通过抛异常；校验器读取副本，不能暗中改写被接收的 payload。
+AgentInvocation 是调用输入，不能用全局配置代替；超时、取消、会话、能力要求和本次环境属于它。`contextPlan` 与 `profile` 至少有一个：`contextPlan` 有值时其 id 必须等于 invocation.id；`contextPlan` 为 None 时 `profile` 必须是有效来源声明，由 ContextAssembler 生成 plan。profile 存在时 assembler 必须按它生成 plan，若同时传入 contextPlan，只能作为已解析候选复核，不能用它取代或静默忽略 profile。assemble 的显式 profile 参数与 invocation.profile 都存在且不相等时直接拒绝。profile 为 None 时只校验显式已解析 plan。`startupData` 是 runner 提供的结构化启动数据（材料 text／question、目录索引、定位、finishOnly 等），不是提示词正文，也不得与常驻 blocks 混同；其值必须是 JSON 对象映射。validateSubmission 是程序回调：校验通过返回 None，不通过抛异常；校验器读取副本，不能暗中改写被接收的 payload。
 
 | 类型 | 字段 | 接口 |
 | --- | --- | --- |
-| AgentInvocation | id: String；contextPlan: ContextPlan；`profile: Optional<ContextProfile>`；`sessionID: Optional<String>`；`requiredCapabilities: frozenset<String>`；requireSubmission: bool；`validateSubmission: Optional<Callable>`；`timeout: Optional<float>`；`cancellation: Optional<Event>`；`environment: dict<String, String>` | 作为 AgentExecutor.run 的输入 |
+| AgentInvocation | id: String；`contextPlan: Optional<ContextPlan> = None`；`profile: Optional<ContextProfile> = None`；`startupData: Mapping<String, JsonValue> = {}`；`sessionID: Optional<String>`；`requiredCapabilities: frozenset<String>`；requireSubmission: bool；`validateSubmission: Optional<Callable>`；`timeout: Optional<float>`；`cancellation: Optional<Event>`；`environment: dict<String, String>` | 作为 AgentExecutor.run 的输入；校验规则见上段 |
 | SubmissionChannel | invocationId: String；`validator: Optional<Callable>`；私有 `_receipt: Optional<SubmissionReceipt>`、`_token: String`、`_lock: Lock`；`receipt: Optional<SubmissionReceipt>`，查询返回副本 | accept(invocationId, payload) → SubmissionReceipt；environment() → dict；`__enter__()` → SubmissionChannel；`__exit__()` → void |
 | ProcessRunner | 可复用的 CLI 子进程组件 | run(command, cwd, environment, input, timeout, cancellation, onLine, runEnvironment) → ProcessExecution；在 RunEnvironment 中启动 |
 | ProcessExecution | status: String，进程本地的 exited／timed_out／cancelled／failed；`returncode: Optional<int>`；stdout、stderr: String；`error: Optional<String>` | 仅由 harness 内部使用；结合退出码更新 Runtime 的普通状态值，不返回给 Agent |
@@ -323,7 +371,7 @@ SubmissionChannel 的 HTTP server 和服务线程在进入／退出上下文时�
 
 ### 2.6 对外调用边界
 
-调用入口是 `createExecutor(config, name, ...)` 和 `AgentExecutor.run(AgentInvocation, onEvent=...)`。调用方提供配置、ContextPlan、完成要求和可选校验器，接收 AgentResult；无需选择一组 Adapter、构造原生命令或解析原生事件。执行器绑定普通 Runtime 构造入口；每次调用创建新对象，运行资源由基类封装，Agent 不接收 ExecutionEnvironment 或 RunEnvironment。
+调用入口是 `createExecutor(config, name, ...)` 和 `AgentExecutor.run(AgentInvocation, onEvent=...)`。调用方提供配置、ContextPlan 或 ContextProfile、可选 startupData、完成要求和可选校验器，接收 AgentResult；无需选择一组 Adapter、构造原生命令或解析原生事件。执行器绑定普通 Runtime 构造入口；每次调用创建新对象，运行资源由基类封装，Agent 不接收 ExecutionEnvironment 或 RunEnvironment。
 
 这是 Python 库内的独立调用边界，不是单独发布的包或对外执行 RPC 服务。调用参数中的校验器、取消信号和事件回调是本地 Python 对象，不能直接当作 JSON RPC 参数传输。若要远程执行，需要另定义序列化请求、回调／取消映射和服务生命周期。4.4 的回环 HTTP 仅用于本次结果提交，不能远程调用 run。
 
@@ -398,11 +446,11 @@ SQLite 持久会话需要创建 WAL／SHM 等旁文件，受保护 workflow 的�
 
 | 部分 | 内容 |
 | --- | --- |
-| AlwaysOnContext | 内置来源：系统提示词、当前 action 的权限边界、当前 action 的方法及 CLI 工具说明；项目背景等外部来源仍为占位 |
-| StartupMessage | 首条用户消息：当前 activity／action、工作项与范围定位、完成条件、查询与提交入口；finish-only 只说明完成与结束 |
+| AlwaysOnContext | 只固定 system 提示词与状态内稳定的辅助／工具文本；可含显式授权的项目背景。当前 action 的 method、boundary 和易变权限不放在这里，由 CLI task 交付；startup 中的 action／item／权限只是启动快照，以最新 task 为准 |
+| StartupMessage | 首条用户消息：当前 activity／action、工作项与范围定位、完成条件、查询与提交入口；finish-only 只说明完成与结束。profile 的 startup 来源指向 `prompts/startup.md` 或 `prompts/finish.md` 模板，由 `prompts` 组合入口用 runner 提供的 `startupData` 渲染 |
 | ContextManifest | 逐来源记录 `sourceStates`／`loadDecisions`、引用和 sha256 修订；不是匿名合并文本或空清单 |
 
-稳定阅读顺序是系统提示词 → 当前 action 边界 → 当前 action 方法 → 启动消息中的任务与材料。内容分区区分指令与材料；经验正文、引用和背景文件不因装进常驻区就能解除程序约束。内置来源已实现，通用 ContextProfile／ReferenceResolver 加载仍待实现。
+目标阅读顺序是 AlwaysOnContext 的状态内稳定辅助文本 → StartupMessage 中的任务与材料；当前 action 的 method 与 boundary 随 `WorkflowTask.instruction` 经 `task --get` 单独呈现，不重复放进常驻区。AlwaysOnContext 只固定 system／tools；StartupMessage 可以保留启动时的 activity，但 current action、item 和权限只是启动时快照，不是永久权限，后续以最新 task 返回为准。内容分区区分指令与材料；经验正文、引用和背景文件不因装进常驻区就能解除程序约束。`AgentInvocation.contextPlan` 可为 None；此时 profile 必须有效并由 assembler 生成 plan。`ContextProfile` 出现时不能被静默忽略；通用 chat 可以校验由内置 `prompts` 组合出的显式已解析 plan，但装配器仍须核对来源与 manifest。9e897db 中 method／boundary 同时进入两处、runner 自建 blocks 的现状不属于目标模型。
 
 “始终有效”是调用期间的执行契约，不等于每个 harness 都有 always-on 参数，也不是把全部实验材料重复复制进每轮消息。原生载体不同，由接入实现保持分区、顺序、来源与启动语义。
 
@@ -437,47 +485,55 @@ SQLite 持久会话需要创建 WAL／SHM 等旁文件，受保护 workflow 的�
 
 经验化要求的全部迭代上下文不能静默改成摘要。超出上下文上限时应明确拆分方案，或报告无法满足并停止；当前未确定分批经验化协议。常驻来源冲突、重复或无法解析需指出具体位置。
 
-上下文上限覆盖宿主附加内容、常驻区、启动消息、工具往返及输出预留。依赖运行时上限和估算误差，不预设 tokenizer。必需指令和必需正文不静默丢弃；可选资料降为索引时记录实际装载情况。仍不能满足时直接报错停止并记录失败，不静默裁剪输入、不等待补充资源，具体规则见 DESIGN 6.1。
+上下文上限覆盖宿主附加内容、常驻区、启动消息、工具往返及输出预留。依赖运行时上限和估算误差，不预设 tokenizer。必需指令和必需正文不静默丢弃；来源按声明的 `loadMode` 装载，不因上下文上限把必需正文自动降为摘要。可选来源只在文件不存在时记录 unresolved／skip；存在但解析失败仍拒绝。仍不能满足时直接报错停止并记录失败，不静默裁剪输入、不等待补充资源，具体规则见 DESIGN 6.1。
 
 ### 3.4 启动提示词与任务说明
 
-内置装配已实现，每次调用只组合当前 action：
+目标模型把提示词分成两条投放通道，正文和组合入口都只在 `openlibr/prompts/`：
 
 ```text
-AlwaysOnContext：
+AlwaysOnContext（system + 状态内稳定辅助）：
   prompts/system.md
-  程序生成的 boundary（含 activity／action／派生读取权限／允许修改范围）
-  当前 action 的 prompts/methods/<file>.md
+  prompts/auxiliary/<file>.md（CLI／工具使用、材料读取规则等）
+  可选：显式授权的项目背景来源
 
 StartupMessage：
-  当前 activity／action、派生读取权限、CLI 入口、本轮材料定位
-  finish-only：stateComplete、无当前任务、不要重做
+  ContextProfile.alwaysOnSources 的 purpose="startup" 来源指向 prompts/startup.md
+  finish-only 指向 prompts/finish.md；由 resolver 取模板
+  prompts 组合入口用 AgentInvocation.startupData 渲染，不是提示词正文
+  startupData 含材料 text／question、目录索引、定位、finishOnly 等
 
-WorkflowTask.instruction：
-  基础任务说明 + 当前 action 的完整 method + boundary（来源引用与 sha256 修订）
+WorkflowTask.instruction（由 CLI task 呈现）：
+  prompts/tasks/<action>.md（任务说明）
+  prompts/methods/<file>.md（当前 action 方法）
+  prompts/boundaries/<action>.md（当前 action 操作边界）
+  （均带来源引用与 sha256 修订）
+
+WorkflowTask.details／backend 结构化数据：
+  activity／action／item、scope、当前派生读取与修改权限；不是提示词正文
 ```
 
-system 与 8 个方法文件为英文；boundary／startup／finish、任务说明、details 和合成示例也由程序生成英文。调用方原文、问题、证据和标签名保留原语言，可含中文。9 个 action 共用 8 个方法文件：`retag.md` 同时服务 `tag_derived` 与 `tag_facts`，由 boundary 的 `Current action` 限定当前阶段。提交格式及校验仍由 CLI 提供，提示词不复制 JSON schema 或字段约束。
+所有英文正文都是 `prompts/` 下的资源文件；`prompts` 的 Python 只做文件读取、来源映射和组合，不得用字符串常量硬编码任务说明、boundary 或方法正文。9 个 action 共用 8 个方法文件，任务与边界也可复用 `retag` 映射：`retag.md` 同时服务 `tag_derived` 与 `tag_facts`，由任务和 boundary 的 `Current action` 限定当前阶段。不新增任务类、权限类或另一套提示词对象。调用方原文、问题、证据和标签名保留原语言，可含中文。提交格式、details、JSON 示例和校验仍由 controller／CLI 提供，提示词不复制 schema 或字段约束。
 
 ### 3.5 装配职责与实现边界
 
-以下区分已实现的内置装配与仍未实现的外部来源加载；不新增经验类型，也不把占位接口当成已完成能力。
+目标是有限、可实施的来源模型；不新增经验类型，也不把占位接口当成已完成能力。以下类型均为既有类型，只明确字段类型和所有权。
 
-| 上下文类型 | 字段或组成 | 装配职责／接口 |
+| 上下文类型 | 字段或组成（具体类型） | 装配职责／接口 |
 | --- | --- | --- |
-| ContextAssembler | 不持有第二份知识库，不依赖任何 harness 类型 | assemble(invocation, profile) → ContextPlan；校验已解析计划；内置路径由 runner／prompts 组装，知识通过 CLI 按需查询 |
-| ReferenceResolver | 不自行扩大可见范围 | resolve(source)；通用外部来源加载仍未实现 |
-| ContextProfile | role、systemPromptReference、methodReferences、projectBackgroundReferences、boundaryReferences、alwaysOnSources | 外部职责配置仍为占位；内置路径不依赖 profile |
-| ContextSource | reference、purpose、loadMode、required、revisionHint | 来源声明；内置来源另带 sha256 修订与完整文本 |
-| ContextPlan | id、assemblyStatus；alwaysOnContext、startupMessage、manifest | 常驻部分、启动消息和装配记录各一份；装配失败不可执行 |
-| AlwaysOnContext | 有序 blocks | 组合 ContextBlock；不需要常驻内容的调用可为空 |
-| ContextBlock | sourceReference、resolvedRevision、contentKind、loadedRange、content | 来源、修订和实际装载范围伴随内容保留 |
-| StartupMessage | role=user、content | 本次任务消息；续会话时是继续任务，不冒称会话的第一条消息 |
-| ContextManifest | sourceStates、loadDecisions、unresolvedReferences | 内置装配逐来源记录实际的 loaded／include 状态 |
+| ContextAssembler | 不持有第二份知识库，不依赖 harness 类型；消费 AgentInvocation 的 id、contextPlan、profile、startupData | `assemble(invocation, profile) -> ContextPlan`。显式 `profile` 参数与 `invocation.profile` 都存在时先按来源声明逐项比较，不相等即拒绝，不能择一静默忽略。最终 profile 存在时必须是唯一来源声明并逐项解析生成 blocks／manifest；`alwaysOnSources` 中 `purpose="startup"` 的来源由 resolver 取得 `prompts/startup.md` 或 `finish.md` 模板，再调用 `prompts` 组合入口用 `startupData` 渲染 StartupMessage。`contextPlan` 同时存在时只能作为已解析候选复核，不能取代 profile。profile 为 None 时只接受显式已解析 plan，核对 id、`prompts/` 来源与 manifest，不能静默忽略传入的 profile |
+| ReferenceResolver | 不自行扩大可见范围，不扫描目录 | `resolve(source: ContextSource) -> ContextBlock`。只解析来源中显式授权的 UTF-8 普通文件；按 `loadMode` 读取全文或明确摘录，`reference` 模式只产出定位与范围、不产出正文；不隐式生成摘要或裁剪。可选来源仅在“文件不存在”时可记为 unresolved／skip；symlink、非普通文件、非 UTF-8、越权路径、未声明的摘录和 revisionHint 不符一律拒绝，不静默跳过 |
+| ContextProfile | role: str；systemPromptReference: `Optional[ContextSource]`；projectBackgroundReferences、alwaysOnSources: `tuple[ContextSource, ...]` | 显式职责与状态来源声明；不再保留尚无消费者的 methodReferences／boundaryReferences 占位。runner 只按 controller 授权选择这些来源，不能借此创建 blocks／manifest；`alwaysOnSources` 中 `purpose="startup"` 的条目的 reference 指向 `prompts/startup.md` 或 `prompts/finish.md` 模板，其余进入常驻区。profile 不得被跳过 |
+| ContextSource | reference: str；purpose: str；loadMode: `Literal["full","reference"]` 或 `tuple[Literal["excerpt"], int, int]`；required: bool；revisionHint: `Optional[str]` | reference 是显式授权文件定位；startup 来源指向 prompts 模板；摘录范围由 loadMode 的闭区间显式给出，不靠默认截断或摘要；revisionHint 是期望的 sha256，实际修订仍按读取内容计算。只声明用途，不授予读取权限 |
+| ContextPlan | id: str（必须等于 AgentInvocation.id）；assemblyStatus: `Literal["ready","failed"]`；alwaysOnContext、startupMessage、manifest | 常驻部分、启动消息和装配记录各一份。不包含 budgetAssessment 占位，也不实现预算估算或门禁；资源不足仍按 DESIGN 6.1 直接失败 |
+| AlwaysOnContext | blocks: `tuple[ContextBlock, ...]` | 只固定 system 与状态内稳定的 auxiliary／工具文本；不重复当前 action 的 method／boundary，不冻结易变权限。startup 中 activity 可保留，current action／item／权限不是永久权限，以最新 task 为准。不需要常驻内容的调用可为空 |
+| ContextBlock | sourceReference: str；resolvedRevision: str（sha256）；contentKind: `Literal["text"]`；loadedRange: `Literal["full","none"]` 或 `tuple[int, int]`；content: str | 来源、实际修订和装载范围伴随内容保留；`reference` 模式 content 为空、loadedRange 为 none；摘录记录闭区间 |
+| StartupMessage | role="user"；content: str | 本次任务消息：resolver 取得 `prompts/startup.md` 或 `finish.md` 模板后，由 `prompts` 组合入口用 `startupData` 渲染；finishOnly 选择 finish 模板。续会话时是继续任务，不冒称会话的第一条消息 |
+| ContextManifest | sourceStates: `tuple[Mapping[str, str], ...]`；loadDecisions: `tuple[Mapping[str, str], ...]`；unresolvedReferences: `tuple[str, ...]` | 逐来源记录实际的 loaded／excerpt／reference／unresolved／skip 状态；只有可选来源不存在才进入 unresolved／skip，解析错误按失败处理；不是匿名合并文本或空清单 |
 
-内置来源的引用、修订和完整文本已进入 ContextBlock 与 ContextManifest；ContextProfile、ReferenceResolver 的外部通用加载仍是占位，不能据此宣称完整来源机制已实现。ContextManifest 记录实际装入、摘录、仅引用及未装入内容；ContextPlan 装配失败时不可执行。
+`ContextSource` 的 `required` 为真时，缺失、不可解码或必须正文无法完整装入都直接报错，不能降为摘要或部分摘录。`required=false` 只在文件确实不存在时允许记 unresolved／skip；文件存在但为 symlink、非普通文件、非 UTF-8、越权路径、摘录越界或 revisionHint 不符时仍按失败拒绝，不能静默跳过。来源解析只针对显式声明，不能隐式遍历知识库、材料目录或项目目录；知识正文仍通过 CLI 按需查询，不进入常驻装配。`AgentInvocation.contextPlan` 可为 None；此时必须提供有效 profile，由 assembler 生成 plan。`startupData` 只承载结构化启动数据，模板与正文仍来自 `prompts`。`ContextProfile`、`ReferenceResolver` 在 9e897db 仍是占位，runner 仍自行创建 blocks／manifest；这是下一阶段要修正的实现差距，不是本文目标。
 
-通用 ContextAssembler 决定装入什么；AgentExecutor 从计划整理出常驻文本和任务消息，作为 HarnessRuntime.run 的值参数传入。Runtime 不接收 ContextPlan 或 manifest，不自行扫描并拼接全部项目材料。基类管理执行流程，子类选择原生载体，OpenCode 的已验证方式见 6.1。阶段选择来自业务编排，不新增 Tag 或 Exp 可见性属性。
+AgentExecutor 从已生成的计划整理出常驻文本和任务消息，作为 HarnessRuntime.run 的值参数传入；Runtime 不接收 ContextPlan 或 manifest，不自行扫描并拼接材料。基类管理执行流程，子类选择原生载体，OpenCode 的已验证方式见 6.1。阶段选择来自业务编排，不新增 Tag 或 Exp 可见性属性。
 
 ### 3.6 逐调用的任务与 CLI 契约
 
@@ -492,7 +548,7 @@ system 与 8 个方法文件为英文；boundary／startup／finish、任务说�
 | 事实描述维护 | `edit_description` → `maintain_factual.md` | 更新已贴新标签事实的共有可编辑字段，固定事实及依据不变 | 允许 |
 | 检索 | `compose_answer` → `retrieve.md` | 问题、真实条件、已尝试方法及参考目录；只提交一次最终回答 | 允许 |
 
-方法映射由 `_METHOD_BY_ACTION` 固定到现有 8 个文件，`prompts` 模块只处理 controller 已授权的 action，不自行判定阶段或授予读取权限。同一 Agent 换阶段时，提交响应返回新 WorkflowTask，其 `instruction` 已包含该 action 的完整 method 与 boundary；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变 checkpoint 保留原文。controller 通过 `expectedDerivedVisible` 与 `validateStagePermissions` 唯一决定合法的 activity／action 组合和派生可见性；缺失必需来源、阶段非法或权限不一致在消费和启动前失败关闭，不裁剪、不回退。finish-only 调用只保留 system、finish boundary、完成说明，不重发方法、任务或材料。以上复用现有 WorkflowTask／ContextPlan／ContextManifest，不新增 schema 或类。经验化的完整迭代上下文仍按 3.3 提供，不静默改成摘要。
+方法映射由 `_METHOD_BY_ACTION` 固定到现有 8 个文件，`prompts` 模块只处理 controller 已授权的 action，不自行判定阶段或授予读取权限。同一 Agent 换阶段时，提交响应返回新 WorkflowTask，其 `instruction` 由 `prompts` 组合任务说明、该 action 的完整 method 与 boundary；AlwaysOnContext 只保留 system 与状态内稳定的 auxiliary／工具文本，不再重复 method／boundary。当前 activity／action、scope 和派生读取等权限值随 `WorkflowTask.details` 或 backend 的结构化任务数据返回，CLI 统一呈现；`details` 仍是现有 `tuple[str, ...]`，CLI 以“范围”键列出，目标权限行继续放入同一元组，不另造详情协议。辅助文本不冻结这些值，因此同一状态内换 action 不会因旧权限文本阻碍后段。`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变 checkpoint 保留原文。controller 通过 `expectedDerivedVisible` 与 `validateStagePermissions` 唯一决定合法的 activity／action 组合和派生可见性；缺失必需来源、阶段非法或权限不一致在消费和启动前失败关闭，不裁剪、不回退。finish-only 调用只保留 system、完成说明和状态内稳定 auxiliary，不重发方法、任务或材料。以上复用现有 WorkflowTask／ContextPlan／ContextManifest，不新增 schema 或类。经验化的完整迭代上下文仍按 3.3 提供，不静默改成摘要；9e897db 中任务说明仍在 controller、method／boundary 仍同时进入两处的现状待下一阶段收拢。
 
 新事实和新派生的 id 可省略；省略时由绑定 graph 的经验工厂按已校验 title 生成 `exp-XXXXXXXX`，显式 id 原样使用且不要求哈希格式。Agent 不计算或维护资源 id；controller 只把可选 id 与内容交给现有工厂并读取返回的 `experience.id`，分配算法和名称／标题交叉唯一性集中在 graph，不复制到 CLI、storage 或各个 handler。
 
@@ -564,7 +620,7 @@ CLI 提供 DATA 已定义的知识操作及任务结果提交。下表只规定�
 
 ### 4.3 调用时序
 
-这是本文唯一的调用时序。R 始终是同一个具体 Runtime 对象：公共 run 来自抽象基类，`_executeNative` 动态分派到具体子类，不是两件需要配套创建的产品。V 表示独立 Execution 中的环境与本次作用域，只有 R 打开和关闭它。查询分支展开 `seek`／`hist`／`trace` 的 `@` 对象传递、请求时的阶段权限，以及 `hist`／`trace` 对 Git 历史数据的只读读取；历史查询不改变当前 graph、workflow checkpoint 或提交格式。内置提示词来源已按当前 action 组合并记录修订，通用 ContextProfile／ReferenceResolver 的外部来源加载仍待实现，但查询链本身不再经过手工渲染。
+这是本文唯一的调用时序。R 始终是同一个具体 Runtime 对象：公共 run 来自抽象基类，`_executeNative` 动态分派到具体子类，不是两件需要配套创建的产品。V 表示独立 Execution 中的环境与本次作用域，只有 R 打开和关闭它。查询分支展开 `seek`／`hist`／`trace` 的 `@` 对象传递、请求时的阶段权限，以及 `hist`／`trace` 对 Git 历史数据的只读读取；历史查询不改变当前 graph、workflow checkpoint 或提交格式。目标时序中，runner 只把已授权来源和 `AgentInvocation.startupData` 交给 ContextAssembler；装配器经 ReferenceResolver 生成 ContextPlan 与 manifest，并用 startup／finish 模板渲染启动消息。9e897db 仍由 runner 自建 blocks／manifest、装配器只做校验，通用 ContextProfile／ReferenceResolver 的外部来源加载仍未实现；查询链本身不再经过手工渲染。
 
 ```mermaid
 sequenceDiagram
@@ -580,8 +636,9 @@ sequenceDiagram
     Note over U: 顶层业务入口拥有 RunLog，覆盖以下完整调用；不向 Runtime 传递记录对象
     U->>E: run(AgentInvocation, onEvent)
     E->>C: assemble(invocation, profile)
-    opt 外部来源解析，通用加载待实现
-        C->>C: 内置来源已由 prompts 组合；ReferenceResolver 只解析阶段允许来源
+    opt 显式 ContextProfile 来源
+        C->>C: 经 ReferenceResolver 解析授权 UTF-8 普通文件；全文／明确摘录／仅引用
+        C->>C: resolver 取 startup／finish 模板；prompts 组合入口用 startupData 渲染 StartupMessage
     end
     C-->>E: ContextPlan 与装配记录
     alt 材料缺失或装配不可执行
@@ -716,7 +773,7 @@ CLI 客户端发送 invocationId 与 payload，通道核对凭据和调用身份
 
 ### 4.6 workflow 命令接入
 
-控制面职责和 task／seek 契约见 DESIGN 3.7。业务状态在运行中由主程序持有：任务内容、队列、已查集合和完成记录都不写入 CLI 文件；CLI 临时文件只保存下文所述的传输 taskId，不保存任务内容或推进记录。`state.json` 同时保存运行观测和完整 workflow checkpoint。Agent 每次通过 CLI 请求主程序，因此 CLI 不需要跨进程保存队列；`add` 用包含材料清单的稳定请求 key 作为 checkpointKey，清单记录每个普通文件的相对 path、size 和 sha256，同路径内容变化也会使重试被拒绝。运行中 checkpoint 的 `knowledge` 是最近确认持久化的三份原始知识，`controller.reservedResourceIds` 保存完整非 live 预留集合（历史已记录 id 及本轮未提交删除）；外部改写 JSONL 不会成为新的 before；submit、确认结束、推进和 finalize 发现当前原文变化即拒绝。安装失败或安装后的 checkpoint 发布失败后本进程 faulted，task、seek、旧回执重放和后续成功提交都不可用，只有新进程按 checkpoint 重试恢复；安装前 journal 写入失败回滚当前提交而不进入 faulted。`state.json` 顶层用 checkpointDigest 检测断损或外部编辑；截断、非对象、digest 缺失或不符都严格报错并保留。恢复还校验 activity／action／task、`stateComplete`、`finished`、`derivedVisible` 和完整非 live 预留集合 `reservedResourceIds` 的一致性，权限按 activity／action 推导，不信任独立 bit。
+控制面职责、task／seek 契约和 WorkflowController／WorkflowTask／SubmissionResult／WorkflowRunner／WorkflowChannel／WorkflowRequest／WorkflowResult 的字段—操作—关系映射见 DESIGN 3.7。业务状态在运行中由主程序持有：任务内容、队列、已查集合和完成记录都不写入 CLI 文件；CLI 临时文件只保存下文所述的传输 taskId，不保存任务内容或推进记录。`state.json` 同时保存运行观测和完整 workflow checkpoint。Agent 每次通过 CLI 请求主程序，因此 CLI 不需要跨进程保存队列；`add` 用包含材料清单的稳定请求 key 作为 checkpointKey，清单记录每个普通文件的相对 path、size 和 sha256，同路径内容变化也会使重试被拒绝。运行中 checkpoint 的 `knowledge` 是最近确认持久化的三份原始知识，`controller.reservedResourceIds` 保存完整非 live 预留集合（历史已记录 id 及本轮未提交删除）；外部改写 JSONL 不会成为新的 before；submit、确认结束、推进和 finalize 发现当前原文变化即拒绝。安装失败或安装后的 checkpoint 发布失败后本进程 faulted，task、seek、旧回执重放和后续成功提交都不可用，只有新进程按 checkpoint 重试恢复；安装前 journal 写入失败回滚当前提交而不进入 faulted。confirmStateEnd、advanceState、prepareFinalize、recordCommit 等纯 checkpoint 写点不安装知识，持久化失败时恢复到写前内存状态并报错，不进入 faulted。`state.json` 顶层用 checkpointDigest 检测断损或外部编辑；截断、非对象、digest 缺失或不符都严格报错并保留。恢复还校验 activity／action／task、`stateComplete`、`finished`、`derivedVisible` 和完整非 live 预留集合 `reservedResourceIds` 的一致性，权限按 activity／action 推导，不信任独立 bit。
 
 CLI 复用本次调用的本机回环通道与调用凭据，现有 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 保留；workflow 另用 `OPENLIBR_TASK_FILE` 保存本轮 CLI 绑定的 taskId。`seek` 走只读路由，`task --get` 和 `task --set` 走状态路由；`task --set` 只发送答案 JSON，主程序把它绑定到 CLI 携带的 taskId，成功后返回下一任务或完成，失败则原任务不变。查询和提交的可见范围都由主程序按请求时的阶段决定，环境变量或命令参数不能解除派生禁读。
 
@@ -726,7 +783,7 @@ taskId 绑定规则见 DESIGN 3.7：`task --get` 显式选择新任务并更新�
 
 任务和查询命令输出平实文本／Markdown／YAML，只有需要说明提交结构时才附明确标注的 JSON 字符串示例；成功和拒绝用退出码区分。拒绝信息指出当前任务或格式缺口，Agent 在原会话修正。控制面在 HTTP 处理路径内同步消费并返回下一任务，不能只在会话结束后取最新回执。
 
-实现状态：`workflows/controller.py` 实现状态、任务绑定、材料清单与请求 key、已知持久化知识、外部变化检测、faulted 阻断、跨字段恢复校验、journal 与严格 checkpoint 恢复，`workflows/runner.py` 为每个业务状态启动一个 Agent 并在 `stateComplete` 与 `stateEndConfirmed` 同时成立时跨状态，`storage/library.py` 提供非阻塞知识库锁、锁内 reload、版本核验与整轮 Git finalize，`workflows/channel.py` 提供独立 WorkflowChannel，`cli/knowledge.py` 实现 task／seek 客户端，`cli/workflows.py` 与 `add`／`ask` 入口完成装配。更新流程在锁内重新读取后才建立基线；未变 JSONL 保留原始字节；Git finalize 只跟踪 `tag.jsonl`、`fact.jsonl`、`deriv.jsonl`，并在有限祖先中按 Git clean／filter blob oid 验证已有提交，支持 autocrlf 和 gitattributes。仍在实现之外的是三份 JSONL 的跨文件原子写入。
+实现状态（9e897db）：`workflows/controller.py` 实现状态、任务绑定、材料清单与请求 key、已知持久化知识、外部变化检测、faulted 阻断、跨字段恢复校验、journal 与严格 checkpoint 恢复，`workflows/runner.py` 为每个业务状态启动一个 Agent 并在 `stateComplete` 与 `stateEndConfirmed` 同时成立时跨状态，`storage/library.py` 提供非阻塞知识库锁、锁内 reload、版本核验与整轮 Git finalize，`workflows/channel.py` 提供独立 WorkflowChannel，`cli/knowledge.py` 实现 task／seek 客户端，`cli/workflows.py` 与 `add`／`ask` 入口完成装配。更新流程在锁内重新读取后才建立基线；未变 JSONL 保留原始字节；Git finalize 只跟踪 `tag.jsonl`、`fact.jsonl`、`deriv.jsonl`，并在有限祖先中按 Git clean／filter blob oid 验证已有提交，支持 autocrlf 和 gitattributes。仍在实现之外的是三份 JSONL 的跨文件原子写入。与目标模型仍有差距：`controller` 仍自行解析 JSONL；目标应由 `KnowledgeLibrary.parseContents(contents)` 构建图并用其公开方法完成 scope 校验，`resourceIds` 共用同一严格解析。任务说明、startup 和辅助正文仍分散在 controller／runner，runner 仍创建 ContextPlan 的 blocks／manifest；纯 checkpoint 写点中只有 `advanceState` 已做失败回滚。这些属于下一阶段代码落实，不改变本节的状态推进和回执语义。
 
 ### 4.7 只读查询的 `@` 对象管道与历史视图
 
@@ -805,13 +862,13 @@ hist @ seek --exp example    # 类型错误：列表没有定义接收方
 
 系统指导和组合方法在一次调用启动时固定。合并状态内部的组织变更、派生权限和当前任务由业务状态处理推进，通过 CLI 响应体现；这不要求重新装配或重启同一 Agent。不得静默修改常驻指导。跨状态和恢复调用核对 checkpoint 的基线版本；知识或 Git HEAD 被外部修改时拒绝续跑。
 
-同一请求重试时，主程序从 `state.json` 的 checkpoint 恢复活动、当前任务、队列、已查集合、标记及理由、阶段权限、scope、回执和 `reservedResourceIds`，不重做已消费判断。恢复前校验顶层 digest、材料清单和知识原文，并校验 activity／action／task、`stateComplete`、`finished`、`derivedVisible` 的跨字段一致性；不同请求、材料内容变化、断损或外部修改都拒绝覆盖和续跑。不能仅凭原生 session id 恢复未完成队列，也不能把未提交计为检查完成。同一进程内的续会话仍可使用 sessionID，复用原生会话时发送继续任务消息，不冒称第一条用户消息。派生及事实的后置维护不回填早期上下文或自动重新扩标记。
+同一请求重试时，主程序从 `state.json` 的 checkpoint 恢复活动、当前任务、队列、已查集合、标记及理由、阶段权限、scope、回执和 `reservedResourceIds`，不重做已消费判断。恢复前校验顶层 digest、材料清单和知识原文，并校验 activity／action／task、`stateComplete`、`finished`、`derivedVisible` 的跨字段一致性；不同请求、材料内容变化、断损或外部修改都拒绝覆盖和续跑。checkpoint 中 base、当前和 journal 快照的解析只调用 `KnowledgeLibrary.parseContents(contents)`；scope 校验使用返回图的公开查询方法，资源 id 提取走同一严格解析的 `resourceIds`，controller 不保留第二份 JSONL 解析；9e897db 的私有解析待下一阶段删除。不能仅凭原生 session id 恢复未完成队列，也不能把未提交计为检查完成。同一进程内的续会话仍可使用 sessionID，复用原生会话时发送继续任务消息，不冒称第一条用户消息。派生及事实的后置维护不回填早期上下文或自动重新扩标记。
 
 ## 6. 接入待核验项
 
 对每个 harness 分别核验：原生接入及目标版本；系统／项目指令载体和自动加载范围；材料路径与实际已读内容；首条消息、工具、权限范围；结构化成果与产物定位；错误、中断、压缩和恢复；上下文上限及估算；标签组织完成前的派生过滤，以及进入派生维护时的首次加载。
 
-内置阶段提示词（system、8 个方法文件、boundary／startup／finish 与任务说明）已按当前 action 自动组合；通用 ContextProfile／ReferenceResolver 外部来源加载仍在细化。workflow 的提交字段与校验已在控制面实现；原生会话复用策略、上下文上限估算、装配记录持久化，以及无法满足阶段范围的 harness 应如何接入仍未确定。同一请求的 checkpoint 恢复已实现；资源不足直接报错停止，不自动等待。本次调用与回执的基础绑定已实现。这里不假设三种 harness 同一原生协议，也不新增后台通用审查或无限自动修复链。
+目标模型要求 system、8 个方法文件、boundary／startup／finish、任务说明与 auxiliary 全部由 `prompts` 提供，并按两条通道分别投放到 task instruction 与 AlwaysOnContext；9e897db 只完成了 system／方法文件与部分组合，正文仍分散在 controller／runner，通用 ContextProfile／ReferenceResolver 外部来源加载仍未实现。workflow 的提交字段与校验已在控制面实现；原生会话复用策略、上下文上限估算、装配记录持久化，以及无法满足阶段范围的 harness 应如何接入仍未确定。同一请求的 checkpoint 恢复已实现；资源不足直接报错停止，不自动等待。本次调用与回执的基础绑定已实现。这里不假设三种 harness 同一原生协议，也不新增后台通用审查或无限自动修复链。
 
 ### 6.1 OpenCode CLI 接入
 

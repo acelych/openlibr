@@ -104,6 +104,9 @@ classDiagram
         +createDerived(id: Optional~String~, content: JsonObject) DerivedExperience
     }
     class KnowledgeLibrary {
+        +contents() Map~String, String~
+        +parseContents(contents: Map~String, String~) KnowledgeGraph
+        +resourceIds(contents: Map~String, String~) Set~String~
         +readVersion(commit) KnowledgeGraph
         +history(target, limit, startCommit, visible = null) List~dict~
         +resolveCommit(hash) String
@@ -424,7 +427,7 @@ GraphExperienceBuilder 实现接口，持有目标 graph。工厂只决定生成
 - 检索：abstract 为 string，reference 每项必须含 id、title、cue，且与当前经验一致。
 - id 可选；缺省时由工厂按已校验 title 生成 `exp-XXXXXXXX`，显式 id 原样使用且无哈希格式限制。任何 id 不得与当前 Tag／Experience、已预留资源或同一操作中的 pending 候选 id 重复，也不得等于任何现有 name／title；任何 name／title 也不得等于当前或预留 id。新建事实的 tagAsso 只能为空，派生内容维护阶段也不能提交非空 tagAsso。
 
-各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。WorkflowTask 沿用现有字段；新任务的 `instruction` 冻结当前 action 的方法与边界文本（含来源引用和 sha256 修订），不新增字段，旧回执保留原快照。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。不要把输出示例或分散校验误解成新的协议。
+各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。WorkflowTask 沿用现有字段；新任务的 `instruction` 冻结当前 action 的任务说明、方法与边界文本（含来源引用和 sha256 修订），当前权限与 scope 随 `details`／backend 结构化数据返回；`details` 仍是现有 `tuple[str, ...]`，CLI 以“范围”键列出，目标权限行继续放入同一元组，不新增字段或详情协议，旧回执保留原快照。AlwaysOnContext 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。不要把输出示例或分散校验误解成新的协议。
 
 ## 5. 结果引用
 
@@ -458,11 +461,15 @@ KnowledgeLibrary 的公开操作：
 | --- | --- |
 | `load(source) -> KnowledgeLibrary` | 从 Config 或路径打开库；打开是只读的，不创建目录或 Git 仓库 |
 | `reload() -> void`、`contents() -> dict`、`serialize() -> dict` | 重新读取三份文件，保留当前图已有预留，并预留所有可到达历史 blob 键及提交消息 trailer 中的资源 id；`contents` 返回磁盘原文并保留 CRLF／空白；`serialize` 把内存图渲染为 canonical JSONL 文本 |
+| `parseContents(contents: dict) -> KnowledgeGraph` | 用与 `reload` 相同的严格逐行解析，把三份 JSONL 快照构建为只读 KnowledgeGraph；保留事实／派生分类、标签关联和标签名称。非法记录、未知标签 id、跨文件重复 id 等直接报错。controller 的 scope 校验、恢复和基线核对通过该图及其公开方法检查，不调用私有 JSONL 解析 |
+| `resourceIds(contents: dict) -> set[str]` | 基于 `parseContents` 的同一严格解析提取全部 tag／fact／deriv 资源 id；不另写宽松解析。controller 的恢复、预留和基线核对只调用公开接口，不自行解析 JSONL |
 | `save() -> void`、`install(contents) -> void` | 只重写工作区三份 JSONL，不暂存、不提交 Git；workflow 只安装图表示真正变化的文件，未变文件保留原文 |
 | `lock()` | 非阻塞取得库内写锁；已被其他 workflow 占用时立即抛出 LibraryBusyError，不等待 |
 | `version() -> Optional[str]` | 返回库自身 Git 的 HEAD，未出生时返回 None |
 | `assertIterationStart() -> void` | 新一轮更新开始前拒绝无 checkpoint 授权的未提交知识变化、外来暂存文件、非本库仓库根和其他受跟踪文件 |
 | `finalizeIteration(finalize: dict) -> dict` | 核对最终快照、基线、可选预留数组和仓库根后提交一次；只跟踪三份 JSONL。无变化不提交；已有匹配提交时在有限祖先中验证而不重建；HEAD 外移且无匹配时拒绝 |
+
+三份 JSONL 的逐行解析、记录结构校验、资源 id 提取和图构建只有 `KnowledgeLibrary` 一个所有者；`reload`、历史读取、`parseContents`、`resourceIds` 共用同一严格解析规则，不静默跳过非法记录。controller 的 scope 校验使用 `parseContents` 返回图的公开查询方法，恢复、journal／base 快照预留把原始文本交给 `parseContents`／`resourceIds`；不保留私有 `_parseKnowledge` 或跳过非法行的平行实现。9e897db 中 controller 仍有一份私有解析，属于待下一阶段删除的重复实现，不能作为当前设计的一部分。
 
 更新流程在取得非阻塞库锁后先 `reload`，再读取知识原文和 `baseVersion`；其他 config 在打开库与取得锁之间提交的版本因此不会被旧图覆盖。锁被占用时直接报 LibraryBusyError，不排队等待。
 
@@ -502,7 +509,7 @@ checkpoint 中的知识快照是最近确认持久化的三份原始 JSONL 文�
 
 三份 JSONL 文件不是跨文件原子写入：外部并发读取只承诺看到每个文件的完整旧版或完整新版，不承诺同一时刻看到三份文件的一致组合。workflow 的 checkpoint journal 在每次提交前保存 beforeKnowledge、在知识安装前保存 desiredKnowledge，因此本流程能识别并恢复“只安装了一个文件”的混合状态；它不把普通文件写入升级为跨文件事务，Git 也不替代操作 checkpoint。运行中若 JSONL 被外部改写，当前 before 仍取最近确认持久化的已知原文；submit、确认结束、推进和 finalize 会因当前原文不匹配而拒绝。
 
-journal 已保存但尚未安装时，会再比较磁盘原文与 beforeKnowledge，不匹配则保留外部内容和 checkpoint 并停止。锁用于协调遵守本库协议的写入；不声称对任意绕过锁的外部写者提供文件级原子 CAS。
+journal 已保存但尚未安装时，会再比较磁盘原文与 beforeKnowledge，不匹配则保留外部内容和 checkpoint 并停止。锁用于协调遵守本库协议的写入；不声称对任意绕过锁的外部写者提供文件级原子 CAS。所有纯 checkpoint 写点（`confirmStateEnd`、`advanceState`、`prepareFinalize`、`recordCommit` 及其他元数据变更）只写 checkpoint、不安装知识；持久化失败时恢复到写前内存状态并报错，不保留半成功结果。只有知识安装失败或安装后的 checkpoint 发布失败才进入 faulted；安装前 journal 失败只回滚当前提交。`state.json` 的发布是单文件原子替换，只有替换成功后才算发布成功，上层不得先报成功再以发布失败假报失败。
 
 读取和写入可以检查 JSON、字段类型、引用结构、枚举和结果元组等确定性约束，不增加 LLM 自检。普通补丁不能直接改 tagAsso，也不能用理由润色制造拓扑变化。Git 命令尊重用户 hooks、GPG 和全局配置，身份只在单次命令参数中提供，不持久改写用户 Git 配置。
 
