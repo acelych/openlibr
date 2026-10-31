@@ -1,0 +1,251 @@
+export type JsonPrimitive = string | number | boolean | null;
+export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+export interface Source {
+  config: string | null;
+  state: string | null;
+  library: string | null;
+  logs: string | null;
+}
+
+export interface IssueList {
+  issues: string[];
+}
+
+export type LivenessStatus = 'running' | 'stopped' | 'unknown';
+
+export interface Liveness {
+  status: LivenessStatus;
+  pid: number | null;
+  evidence: string;
+  lockHeld: boolean | null;
+}
+
+export type StageStatus = 'pending' | 'active' | 'completed' | 'stopped';
+
+export interface Stage {
+  id: string;
+  label: string;
+  description: string;
+  actions: string[];
+  status: StageStatus;
+  enteredAt: string | null;
+  endedAt: string | null;
+}
+
+export interface EventItem {
+  timestamp: string;
+  event: string;
+  trigger: string | null;
+  activity: string | null;
+  action: string | null;
+  itemId: string | null;
+  invocationId: string | null;
+  level: string;
+  message: string;
+}
+
+export interface Elapsed {
+  state: number | null;
+  action: number | null;
+  item: number | null;
+}
+
+export interface CurrentObservation {
+  itemId?: string | null;
+  invocationId?: string | null;
+  processingStage?: string | null;
+  runtimeStatus?: string | null;
+  stateEnteredAt?: string | null;
+  actionStartedAt?: string | null;
+  itemStartedAt?: string | null;
+  elapsed?: Elapsed | null;
+  complete?: boolean | null;
+  [key: string]: unknown;
+}
+
+export interface Run {
+  runId: string;
+  operation: string | null;
+  status: string | null;
+  activity: string | null;
+  action: string | null;
+  startedAt: string | null;
+  updatedAt: string | null;
+  endedAt: string | null;
+  reason: JsonValue;
+  current: CurrentObservation | null;
+  progress: { [key: string]: JsonValue };
+  checkpointPresent: boolean;
+  historical: boolean;
+}
+
+export interface Counts {
+  facts: number;
+  derived: number;
+  tags: number;
+}
+
+export interface ChangeCounts {
+  added: number;
+  updated: number;
+  deleted: number;
+}
+
+export interface GitInfo {
+  available: boolean;
+  head: string | null;
+  branch: string | null;
+  dirty: boolean | null;
+  error: string | null;
+}
+
+export interface Overview {
+  configuration?: 'missing' | 'ready' | 'invalid';
+  observedAt: string;
+  snapshotId: string | null;
+  source: Source;
+  issues: string[];
+  consistent: boolean;
+  liveness: Liveness;
+  run: Run | null;
+  stages: Stage[];
+  events: EventItem[];
+  counts: Counts | null;
+  changes: ChangeCounts | null;
+  git: GitInfo;
+}
+
+export type ResourceKind = 'fact' | 'derived' | 'tag';
+
+export interface Resource {
+  id: string;
+  kind: ResourceKind;
+  title: string;
+  fields: { [key: string]: JsonValue };
+}
+
+export type ChangeKind = 'fact' | 'derived' | 'tag';
+export type ChangeDirection = 'added' | 'updated' | 'deleted';
+
+export interface Change {
+  id: string;
+  kind: ChangeKind;
+  change: ChangeDirection;
+  title: string;
+  fields: string[];
+  before: Resource | null;
+  after: Resource | null;
+}
+
+export interface Commit {
+  hash: string;
+  shortHash: string;
+  parent: string | null;
+  date: string;
+  subject: string;
+  files: string[];
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface RunsPage extends Page<Run> {}
+
+export interface RunDetail {
+  run: Run;
+  stages: Stage[];
+  events: EventItem[];
+  issues: string[];
+}
+
+export type ChangeBasis = 'iteration' | 'working';
+
+export interface ChangesResponse extends Page<Change> {
+  snapshotId: string | null;
+  basis: ChangeBasis;
+  label: string;
+  available: boolean;
+  reason: string | null;
+  counts: ChangeCounts;
+  patch: string;
+}
+
+export interface GraphNode {
+  id: string;
+  kind: ResourceKind;
+  title: string;
+}
+
+export interface GraphLink {
+  source: string;
+  target: string;
+  relation: string;
+  reason: string | null;
+}
+
+export interface GraphResponse {
+  snapshotId: string | null;
+  nodes: GraphNode[];
+  links: GraphLink[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface ResourceResponse {
+  snapshotId: string | null;
+  resource: Resource;
+}
+
+export interface HistoryResponse extends Page<Commit> {
+  head: string | null;
+}
+
+export interface CommitDetail {
+  commit: Commit;
+  changes: Change[];
+  patch: string;
+}
+
+export type NetworkStatus = 'observed' | 'idle' | 'unavailable';
+
+export interface ProcessInfo {
+  pid: number;
+  parentPid: number | null;
+  name: string;
+  status: string;
+  startedAt: string | null;
+}
+
+export interface ConnectionInfo {
+  pid: number;
+  process: string;
+  local: string;
+  remote: string;
+  state: string;
+}
+
+export interface InterfaceInfo {
+  name: string;
+  state: string;
+  rxBytes: number;
+  txBytes: number;
+  rxRate: number | null;
+  txRate: number | null;
+}
+
+export interface NetworkResponse {
+  observedAt: string;
+  status: NetworkStatus;
+  label: string;
+  liveness: Liveness;
+  processes: ProcessInfo[];
+  connections: ConnectionInfo[];
+  interfaces: InterfaceInfo[];
+  issues: string[];
+  note: string;
+}

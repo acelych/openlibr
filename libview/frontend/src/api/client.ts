@@ -1,0 +1,213 @@
+import type {
+  ChangeBasis,
+  ChangeKind,
+  ChangesResponse,
+  CommitDetail,
+  GraphResponse,
+  HistoryResponse,
+  NetworkResponse,
+  Overview,
+  ResourceResponse,
+  RunDetail,
+  RunsPage,
+} from './types';
+
+const API_BASE = '/api';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export type QueryValue = string | number | boolean | null | undefined;
+export type QueryParams = { [key: string]: QueryValue };
+
+export function buildQuery(params: QueryParams | undefined): string {
+  if (!params) {
+    return '';
+  }
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') {
+      continue;
+    }
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
+
+async function readError(response: Response): Promise<string> {
+  const fallback = `请求失败（HTTP ${response.status}）`;
+  try {
+    const text = await response.text();
+    if (!text) {
+      return fallback;
+    }
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        'error' in parsed &&
+        typeof (parsed as { error: unknown }).error === 'string'
+      ) {
+        return (parsed as { error: string }).error;
+      }
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        'detail' in parsed &&
+        typeof (parsed as { detail: unknown }).detail === 'string'
+      ) {
+        return (parsed as { detail: string }).detail;
+      }
+    } catch {
+      return text.slice(0, 500);
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  params?: QueryParams,
+  signal?: AbortSignal,
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}${buildQuery(params)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw error;
+    }
+    throw new ApiError(
+      0,
+      '无法连接 LibView 监控服务。服务可能未启动或浏览器网络不可达。',
+    );
+  }
+
+  if (!response.ok) {
+    throw new ApiError(response.status, await readError(response));
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError(
+      response.status,
+      'LibView 服务返回了无法解析的 JSON 响应。',
+    );
+  }
+}
+
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError;
+}
+
+export function isExpiredSnapshotError(error: unknown): boolean {
+  return isApiError(error) && error.status === 409;
+}
+
+export function isNotFoundError(error: unknown): boolean {
+  return isApiError(error) && error.status === 404;
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return '未知错误';
+}
+
+export const api = {
+  overview(signal?: AbortSignal): Promise<Overview> {
+    return apiRequest<Overview>('/overview', undefined, signal);
+  },
+
+  runs(
+    params: { offset?: number; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<RunsPage> {
+    return apiRequest<RunsPage>('/runs', params, signal);
+  },
+
+  run(runId: string, signal?: AbortSignal): Promise<RunDetail> {
+    return apiRequest<RunDetail>(
+      `/runs/${encodeURIComponent(runId)}`,
+      undefined,
+      signal,
+    );
+  },
+
+  changes(
+    params: {
+      snapshot: string;
+      basis: ChangeBasis;
+      kind?: ChangeKind | null;
+      offset?: number;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ChangesResponse> {
+    return apiRequest<ChangesResponse>('/changes', params, signal);
+  },
+
+  graph(
+    params: {
+      snapshot?: string | null;
+      version?: string | null;
+      focus?: string | null;
+      offset?: number;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<GraphResponse> {
+    return apiRequest<GraphResponse>('/graph', params, signal);
+  },
+
+  resource(
+    resourceId: string,
+    params: { snapshot?: string | null; version?: string | null },
+    signal?: AbortSignal,
+  ): Promise<ResourceResponse> {
+    return apiRequest<ResourceResponse>(
+      `/resources/${encodeURIComponent(resourceId)}`,
+      params,
+      signal,
+    );
+  },
+
+  history(
+    params: { offset?: number; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<HistoryResponse> {
+    return apiRequest<HistoryResponse>('/history', params, signal);
+  },
+
+  commit(hash: string, signal?: AbortSignal): Promise<CommitDetail> {
+    return apiRequest<CommitDetail>(
+      `/commits/${encodeURIComponent(hash)}`,
+      undefined,
+      signal,
+    );
+  },
+
+  network(signal?: AbortSignal): Promise<NetworkResponse> {
+    return apiRequest<NetworkResponse>('/network', undefined, signal);
+  },
+};

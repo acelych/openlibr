@@ -1,0 +1,616 @@
+"""Read-only configuration, state snapshots and run log observation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import stat
+import threading
+
+from openlibr.config import Config
+from openlibr.logging import RunCheckpointConflict, RunLog
+
+
+TERMINAL_STATUSES = {"succeeded", "incomplete", "failed", "cancelled"}
+STAGES = (
+    {
+        "id": "initialize_experience",
+        "label": "初始化经验",
+        "description": "整理输入事实，再判定暂定标签。",
+        "actions": ["prepare_input", "tag_fact"],
+    },
+    {
+        "id": "question_experiences",
+        "label": "经验质疑",
+        "description": "判断当前事实，提交后由 CLI 返回下一经验。",
+        "actions": ["judge_current"],
+    },
+    {
+        "id": "reorganize_prior",
+        "label": "先验知识重组",
+        "description": "先重组标签，应用后开放派生，再维护内容。",
+        "actions": ["reorganize_tags", "edit_derived"],
+    },
+    {
+        "id": "retag_experiences",
+        "label": "经验再标签化",
+        "description": "先判定派生标签，再判定事实新标签。",
+        "actions": ["tag_derived", "tag_facts"],
+    },
+    {
+        "id": "edit_facts",
+        "label": "事实描述维护",
+        "description": "维护事实共有可编辑描述。",
+        "actions": ["edit_description"],
+    },
+)
+STAGE_INDEX = {stage["id"]: index for index, stage in enumerate(STAGES)}
+
+
+def utcNow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def defaultConfigPath() -> Path:
+    return (Path.home() / ".config" / "openlibr" / "config.json").expanduser().resolve()
+
+
+def _statFingerprint(path: Path) -> tuple:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return ("missing",)
+    except OSError as error:
+        return ("error", type(error).__name__)
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _rejectConstant(value: str):
+    raise ValueError(f"non-JSON numeric constant: {value}")
+
+
+@dataclass
+class ConfigBinding:
+    """One existing OpenLibr configuration, read without creating anything."""
+
+    path: Path
+    config: Config | None
+    error: str | None
+    fingerprint: tuple
+
+    @property
+    def available(self) -> bool:
+        return self.config is not None
+
+    @property
+    def missing(self) -> bool:
+        return self.fingerprint == ("missing",)
+
+    @property
+    def statePath(self) -> Path | None:
+        return None if self.config is None else self.config.getPath("state")
+
+    @property
+    def libraryPath(self) -> Path | None:
+        return None if self.config is None else self.config.getPath("library")
+
+    @property
+    def logsPath(self) -> Path | None:
+        return None if self.config is None else self.config.getPath("logs")
+
+    def source(self) -> dict[str, str | None]:
+        return {
+            "config": str(self.path),
+            "state": None if self.statePath is None else str(self.statePath),
+            "library": None if self.libraryPath is None else str(self.libraryPath),
+            "logs": None if self.logsPath is None else str(self.logsPath),
+        }
+
+    def resolveLogFile(self, value: object) -> Path | None:
+        if self.config is None or not isinstance(value, str) or not value:
+            return None
+        candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.config.configDirectory / candidate
+        return candidate.resolve()
+
+
+def loadConfig(path: str | Path | None, previous: ConfigBinding | None = None) -> ConfigBinding:
+    location = defaultConfigPath() if path is None else Path(path).expanduser().resolve()
+    fingerprint = _statFingerprint(location)
+    if previous is not None and previous.path == location and previous.fingerprint == fingerprint:
+        return previous
+    if fingerprint == ("missing",):
+        return ConfigBinding(location, None, None, fingerprint)
+    try:
+        text = location.read_text(encoding="utf-8")
+        values = json.loads(text, parse_constant=_rejectConstant)
+        config = Config(location, values)
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+        return ConfigBinding(
+            location, None,
+            f"Invalid OpenLibr configuration {location}: {error}",
+            fingerprint,
+        )
+    return ConfigBinding(location, config, None, fingerprint)
+
+
+@dataclass
+class StateObservation:
+    path: Path | None
+    exists: bool
+    snapshot: dict | None
+    error: str | None
+    fingerprint: tuple
+
+    @property
+    def valid(self) -> bool:
+        return self.snapshot is not None
+
+    @property
+    def runId(self) -> str | None:
+        if not self.snapshot:
+            return None
+        value = self.snapshot.get("runId")
+        return value if isinstance(value, str) else None
+
+
+@dataclass
+class _LogIndex:
+    path: Path
+    identity: tuple | None = None
+    fingerprint: tuple | None = None
+    prefix: bytes = b""
+    offset: int = 0
+    events: list[dict] = field(default_factory=list)
+    runId: str | None = None
+    issues: list[str] = field(default_factory=list)
+
+
+def _projectCurrent(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    keys = (
+        "itemId", "invocationId", "processingStage", "runtimeStatus",
+        "stateEnteredAt", "actionStartedAt", "itemStartedAt", "elapsed",
+        "complete", "itemConsumed", "submitted",
+    )
+    return {key: value.get(key) for key in keys}
+
+
+def _projectRun(
+    *, runId: str | None, operation: str | None, status: str | None,
+    activity: str | None, action: str | None, startedAt: str | None,
+    updatedAt: str | None, endedAt: str | None, reason: object,
+    current: object, progress: object, checkpointPresent: bool, historical: bool,
+) -> dict:
+    return {
+        "runId": runId,
+        "operation": operation,
+        "status": status,
+        "activity": activity,
+        "action": action,
+        "startedAt": startedAt,
+        "updatedAt": updatedAt,
+        "endedAt": endedAt,
+        "reason": reason if isinstance(reason, dict) else None,
+        "current": _projectCurrent(current),
+        "progress": progress if isinstance(progress, dict) else {},
+        "checkpointPresent": checkpointPresent,
+        "historical": historical,
+    }
+
+
+class RunReader:
+    """Read RunLog state and append-only logs without taking the run lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._logs: dict[Path, _LogIndex] = {}
+
+    def readState(self, binding: ConfigBinding, previous: StateObservation | None = None) -> StateObservation:
+        path = binding.statePath
+        if path is None:
+            return StateObservation(None, False, None, None, ("none",))
+        fingerprint = _statFingerprint(path)
+        if previous is not None and previous.path == path and previous.fingerprint == fingerprint:
+            return previous
+        if fingerprint == ("missing",):
+            return StateObservation(path, False, None, None, fingerprint)
+        try:
+            snapshot = RunLog.readSnapshot(path)
+            error = None
+        except (RunCheckpointConflict, OSError) as failure:
+            snapshot = None
+            error = str(failure)
+        return StateObservation(path, True, snapshot, error, fingerprint)
+
+    def stateFingerprint(self, binding: ConfigBinding) -> tuple:
+        path = binding.statePath
+        return ("none",) if path is None else _statFingerprint(path)
+
+    def _refresh(self, path: Path) -> _LogIndex:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            index = _LogIndex(path)
+            return index
+        if not stat.S_ISREG(info.st_mode):
+            index = _LogIndex(path, issues=[f"Run log is not a regular file: {path}"])
+            return index
+        fingerprint = (
+            info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+        )
+        identity = (info.st_dev, info.st_ino)
+        index = self._logs.get(path)
+        if index is None:
+            index = _LogIndex(path)
+            self._logs[path] = index
+        reset = (
+            index.identity != identity
+            or index.fingerprint is None
+            or info.st_size < index.offset
+        )
+        try:
+            with path.open("rb") as stream:
+                head = stream.read(64)
+                if not reset and index.prefix and head[:len(index.prefix)] != index.prefix:
+                    reset = True
+                if not reset and index.fingerprint == fingerprint:
+                    return index
+                if reset:
+                    index.identity = identity
+                    index.prefix = head
+                    index.offset = 0
+                    index.events = []
+                    index.runId = None
+                    index.issues = []
+                stream.seek(index.offset)
+                data = stream.read()
+        except OSError as error:
+            index.issues.append(f"Run log is unreadable: {path}: {type(error).__name__}")
+            return index
+        complete = data.rfind(b"\n")
+        if complete < 0:
+            index.fingerprint = fingerprint
+            return index
+        chunk = data[: complete + 1]
+        for number, raw in enumerate(chunk.splitlines(), 1):
+            if not raw.strip():
+                continue
+            try:
+                record = json.loads(raw.decode("utf-8"))
+            except (UnicodeError, ValueError):
+                index.issues.append(f"Run log has an invalid JSON line at byte offset {index.offset}")
+                continue
+            if not isinstance(record, dict):
+                index.issues.append(f"Run log line is not an object at byte offset {index.offset}")
+                continue
+            index.events.append(record)
+            runId = record.get("runId")
+            if index.runId is None and isinstance(runId, str) and runId:
+                index.runId = runId
+        index.offset += len(chunk)
+        index.fingerprint = fingerprint
+        return index
+
+    def logIndex(self, path: Path) -> _LogIndex:
+        with self._lock:
+            return self._refresh(path)
+
+    def _logFiles(self, binding: ConfigBinding) -> list[Path]:
+        directory = binding.logsPath
+        if directory is None:
+            return []
+        try:
+            entries = [entry for entry in os.scandir(directory) if entry.name.endswith(".log")]
+        except OSError:
+            return []
+        paths = []
+        for entry in entries:
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    paths.append(Path(entry.path))
+            except OSError:
+                continue
+        paths.sort(key=lambda item: item.name, reverse=True)
+        return paths
+
+    def _logForRun(self, binding: ConfigBinding, runId: str, state: StateObservation | None = None) -> _LogIndex | None:
+        if state is not None and state.snapshot is not None and state.runId == runId:
+            path = binding.resolveLogFile(state.snapshot.get("logFile"))
+            if path is not None and path.exists():
+                return self.logIndex(path)
+        for path in self._logFiles(binding):
+            index = self.logIndex(path)
+            if index.runId == runId:
+                return index
+        return None
+
+    def _latestIndex(self, binding: ConfigBinding, state: StateObservation) -> _LogIndex | None:
+        if state.snapshot is not None:
+            path = binding.resolveLogFile(state.snapshot.get("logFile"))
+            if path is not None and path.exists():
+                return self.logIndex(path)
+        for path in self._logFiles(binding):
+            return self.logIndex(path)
+        return None
+
+    @staticmethod
+    def _runFromState(snapshot: dict) -> dict:
+        status = snapshot.get("status") if isinstance(snapshot.get("status"), str) else None
+        updatedAt = snapshot.get("updatedAt") if isinstance(snapshot.get("updatedAt"), str) else None
+        checkpoint = snapshot.get("checkpoint")
+        return _projectRun(
+            runId=snapshot.get("runId") if isinstance(snapshot.get("runId"), str) else None,
+            operation=snapshot.get("operation") if isinstance(snapshot.get("operation"), str) else None,
+            status=status,
+            activity=snapshot.get("activity") if isinstance(snapshot.get("activity"), str) else None,
+            action=snapshot.get("action") if isinstance(snapshot.get("action"), str) else None,
+            startedAt=snapshot.get("startedAt") if isinstance(snapshot.get("startedAt"), str) else None,
+            updatedAt=updatedAt,
+            endedAt=updatedAt if status in TERMINAL_STATUSES else None,
+            reason=snapshot.get("reason"),
+            current=snapshot.get("current"),
+            progress=snapshot.get("progress"),
+            checkpointPresent=isinstance(checkpoint, dict),
+            historical=False,
+        )
+
+    @staticmethod
+    def _runFromIndex(index: _LogIndex) -> dict | None:
+        if not index.events:
+            return None
+        firstTimestamp = None
+        status = None
+        activity = None
+        action = None
+        updatedAt = None
+        endedAt = None
+        reason = None
+        current = None
+        progress = None
+        for record in index.events:
+            timestamp = record.get("timestamp")
+            if firstTimestamp is None and isinstance(timestamp, str):
+                firstTimestamp = timestamp
+            data = record.get("data")
+            if not isinstance(data, dict):
+                continue
+            target = data.get("to")
+            if isinstance(target, dict):
+                targetStatus = target.get("status")
+                if isinstance(targetStatus, str):
+                    status = targetStatus
+                    updatedAt = timestamp if isinstance(timestamp, str) else updatedAt
+                    endedAt = updatedAt if targetStatus in TERMINAL_STATUSES else None
+                targetActivity = target.get("activity")
+                if isinstance(targetActivity, str):
+                    activity = targetActivity
+                targetAction = target.get("action")
+                if isinstance(targetAction, str):
+                    action = targetAction
+            if "reason" in data:
+                reason = data.get("reason")
+            if isinstance(data.get("current"), dict):
+                current = data.get("current")
+            if isinstance(data.get("progress"), dict):
+                progress = data.get("progress")
+        return _projectRun(
+            runId=index.runId,
+            operation=None,
+            status=status,
+            activity=activity,
+            action=action,
+            startedAt=firstTimestamp,
+            updatedAt=updatedAt,
+            endedAt=endedAt,
+            reason=reason,
+            current=current,
+            progress=progress,
+            checkpointPresent=False,
+            historical=True,
+        )
+
+    def _stopTerminalTimestamp(self, events: list[dict]) -> str | None:
+        result = None
+        for record in events:
+            data = record.get("data")
+            target = data.get("to") if isinstance(data, dict) else None
+            if isinstance(target, dict) and target.get("status") in TERMINAL_STATUSES:
+                if isinstance(record.get("timestamp"), str):
+                    result = record["timestamp"]
+        return result
+
+    def _stageViews(
+        self, events: list[dict], run: dict, livenessStatus: str | None,
+    ) -> list[dict]:
+        operation = run.get("operation")
+        if operation in {"ask", "chat"}:
+            return []
+        entries: list[tuple[str | None, str, str | None]] = []
+        advanced: dict[str, str | None] = {}
+        finished: dict[str, str | None] = {}
+        for record in events:
+            data = record.get("data")
+            if not isinstance(data, dict):
+                continue
+            timestamp = record.get("timestamp") if isinstance(record.get("timestamp"), str) else None
+            target = data.get("to")
+            target = target if isinstance(target, dict) else {}
+            source = data.get("from")
+            source = source if isinstance(source, dict) else {}
+            toActivity = target.get("activity") if isinstance(target.get("activity"), str) else None
+            fromActivity = source.get("activity") if isinstance(source.get("activity"), str) else None
+            if toActivity in STAGE_INDEX:
+                action = target.get("action") if isinstance(target.get("action"), str) else None
+                entries.append((timestamp, toActivity, action))
+            trigger = data.get("trigger")
+            if (
+                trigger == "state_advanced"
+                and fromActivity in STAGE_INDEX
+                and toActivity in STAGE_INDEX
+                and STAGE_INDEX[toActivity] > STAGE_INDEX[fromActivity]
+            ):
+                advanced.setdefault(fromActivity, timestamp)
+            if trigger == "agent_state_finished":
+                current = data.get("current")
+                if (
+                    isinstance(current, dict)
+                    and current.get("complete") is True
+                    and current.get("runtimeStatus") == "succeeded"
+                ):
+                    activity = (
+                        toActivity if toActivity in STAGE_INDEX
+                        else fromActivity if fromActivity in STAGE_INDEX
+                        else None
+                    )
+                    if activity is not None:
+                        finished.setdefault(activity, timestamp)
+        if (
+            not entries
+            and not advanced
+            and not finished
+            and run.get("activity") not in STAGE_INDEX
+        ):
+            return []
+        currentActivity = run.get("activity")
+        if currentActivity not in STAGE_INDEX:
+            currentActivity = entries[-1][1] if entries else None
+        currentIndex = STAGE_INDEX.get(currentActivity) if currentActivity in STAGE_INDEX else None
+        status = run.get("status")
+        terminal = status in TERMINAL_STATUSES
+        terminalTimestamp = self._stopTerminalTimestamp(events) or run.get("endedAt")
+        views = []
+        for index, definition in enumerate(STAGES):
+            activity = definition["id"]
+            seen = [entry for entry in entries if entry[1] == activity]
+            enteredAt = seen[0][0] if seen else None
+            completed = activity in advanced or activity in finished
+            if completed:
+                stageStatus = "completed"
+            elif index == currentIndex:
+                stageStatus = "stopped" if terminal or livenessStatus == "stopped" else "active"
+            elif seen:
+                stageStatus = "stopped" if terminal or livenessStatus == "stopped" else "pending"
+            else:
+                stageStatus = "pending"
+            endedAt = None
+            if stageStatus == "completed":
+                endedAt = advanced.get(activity) or finished.get(activity)
+                if endedAt is None and terminal:
+                    endedAt = terminalTimestamp
+            elif stageStatus == "stopped":
+                endedAt = terminalTimestamp or run.get("updatedAt")
+            views.append({
+                "id": activity,
+                "label": definition["label"],
+                "description": definition["description"],
+                "actions": list(definition["actions"]),
+                "status": stageStatus,
+                "enteredAt": enteredAt,
+                "endedAt": endedAt,
+            })
+        return views
+
+    @staticmethod
+    def _projectEvent(record: dict) -> dict | None:
+        event = record.get("event")
+        if not isinstance(event, str):
+            return None
+        data = record.get("data")
+        data = data if isinstance(data, dict) else {}
+        target = data.get("to")
+        target = target if isinstance(target, dict) else {}
+        activity = data.get("activity")
+        if not isinstance(activity, str):
+            activity = target.get("activity") if isinstance(target.get("activity"), str) else None
+        action = data.get("action")
+        if not isinstance(action, str):
+            action = target.get("action") if isinstance(target.get("action"), str) else None
+        current = data.get("current")
+        itemId = data.get("itemId") if isinstance(data.get("itemId"), str) else None
+        if itemId is None and isinstance(current, dict):
+            itemId = current.get("itemId") if isinstance(current.get("itemId"), str) else None
+            if itemId is None and isinstance(current.get("lastItemId"), str):
+                itemId = current.get("lastItemId")
+        return {
+            "timestamp": record.get("timestamp") if isinstance(record.get("timestamp"), str) else None,
+            "event": event,
+            "trigger": data.get("trigger") if isinstance(data.get("trigger"), str) else None,
+            "activity": activity,
+            "action": action,
+            "itemId": itemId,
+            "invocationId": record.get("invocationId") if isinstance(record.get("invocationId"), str) else None,
+            "level": record.get("level") if isinstance(record.get("level"), str) else "INFO",
+            "message": record.get("message") if isinstance(record.get("message"), str) else "",
+        }
+
+    def events(self, index: _LogIndex | None, limit: int = 100) -> list[dict]:
+        if index is None:
+            return []
+        projected = []
+        for record in reversed(index.events):
+            event = self._projectEvent(record)
+            if event is not None:
+                projected.append(event)
+                if len(projected) >= limit:
+                    break
+        return projected
+
+    def latestRun(self, binding: ConfigBinding, state: StateObservation) -> dict | None:
+        if state.snapshot is not None:
+            return self._runFromState(state.snapshot)
+        index = self._latestIndex(binding, state)
+        if index is None:
+            return None
+        return self._runFromIndex(index)
+
+    def listRuns(self, binding: ConfigBinding, state: StateObservation) -> list[dict]:
+        runs: dict[str, dict] = {}
+        stateRun = self._runFromState(state.snapshot) if state.snapshot is not None else None
+        if stateRun is not None and stateRun.get("runId"):
+            runs[stateRun["runId"]] = stateRun
+        for path in self._logFiles(binding):
+            index = self.logIndex(path)
+            run = self._runFromIndex(index)
+            if run is None or not run.get("runId"):
+                continue
+            runId = run["runId"]
+            if runId in runs:
+                if stateRun is not None and runId == stateRun.get("runId"):
+                    runs[runId]["historical"] = False
+                continue
+            runs[runId] = run
+        return sorted(
+            runs.values(),
+            key=lambda item: (item.get("startedAt") or "", item.get("runId") or ""),
+            reverse=True,
+        )
+
+    def findRun(
+        self, binding: ConfigBinding, runId: str, state: StateObservation,
+    ) -> tuple[dict | None, _LogIndex | None]:
+        if state.snapshot is not None and state.runId == runId:
+            return self._runFromState(state.snapshot), self._logForRun(binding, runId, state)
+        index = self._logForRun(binding, runId, state)
+        if index is None:
+            return None, None
+        return self._runFromIndex(index), index
+
+    def stages(self, events: list[dict], run: dict, livenessStatus: str | None) -> list[dict]:
+        return self._stageViews(events, run, livenessStatus)
+
+    @staticmethod
+    def issues(index: _LogIndex | None) -> list[str]:
+        return [] if index is None else list(index.issues)

@@ -1,0 +1,334 @@
+# LibView 设计与实现
+
+**状态：设计已获批准，首版已实现。** 本文取代初始接口草稿；HTTP 展示契约见 [API.md](API.md)，启动与验收见 [README.md](README.md)。文中的展示 DTO 属于 LibView，不是 OpenLibr 的业务提交协议。
+
+## 1. 定位与边界
+
+LibView 是 OpenLibr 的独立运行、只读可视化应用，其应用代码全部放在 `./libview/`。经确认补充的两个 OpenLibr 公开只读接口见 4.1。
+
+- **依赖方向：LibView → OpenLibr**。后端直接 import OpenLibr，复用 Config、KnowledgeLibrary、KnowledgeGraph 和经验对象，不复制 JSONL 解析器、资源身份规则或业务控制器。
+- **运行独立**：LibView 与 OpenLibr CLI 是不同进程；任一方启动、退出不要求另一方同时运行。OpenLibr 不导入 LibView，也不用为界面常驻一个 Agent。
+- 浏览器通过 LibView 后端观察本机资源，默认查看 `~/.config/openlibr/config.json` 指向的库，也可在启动时指定另一个已有配置。
+- 本期提供状态、当前任务、变更、知识网络、Git 历史和网络连接视图。不从界面启动、提交、取消或恢复工作流。
+- `state.json` 是观测及恢复资料，不是 LibView 可写的控制接口；controller 仍是业务状态的唯一所有者。
+
+设计基线：`../docs/DESIGN.md` 3.3、3.5、3.6、8；`../docs/DATA.md` 6–7；`../docs/AGENT.md` 1.1。下列五状态直接采用主设计，不重新定义工作流。
+
+## 2. 技术栈
+
+| 层次 | 建议 | 原因 |
+| --- | --- | --- |
+| 前端 | React + TypeScript + Vite | 适合状态驱动页面、图交互和字段差异；单独安装、构建 |
+| 组件与样式 | 普通 CSS / CSS Modules | 实现完整监控台视觉，不额外引入大型 UI 框架 |
+| 状态图、知识图 | React Flow（`@xyflow/react`） | 同一交互库支持节点高亮、缩放、平移、节点详情；业务状态图使用固定布局，知识图使用标签／经验二分布局 |
+| 请求与刷新 | TanStack Query | 周期采样、缓存、暂停、失败保留旧数据；不另设全局状态框架 |
+| 后端 | Python 3.11+、FastAPI、Uvicorn | 与 OpenLibr 同语言、直接使用公开对象；HTTP 接口清晰，部署轻量 |
+| 领域与存储 | 本地安装的 `openlibr` Python 包 | 复用严格解析、图查询、资源分类和历史查询 |
+| 进程与网络 | psutil；Linux 锁信息只读探测 | 观测进程树、启动时间、TCP 连接及宿主机接口计数；权限不足时明确未知 |
+| Git | KnowledgeLibrary 公开历史接口；必要的只读 Git 元数据命令 | 不重写领域历史逻辑；补充提交时间、消息和工作区状态 |
+| 刷新方式 | HTTP 轮询，默认约 2 秒 | 适合现有文件快照，不要求改造 OpenLibr 为事件服务 |
+| 存储与部署 | 不增加数据库；构建后前端由 FastAPI 同源提供 | 数据来自现有文件和 Git；单个 LibView 服务即可使用 |
+| 验证 | pytest、Vitest、必要的 Playwright 页面验收 | 分别验证采样与差异、前端状态映射、实际浏览器交互 |
+
+开发时 Vite 代理 `/api`；运行时 Uvicorn 同源提供前端构建产物和 API。LibView 自己维护 Python/npm 依赖，不把前端依赖加入 OpenLibr 的 pyproject。开发环境可 editable 安装父目录 OpenLibr；不通过修改 `sys.path` 或复制源码接入。
+
+Python 依赖安装到 OpenLibr 当前使用的环境，不为 LibView 创建额外 `.venv`。独立指包职责和进程生命周期独立，不要求另占一份 Python 环境；日常入口为 `libview`。
+
+安装由 `install.sh` 串联环境检查、依赖安装、前端构建和入口验证；`uninstall.sh` 处理所选 Python 环境中的 LibView 及本项目生成物，不卸载共享 OpenLibr 依赖或触碰用户数据。两者均提供只检查的 `--check`，无需创建安装器自身的配置或环境。
+
+本期不引入 WebSocket、消息队列、后台任务系统或额外历史数据库。刷新只在 LibView 自身取样；不向模型请求工作进度。
+
+## 3. 部署与依赖图
+
+```mermaid
+flowchart LR
+    subgraph Browser[浏览器]
+        UI[React 监控台]
+    end
+    subgraph ViewProcess[独立 LibView 服务进程]
+        API[FastAPI HTTP API]
+        Monitor[观测与展示投影]
+        Reader[OpenLibr 公开只读接口]
+        Probe[系统进程与网络探测]
+        UI -->|HTTP 周期刷新／详情查询| API
+        API --> Monitor
+        Monitor --> Reader
+        Monitor --> Probe
+    end
+    subgraph LibrProcess[独立 OpenLibr CLI 进程]
+        Controller[业务控制面]
+        Runtime[Agent／Harness]
+        Controller --> Runtime
+    end
+    subgraph Sources[现有本机资源]
+        ConfigFile[config.json]
+        State[state.json 与状态锁信息]
+        Logs[运行日志]
+        Library[三份 JSONL 与库自身 Git]
+        OS[进程树／TCP 连接／网卡]
+    end
+    Reader --> ConfigFile
+    Monitor -->|只读| State
+    Monitor -->|只读| Logs
+    Reader -->|import KnowledgeLibrary／KnowledgeGraph| Library
+    Probe --> OS
+    Probe -->|核对所有权| State
+    Controller -->|写入| State
+    Controller -->|记录| Logs
+    Controller -->|安装与提交| Library
+    Runtime --> OS
+```
+
+浏览器不直接读取文件或 import Python。LibView 中的 OpenLibr 对象只表示读取到的快照，不是正在运行的 controller 对象；两个进程之间不共享 Python 内存。
+
+## 4. 后端职责类图
+
+```mermaid
+classDiagram
+    class MonitorService {
+        +observe() MonitorSnapshot
+        +readRun(runId) RunView
+        +readChanges(basis) ChangeView
+    }
+    class RunReader {
+        +readState() StateObservation
+        +readEvents(runId) EventView[]
+        +listRuns() RunSummary[]
+    }
+    class LibraryReader {
+        +readGraph(snapshot) KnowledgeGraph
+        +readResource(id, version) ResourceView
+        +readHistory(target, cursor) HistoryView
+        +compare(before, after) ChangeView
+    }
+    class SystemProbe {
+        +observeOwner(statePath, pid) LivenessView
+        +observeConnections(owner) NetworkView
+    }
+    class Config {
+        <<OpenLibr existing>>
+        +getPath(name)
+    }
+    class KnowledgeLibrary {
+        <<OpenLibr existing>>
+        +load(source)
+        +contents()
+        +parseContents(contents)
+        +compareContents(before, after, visible)
+        +readVersion(commit)
+        +history(target, limit, startCommit, visible)
+        +resolveCommit(hash)
+    }
+    class KnowledgeGraph {
+        <<OpenLibr existing>>
+        +getAllTags()
+        +getExperiences()
+        +getResource(id)
+    }
+    class RunLog {
+        <<OpenLibr existing>>
+        +readSnapshot(path)
+    }
+    MonitorService --> RunReader
+    MonitorService --> LibraryReader
+    MonitorService --> SystemProbe
+    RunReader --> Config : resource paths
+    RunReader --> RunLog : public snapshot reader
+    LibraryReader --> Config : library path
+    LibraryReader --> KnowledgeLibrary : public read methods
+    KnowledgeLibrary --> KnowledgeGraph : parses snapshot
+    LibraryReader --> KnowledgeGraph : public queries
+```
+
+`MonitorSnapshot` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象、checkpoint schema 或状态机。LibView 不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口。
+
+配置读取必须避免 `Config.load()` 在配置缺失时创建文件的副作用：读取已有配置后使用公开构造及校验；不存在时显示“尚未配置”，不初始化 OpenLibr。同样不为监控而创建库、状态文件或锁文件。
+
+### 4.1 已补充的公开只读接口
+
+代码核对发现的两处公开能力缺口已按评审方案补齐：
+
+| 缺口 | 实现 |
+| --- | --- |
+| state/checkpoint digest 校验原本在 logging 的私有实现中 | `RunLog.readSnapshot(path)` 复用封套／版本／digest 校验，返回观测资料或具体错误；不创建 RunLog 运行、不取得写锁，不执行 controller 恢复校验 |
+| 任意两快照的领域变更汇总原本只有 KnowledgeLibrary 私有实现 | `KnowledgeLibrary.compareContents(before, after, *, visible=None)` 复用严格解析及现有变更定义；LibView 再补字段前后值展示，不复制“对象是否发生更新”的领域规则 |
+
+两项都是公开读接口，不新增领域对象或控制协议。readSnapshot 不存在时返回 None；只接受普通 UTF-8 文件及整数 schemaVersion=1，拒绝非法 JSON、非有限数字常量和失配 digest。运行恢复共用读取实现，并保留旧观测状态缺省版本字段的兼容路径。
+
+另一个实际成本是 `KnowledgeLibrary.load()` 会加载并预留全历史资源 id：因此当前采样不反复调用 load。有 checkpoint 时直接 `parseContents()`；无 checkpoint 时在 LibView 做三份普通 UTF-8 文件的稳定字节采集，**仍只交给 OpenLibr 解析**，不自行逐行解析 JSONL。历史页面按需创建并缓存 KnowledgeLibrary 实例，历史读取失败只影响历史区，不阻断当前状态与已取得的图。
+
+## 5. 状态图与页面语义
+
+### 5.1 业务状态图
+
+```mermaid
+stateDiagram-v2
+    [*] --> initialize_experience
+    state "初始化经验" as initialize_experience
+    state "经验质疑" as question_experiences
+    state "先验知识重组" as reorganize_prior
+    state "经验再标签化" as retag_experiences
+    state "事实描述维护" as edit_facts
+    initialize_experience : prepare_input → tag_fact
+    question_experiences : judge_current；同一 Agent 内部循环
+    reorganize_prior : reorganize_tags → edit_derived
+    retag_experiences : tag_derived → tag_facts
+    edit_facts : edit_description
+    initialize_experience --> question_experiences : 工作完成且 Agent 正常结束
+    question_experiences --> reorganize_prior : 队列清空、工作完成且 Agent 正常结束
+    reorganize_prior --> retag_experiences : 重组及内容维护完成且 Agent 正常结束
+    retag_experiences --> edit_facts : 两类关联应用且 Agent 正常结束
+    edit_facts --> [*] : 描述维护完成且 Agent 正常结束
+```
+
+最后一条边表示业务状态工作结束，不表示整轮已经成功。Git 收尾用独立的 finalizing 执行描述展示，不增加业务节点；只有 Git 版本确认或确认无变化后才显示整轮 succeeded。失败、取消或未完成时保留最后节点及停止原因，不画一条虚构的后续成功路径。
+
+节点颜色：已确认完成／当前活跃／停止位置／未到达。点选节点展示其 action、处理对象、状态及阶段计时、invocation、已消费任务事件。完成依据完成与推进日志，不凭节点顺序猜测。同状态换 action 或处理下一经验时不新增 Agent 节点。
+
+### 5.2 必须分开的三个维度
+
+| 维度 | 数据及显示 |
+| --- | --- |
+| 当前是否仍在执行 | `running / stopped / unknown`；结合状态锁实际持有者、进程身份与启动时间核对，展示判定依据 |
+| 业务走到哪里 | `activity + action + current`；高亮状态图与对象，单独列出等待 Agent、消费结果、推进等处理情况 |
+| 本轮如何结束 | 原始 `status`：initializing、running、finalizing、succeeded、incomplete、failed、cancelled；与活性判断并列 |
+
+残留的 `status=running`、文件存在、修改时间新或 PID 存在都不能独立证明仍在执行。无法核对锁持有者、PID 复用或权限不足时显示“未知／无法确认”；确认停止且 checkpoint 尚在时显示“已停止，保留恢复现场”，不自动恢复。
+
+Linux 下只读 `/proc/locks`，按锁文件设备号／inode 核对持有 PID，再结合 psutil 的进程身份、创建时间及配置匹配取样；**不以试抢 flock 的方式探测**。锁与 state 的发布不是原子操作，取样期间不匹配时只能报告过渡／未知。其他平台或命名空间不可见时明确降低观测能力，不承诺跨平台同等强度的活性结论。
+
+成功后 `state.json` 会清除：当前活性与最后一次运行分开显示，从持久日志恢复最后结果。现有日志不保存所有入口元数据，例如 operation；历史资料缺失时明确未知，不从 activity 推断 add 或 ask。目录／配置缺失是正常的“暂无 OpenLibr 数据”，不进入 issues 或采样过渡；配置出现后自动识别。没有状态且没有日志时显示空闲／暂无运行记录，不报错；损坏或不可读的来源仍报出具体问题。可确认是 `ask` 时展示其 `compose_answer`，`chat` 展示调用执行信息，不强行套五状态。
+
+## 6. 一次刷新时序与一致性
+
+```mermaid
+sequenceDiagram
+    participant B as 浏览器
+    participant M as MonitorService
+    participant R as RunReader
+    participant L as LibraryReader
+    participant O as OpenLibr 公共接口
+    participant S as SystemProbe
+    B->>M: GET 当前观测快照
+    M->>R: 读取 state 与增量日志
+    R-->>M: 快照、revision、runId、checkpoint 校验结果
+    M->>S: 核对实际运行所有权及关联连接
+    S-->>M: 活性证据、网络采样或未知原因
+    M->>L: 取得同一观测来源的知识图
+    L->>O: parseContents / contents / readVersion
+    O-->>L: KnowledgeGraph
+    L-->>M: 计数、图索引、变更摘要
+    M->>R: 再核对 state revision／runId
+    R-->>M: 一致或采样期间发生变化
+    M-->>B: 带来源、时间、一致性及局部错误的展示快照
+    opt 用户选择资源或历史提交
+        B->>M: 请求详情
+        M->>L: 查询对应快照／提交的对象与差异
+        L->>O: getResource / history / readVersion
+        O-->>L: 公开领域对象
+        L-->>M: 详情展示投影
+        M-->>B: 详情与版本来源
+    end
+```
+
+- 有有效 checkpoint 时，以 `checkpoint.knowledge` 为最近确认持久化的知识快照，交 `KnowledgeLibrary.parseContents()` 构图；`baseKnowledge` 为本轮前基线。经公开读接口校验 digest、版本，并核对 checkpoint.libraryRoot 与配置库位置一致；LibView 只核验观测来源，不执行恢复。无法校验则不采用该来源展示已确认知识，仍可展示独立日志与系统观测。
+- `checkpoint.pending` 非空时标注“提交安装／确认中”（不是寻找另一个 journal 文件）；不把 pending 候选当已完成修改。磁盘与确认快照不一致时同时说明差异，不以磁盘覆盖 checkpoint。
+- 无 checkpoint 时，通过 KnowledgeLibrary 读取三文件并严格解析；检查读取前后的文件身份／元数据与 HEAD，检测到变化则该采样不宣称一致。此检查不等于跨文件事务保证。
+- state revision／runId 在取样时变化则本次标注过渡，保留上次有效数据，等待下一次轮询；不阻塞 OpenLibr，不循环抢锁。
+- 缓存按来源版本、文件身份／变化及 Git HEAD 失效；日志增量读取并处理文件替换。文件未变化时复用已解析 state，不每两秒解码包含完整知识文本的大 checkpoint；发生变化时才重新读取及验证。避免每 2 秒重新 load 整个历史、重建全图或扫描全部提交。
+- 首屏只取图计数、当前项及变更摘要；知识图、资源正文、完整 diff 和历史按需加载并分页。展示范围必须标明，不能把窗口内数量当全库数量。
+
+当前处理对象绑定实际发布的 `current.itemId`，状态／阶段／对象计时绑定 `stateEnteredAt`、`actionStartedAt`、`itemStartedAt`；不照搬旧示例的 `factId`。LibView 不重算 controller 的 `stateComplete`／`stateEndConfirmed`，只展示已发布的完成、消费与推进事件。
+
+## 7. 变更、Git 与两种“网络”
+
+### 7.1 变更的比较基线
+
+| 视图 | 比较对象 | 页面标签 |
+| --- | --- | --- |
+| 当前工作流修改 | checkpoint.baseKnowledge → checkpoint.knowledge | 本轮已确认修改，尚未必提交 Git |
+| 库工作区修改 | Git HEAD → 当前稳定读取快照 | 未提交工作区差异，不自动归因于本轮 |
+| 已完成运行 | 若本次在线观测确已取得对应提交凭据，则比较该提交及父提交；否则不可确定 | 有凭据才显示本轮提交，否则显示关联未知 |
+| 历史提交 | 所选 commit 的父提交 → commit | 该提交变更 |
+
+没有可核实的运行—提交对应关系时，单独显示“最近提交”，不称为本轮成果。无 Git 的首次库也可依 checkpoint 基线比较；基线不可读则显示不可比较，不把所有现有资源算新增。
+
+**现有持久日志没有 runId → Git commit 的可靠映射。** LibView 关闭期间已经完成的运行，通常不能事后精确关联到某提交；时间接近不算证明。本期接受此限制，不为此新增数据库或承诺完整运行变更归档。在线采集的映射也只在能读到并核对 commit marker 时成立，不能保证赶在 checkpoint 删除前观测到。
+
+以稳定资源 id 匹配前后对象，显示新增／更新／删除；区分事实、派生、标签。更新细分共有描述、派生正文、标签名称、关联新增／解除／关系或理由变化；同 id 改名仍是更新。可展开前后内容。初期只报告确定的字段变更，不调用模型生成“修改总结”。
+
+Git 历史复用 `history()` 与 `readVersion()`；提交消息、时间、分支、dirty 等缺少公开方法的元数据，在 LibraryReader 内执行固定参数的只读 Git 命令补齐，不调用私有 `_git`。只查看该知识库的 Git，先核实仓库根，不误读父目录的源码历史。指定提交用 `resolveCommit()` 校验；历史图不 checkout。
+
+### 7.2 知识网络
+
+直接从 `KnowledgeGraph.getAllTags()`、`getExperiences()`、`getResource()` 与经验的公开 `tagAssociations` 构造展示数据。标签与经验是二分关联；事实、派生以不同节点样式区分，边可查看 relation 与 reason。不在 LibView 复制图索引或领域关联校验规则。
+
+支持点击当前经验定位其标签邻域，按标签／类型筛选，选择历史版本查看当时图；标题、字段和图数据都带同一快照来源。大图先显示邻域，提供继续展开和范围标记。
+
+### 7.3 运行时网络
+
+- 展示已确认的 OpenLibr 进程及后代的 TCP/TCP6 连接、远端地址、连接状态、观测时间。
+- 宿主机网卡是否启用、收发计数／采样速率与进程连接分开展示；宿主机流量不标为 OpenLibr 专属流量。
+- 网卡可用、TCP 已连接、模型 API 请求成功是三个不同事实。当前日志没有可靠 HTTP 请求级埋点，本期不伪造模型 API 延迟、成功率、token 吞吐或“网络正常”。
+- 不读取凭据或抓取 payload；psutil 权限不足、沙箱网络命名空间不可见或平台不支持时明确“无法观测”，不显示零连接代表健康。
+
+## 8. 页面组织
+
+1. **总览**：当前活性、执行结果、业务状态图、action 与处理对象、状态／阶段／对象计时、已查／待查／标记计数、实时事件。
+2. **修改**：本轮确认修改与工作区差异分区，按事实／派生／标签筛选，查看字段前后值和关联变化。
+3. **知识网络**：二分图、搜索、邻域展开、资源详情、当前／历史快照来源。
+4. **Git 历史**：提交列表、父提交、消息与时间、对象变更、选中提交的字段差异及文本 diff。
+5. **网络与进程**：关联进程树、TCP 连接、宿主机网卡及采样速率、观测能力说明。
+
+顶栏始终保留当前监控配置、当前运行活性、最后采样时间、刷新／暂停。查看历史运行时加明显“历史”标识，历史状态图不覆盖顶栏的当前活性。服务断连时保留上次数据并标记过期，不继续展示为实时。
+
+LibView 是面向人的本机查看器，不是 Agent 的知识入口。人类查看完整知识图不会改变 controller 对工作中 Agent 的派生读取授权，也不把可视化内容注入 Agent 上下文。
+
+## 9. 工程结构与 HTTP 边界
+
+```text
+libview/
+├── DESIGN.md
+├── README.md                 # 安装、启动、验收及观测边界
+├── API.md                    # 前后端 HTTP 展示契约
+├── install.sh                # 环境检查、安装与前端构建
+├── uninstall.sh              # 卸载 LibView 与清理生成物
+├── backend/
+│   ├── pyproject.toml        # libview + FastAPI/psutil，依赖 openlibr
+│   ├── libview/
+│   │   ├── app.py            # HTTP、静态构建产物及启动参数
+│   │   ├── monitor.py        # 一次采样、来源一致性与展示投影
+│   │   ├── runs.py           # 只读 state／日志
+│   │   ├── library.py        # OpenLibr 图、历史和差异读取
+│   │   └── system.py         # 只读进程／锁所有权／网络采样
+│   └── tests/
+└── frontend/
+    ├── package.json
+    ├── src/                  # React 页面、图、展示类型与样式
+    └── tests/
+```
+
+API 按读取成本分开，不把全图、正文与历史塞进每次刷新：
+
+| API | 用途 |
+| --- | --- |
+| `GET /api/overview` | 当前活性、当前／最后运行、状态、进度、变更计数、来源与局部错误 |
+| `GET /api/runs`、`/api/runs/{runId}` | 分页运行列表及指定运行的阶段和事件 |
+| `GET /api/changes` | 指定本轮／工作区／提交基线的对象差异，分页 |
+| `GET /api/graph`、`/api/resources/{id}` | 指定快照或版本的图邻域与资源详情 |
+| `GET /api/history`、`/api/commits/{hash}` | 分页提交历史与提交差异 |
+| `GET /api/network` | 当前活性证据所关联的进程与网络采样 |
+
+接口必须显式传递快照／版本来源，版本失效返回 409，不能拿上一轮的 id 偷换成当前正文。字段及分页格式见 API.md。本期一个服务绑定一个配置；切换库通过启动参数，浏览器不传任意文件路径。
+
+## 10. 实现后的验收边界
+
+- 静止库、真实运行中、运行成功后 state 清理、强制终止残留 running、失败留 checkpoint、配置不存在／损坏均正确展示。
+- 五状态与 action、内部质疑循环、同状态 invocation 保持一致；ask/chat 不虚构更新状态。
+- 采样期间 state 变更、pending journal、JSONL 安装中间态、Git HEAD 外移不误报成功或完整快照。
+- graph 与计数来自 OpenLibr 严格解析；非法 JSONL 报错，不跳过。改名保留身份；新增、更新、删除与关联差异有针对性断言。
+- 实际验收库 `.agents/add-live-20261031-glm53/` 可只读用于历史与图展示验证；运行中与崩溃场景用隔离夹具，不改历史证据或用户库。
+- 网络空闲、权限不足、socket 存在与 provider HTTP 成功明确区分；浏览器断连显示过期。
+- 观测前后核对配置、三 JSONL、Git HEAD、index、checkpoint、锁文件未被 LibView 修改。两个进程可分别启动、退出。
+
+已按“Python 依赖 OpenLibr、进程独立、HTTP 向浏览器提供展示投影”的边界实现并完成定向验收；不据此宣称新的跨文件原子性或完整运行归档能力。
