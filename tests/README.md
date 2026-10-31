@@ -70,6 +70,18 @@ pytest --collect-only -q -m "e2e and fake_model"
   `--strict-markers`；`tests/conftest.py` 在收集时拒绝未分类、多边界、e2e 缺少
   驱动标签，以及非 e2e 携带驱动标签的节点。
 
+统一安装管理入口 `scripts/setup.sh` 的定向验证：
+
+```bash
+python -m pytest -q tests/test_installation.py
+# 在仓库根目录执行 LibView 安装测试（未安装开发包时显式指定源码路径）：
+PYTHONPATH="$PWD:$PWD/libview/backend" python -m pytest -q libview/backend/tests/test_installation.py
+```
+
+根目录用例覆盖英文安装／卸载组件脚本、交互入口、真实 Git 祖先关系、未知版本、
+修改工作树与成功／失败回执；LibView 用例覆盖构建、全范围预检查、缺失依赖安装与逆序卸载。
+它们均为 integration，使用替身 pip、隔离 HOME，不修改宿主机实际软件包。
+
 ## 数量基线（移除会话总时限时的历史收集结果，不代表当前数量或执行通过）
 
 ```text

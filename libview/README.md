@@ -19,7 +19,7 @@ OpenLibr 的本机只读监控台。前端与观测服务独立运行，Python �
 LibView 与 OpenLibr 共用当前 Python 环境，不另建项目虚拟环境。以下命令从 **OpenLibr 仓库根目录** 执行：
 
 ```bash
-./libview/install.sh
+./scripts/setup.sh --component all
 libview
 ```
 
@@ -28,10 +28,10 @@ libview
 仅检查环境、不安装：
 
 ```bash
-./libview/install.sh --check
+./scripts/setup.sh --component all --check
 ```
 
-默认使用当前 PATH 中的 `python`（找不到时使用 `python3`）。需要指定已有解释器时使用 `./libview/install.sh --python /path/to/python`，或设置 `PYTHON`。脚本不创建虚拟环境，不自动使用 sudo，不改动 PATH；命令目录不在 PATH 时会打印实际启动路径。
+统一英文交互入口见 [安装管理说明](../README.md#installation-manager)，直接运行默认管理 OpenLibr 和 LibView 两者。默认使用当前 PATH 中的 `python`（找不到时使用 `python3`），可传 `--python /path/to/python` 或设置 `PYTHON`。两者均未安装时自动安装，已有安装时显示当前与上次安装的 commit 关系，选择更新、重装或卸载，并在更新／重装时补装缺失的组件。已有 OpenLibr 时可用 `--component libview` 只管理 LibView；缺少 OpenLibr 时会先安装它。脚本不创建虚拟环境，不自动使用 sudo；OpenLibr 按需接入 shell PATH，LibView 命令不在 PATH 时打印实际启动路径。
 
 打开 **http://127.0.0.1:8765**。默认读取 `~/.config/openlibr/config.json`；目录或配置不存在时显示正常的“暂无 OpenLibr 数据”，不报错、不创建它。配置出现后会在后续采样中自动识别；已配置但尚无知识文件、日志或 state 时也按空库／无记录展示。损坏、不可读或无效的配置仍显示具体问题。
 
@@ -52,12 +52,12 @@ libview --config /absolute/path/to/config.json --port 8765
 先结束运行中的 LibView（前台服务用 Ctrl+C），再执行：
 
 ```bash
-./libview/uninstall.sh
+./scripts/setup.sh --component libview --action uninstall
 ```
 
 卸载当前 Python 环境中的 `libview` 包，清理本项目的前端依赖、构建／覆盖率／Vite 目录和后端打包元数据。保留 OpenLibr、共享 Python 依赖、源码、配置、知识库、日志和 checkpoint。无需 Node.js 或 npm 也可卸载；重复卸载可安全清理残留输出。
 
-`./libview/uninstall.sh --check` 只检查并列出卸载范围。若安装时指定了 Python，卸载也用同一 `--python /path/to/python`；脚本只处理所选环境，不搜索其他环境中的安装。两个脚本均可从其他工作目录通过绝对路径执行。
+加上 `--check` 只检查并列出卸载范围。完整卸载两者使用 `./scripts/setup.sh --component all --action uninstall`。若安装时指定了 Python，卸载也用同一 `--python /path/to/python`；脚本只处理所选环境，不搜索其他环境中的安装。统一入口可从其他工作目录通过绝对路径执行。
 
 ### 前端开发
 

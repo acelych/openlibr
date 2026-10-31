@@ -29,19 +29,20 @@ def checkout(tmp_path):
     (root / "openlibr/config.py").write_text("# source\n")
     for target in (root / "pyproject.toml", backend / "pyproject.toml", frontend / "package.json", frontend / "package-lock.json"):
         target.write_text("{}\n")
-    for name in ("install.sh", "uninstall.sh"):
-        shutil.copyfile(SCRIPTS / name, view / name)
+    shutil.copytree(SCRIPTS.parent / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     tools = tmp_path / "tools"
     tools.mkdir()
     log = tmp_path / "commands.jsonl"
     interpreter = tools / "chosen-python"
     interpreter.write_text(f"#!{sys.executable}\n" + '''
-import json, os, pathlib, sys
+import json, os, pathlib, sys, sysconfig
 args = sys.argv[1:]
 if args[:2] == ["-m", "pip"]:
     with open(os.environ["COMMAND_LOG"], "a") as stream:
         stream.write(json.dumps(["pip", *args[2:]]) + "\\n")
     if args[2:4] == ["show", "libview"] and os.environ.get("PACKAGE_MISSING"):
+        sys.exit(1)
+    if args[2:4] == ["show", "openlibr"] and os.environ.get("OPENLIBR_MISSING"):
         sys.exit(1)
     if args[2] == "install" and os.environ.get("PIP_FAIL"):
         sys.exit(9)
@@ -53,6 +54,15 @@ elif args[0] == "-c":
         print(os.environ["TOOLS_DIR"])
     else:
         exec(code)
+elif args == ["-"] or args[0].endswith("setup.py"):
+    original = sysconfig.get_path
+    sysconfig.get_path = lambda name, *a, **kw: os.environ["TOOLS_DIR"] if name == "scripts" else original(name, *a, **kw)
+    if args == ["-"]:
+        exec(sys.stdin.read(), {"__name__": "__main__"})
+    else:
+        import runpy
+        sys.argv = args
+        runpy.run_path(args[0], run_name="__main__")
 else:
     sys.exit(99)
 ''')
@@ -79,21 +89,25 @@ else:
     node = tools / "node"
     node.write_text('#!/bin/sh\nif [ "$1" = "-e" ] && [ -n "${OLD_NODE:-}" ]; then exit 1; fi\nprintf "v24.0.0\\n"\n')
     node.chmod(0o755)
-    for name in ("git", "libview"):
+    for name in ("git", "libview", "openlibr"):
         path = tools / name
         path.write_text("#!/bin/sh\nexit 0\n")
         path.chmod(0o755)
     for name in ("dirname", "rm"):
         (tools / name).symlink_to(shutil.which(name))
-    env = {**os.environ, "PATH": str(tools), "COMMAND_LOG": str(log), "TOOLS_DIR": str(tools), "PYTHON": str(interpreter)}
-    for key in ("OLD_PYTHON", "OLD_NODE", "NPM_FAIL", "PIP_FAIL", "PACKAGE_MISSING"):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**os.environ, "PATH": str(tools), "COMMAND_LOG": str(log), "TOOLS_DIR": str(tools),
+           "PYTHON": str(interpreter), "HOME": str(home), "PYTHONPATH": str(SCRIPTS.parent)}
+    for key in ("OLD_PYTHON", "OLD_NODE", "NPM_FAIL", "PIP_FAIL", "PACKAGE_MISSING", "OPENLIBR_MISSING"):
         env.pop(key, None)
     return root, view, tools, log, env
 
 
 def invoke(checkout, script, *args, **overrides):
     root, view, tools, log, env = checkout
-    return subprocess.run(["/bin/bash", str(view / script), *args],
+    script = {"install.sh": "install-libview.sh", "uninstall.sh": "uninstall-libview.sh"}.get(script, script)
+    return subprocess.run(["/bin/bash", str(root / "scripts" / script), *args],
         cwd=root.parent, env={**env, **overrides}, text=True, capture_output=True)
 
 
@@ -120,7 +134,7 @@ def test_install_from_other_directory_handles_spaces_and_builds(checkout):
     result = invoke(checkout, "install.sh")
     assert result.returncode == 0, result.stderr
     calls = commands(checkout)
-    assert ["pip", "install", "-e", str(root), "-e", str(view / "backend")] in calls
+    assert ["pip", "install", "-e", str(view / "backend")] in calls
     assert ["npm", "--prefix", str(view / "frontend"), "ci", "--include=dev"] in calls
     assert ["npm", "--prefix", str(view / "frontend"), "run", "build"] in calls
     assert (view / "frontend/dist/index.html").is_file()
@@ -140,7 +154,7 @@ def test_missing_build_tool_stops_before_install(checkout):
     (checkout[2] / "npm").unlink()
     result = invoke(checkout, "install.sh")
     assert result.returncode != 0
-    assert "未找到 npm" in result.stderr
+    assert "Tool not found: npm" in result.stderr
     assert not any(call[:2] == ["pip", "install"] for call in commands(checkout))
 
 
@@ -148,8 +162,8 @@ def test_missing_build_tool_stops_before_install(checkout):
 def test_package_manager_failure_is_not_reported_as_success(checkout, flag):
     result = invoke(checkout, "install.sh", **{flag: "1"})
     assert result.returncode != 0
-    assert "安装失败" in result.stderr
-    assert "安装完成" not in result.stdout
+    assert "Installation failed" in result.stderr
+    assert "Installation complete" not in result.stdout
     assert not (checkout[1] / "frontend/dist/index.html").exists()
 
 
@@ -171,7 +185,7 @@ def test_uninstall_cleans_only_libview_outputs_without_node(checkout, missing):
     assert (["pip", "uninstall", "-y", "libview"] in calls) is not missing
     assert not any("openlibr" in call for call in calls)
     assert (root / "openlibr/config.py").exists()
-    assert (view / "install.sh").exists()
+    assert (root / "scripts/setup.sh").exists()
     assert (knowledge / "fact.jsonl").read_text() == "keep knowledge"
     assert not (view / "frontend/node_modules").exists()
     assert not (view / "frontend/dist").exists()
@@ -182,5 +196,56 @@ def test_uninstall_cleans_only_libview_outputs_without_node(checkout, missing):
 def test_bad_arguments_fail_before_commands(checkout, script):
     result = invoke(checkout, script, "--python")
     assert result.returncode != 0
-    assert "缺少解释器路径" in result.stderr
+    assert "requires an interpreter path" in result.stderr
     assert commands(checkout) == []
+
+
+@pytest.mark.parametrize("scope", [(), ("--component", "libview")])
+def test_manager_first_libview_install_includes_missing_openlibr(checkout, scope):
+    root, view, tools = checkout[:3]
+    result = invoke(checkout, "setup.sh", *scope,
+                    PACKAGE_MISSING="1", OPENLIBR_MISSING="1")
+    assert result.returncode == 0, result.stderr
+    if not scope:
+        assert "openlibr: not installed" in result.stdout
+    assert "libview: not installed" in result.stdout
+    calls = commands(checkout)
+    core_install = ["pip", "install", "-e", str(root)]
+    view_install = ["pip", "install", "-e", str(view / "backend")]
+    assert calls.index(core_install) < calls.index(view_install)
+    records = json.loads((tools / ".openlibr-installation.json").read_text())
+    assert set(records) == {"openlibr", "libview"}
+
+
+def test_manager_default_scope_installs_libview_when_openlibr_already_exists(checkout):
+    root, view = checkout[:2]
+    result = invoke(checkout, "setup.sh", "--action", "reinstall", PACKAGE_MISSING="1")
+    assert result.returncode == 0, result.stderr
+    assert "openlibr: installed" in result.stdout
+    assert "libview: not installed" in result.stdout
+    calls = commands(checkout)
+    assert ["pip", "install", "-e", str(root)] in calls
+    assert ["pip", "install", "-e", str(view / "backend")] in calls
+
+
+def test_manager_preflights_both_before_installing_either(checkout):
+    (checkout[2] / "npm").unlink()
+    result = invoke(checkout, "setup.sh", "--component", "all", "--action", "install")
+    assert result.returncode != 0
+    assert "Tool not found: npm" in result.stderr
+    assert not any(call[:2] == ["pip", "install"] for call in commands(checkout))
+    assert not (checkout[2] / ".openlibr-installation.json").exists()
+
+
+def test_manager_uninstalls_in_reverse_dependency_order_without_build_tools(checkout):
+    root, view, tools = checkout[:3]
+    record = {"source": str(root), "commit": None, "dirty": None}
+    receipt = tools / ".openlibr-installation.json"
+    receipt.write_text(json.dumps({"openlibr": record, "libview": record}))
+    for tool in ("node", "npm", "git"):
+        (tools / tool).unlink()
+    result = invoke(checkout, "setup.sh", "--action", "uninstall")
+    assert result.returncode == 0, result.stderr
+    uninstalls = [call for call in commands(checkout) if call[:2] == ["pip", "uninstall"]]
+    assert uninstalls == [["pip", "uninstall", "-y", "libview"], ["pip", "uninstall", "-y", "openlibr"]]
+    assert json.loads(receipt.read_text()) == {}

@@ -2,79 +2,80 @@
 
 事实优先的经验知识库，通过 CLI 提交、整理和检索知识。工作流与数据设计从 [docs/DESIGN.md](docs/DESIGN.md) 开始阅读。
 
-## 安装
+## Installation manager
 
-在仓库根目录执行：
-
-```bash
-./install.sh
-```
-
-脚本使用当前 Python 环境，不创建额外虚拟环境：
-
-1. 检查 Python 3.11+、pip、Git；探测 OpenCode 及 bwrap 的版本。
-2. 从本仓库 editable 安装 `openlibr` 及 Python 依赖。
-3. 通过现有 `Config.load()` 初始化 `~/.config/openlibr/config.json`。已有文件只读取、校验，保留原文；无效配置明确报错，不自动覆盖或迁移。
-4. 验证 `openlibr` 命令。PATH 已就绪时不改 shell；否则生成 `~/.local/bin/openlibr` 入口，按 Bash／Zsh／POSIX 登录 shell 接入对应启动文件。
-
-路径未就绪时，脚本会打印当前终端需加载的文件，例如 `. ~/.bashrc`；也可以打开新终端。安装脚本不能直接修改父终端的环境。不支持自动接入的 shell 会显示实际入口位置及需要加入 PATH 的目录。
-
-然后直接使用：
+Run from the repository root:
 
 ```bash
-openlibr --help
-openlibr config
+./scripts/setup.sh
 ```
 
-仅检查环境：
+The English-language manager uses the current Python environment (Python 3.11+), without creating a virtual environment. By default it manages **both OpenLibr and LibView** and displays the installation status of each. If neither is installed, it installs both automatically. If either is already installed, it displays the checkout commit, the last successfully installed commits and their relationships, then offers **update, reinstall, uninstall or exit**. Missing components are installed when update or reinstall is selected.
+
+Select the scope with `--component all` (default), `--component openlibr`, or `--component libview`. LibView setup also installs OpenLibr if missing; uninstalling both removes LibView first. OpenLibr-only uninstallation is rejected while LibView is installed. Managing LibView requires Node.js 20.19+ and npm for installation/build; OpenLibr-only setup does not require them.
+
+### Versions and actions
+
+Git ancestry determines whether the checkout is newer, older or diverged; commit hashes are not ordered numerically or by date. **Update installs the current local checkout; it does not fetch or pull.** It accepts the same commit or a descendant of the installed commit. Downgrades, diverged histories and unknown installations require an explicit reinstall selection.
+
+`--action install` also acts as an explicit reinstall when the selected component is already installed.
+
+Installation is editable: source edits take effect immediately. The receipt records the commit and working-tree modified flag at the last successful setup, not an immutable copy of the application. Modified files are reported separately and are not represented by the commit hash. Installations made outside this manager have an unknown installed commit until successfully reinstalled here.
+
+Receipts are stored in `.openlibr-installation.json` in the selected Python environment's scripts directory. Each component is recorded after successful installation/build/entry validation; a failed operation does not advance its receipt. Operations across components are not transactional.
+
+For unattended use, select an action explicitly. An installed application with no interactive input fails rather than choosing an action:
 
 ```bash
-./install.sh --check
+./scripts/setup.sh --action status
+./scripts/setup.sh --action install
+./scripts/setup.sh --action update
+./scripts/setup.sh --action reinstall
+./scripts/setup.sh --component all --action uninstall
 ```
 
-选择一个已有 Python 环境：
+Check requirements without changing packages, configuration, shell files or receipts:
 
 ```bash
-./install.sh --python /path/to/python
+./scripts/setup.sh --check
+./scripts/setup.sh --component all --check
+./scripts/setup.sh --action uninstall --check
 ```
 
-也可设置 `PYTHON`。脚本支持从任意工作目录通过绝对路径执行；不自动使用 sudo，不复制一份 Python 环境。安装到受系统管理而禁止 pip 写入的环境时，会保留 pip 的具体错误并停止，需要使用允许安装的现有环境。
+Use `--python /path/to/python` or `PYTHON` to select an existing environment, including when uninstalling. The script supports absolute invocation paths from any directory. It does not use sudo, create another Python environment or change Git configuration. A package-manager failure stops setup with its error.
 
-### 配置与 Agent 就绪状态
+### Configuration and Agent readiness
 
-首次安装只创建基础配置，权限为 0600；知识库、会话、日志和 state 按实际操作创建，不初始化空 Git 提交。默认知识库位置为 `~/.config/openlibr/library`。
+OpenLibr setup checks Python, pip and Git, probes OpenCode/bwrap, installs the package in editable mode, initializes configuration through `Config.load()` and validates the command. Existing configuration is preserved and validated; invalid configuration fails without replacement or migration.
 
-**程序安装成功与 Agent 环境就绪分开报告。** 确定性 CLI 不要求运行模型；Agent 工作流目前要求已验证的 OpenCode 1.19.4，以及 Linux 沙箱所需的 bwrap。缺少这些设施时脚本仍可安装程序，但会明确报告 Agent 环境未就绪。
+The default configuration is `~/.config/openlibr/config.json` (0600); knowledge defaults to `~/.config/openlibr/library`. Knowledge, sessions, logs and state are created on demand, without an empty Git commit. If `openlibr` is missing from PATH, setup creates an owned launcher in `~/.local/bin` and configures Bash/Zsh/POSIX shell startup. Open a new terminal or source the printed startup file; a child script cannot change the parent terminal environment.
 
-模型的 provider、网关和认证由 OpenCode 管理。OpenLibr 的沙箱仍须能读取获授权的原生配置、认证及插件；仅创建基础配置不会完成这些投影。当前沙箱装配至少要求显式 `harnesses.opencode.model` 或 `paths.opencodeConfig`，不能把两者均为空当成完整可运行的 Agent 配置。安装器会提示此项，不硬编码某个模型，不改写原生认证。具体执行边界见 [docs/AGENT.md](docs/AGENT.md)。
+**Application installation and Agent readiness are reported separately.** Deterministic CLI commands do not need a model. Agent workflows require the verified OpenCode 1.19.4 and bwrap on Linux, plus an explicit `harnesses.opencode.model` or `paths.opencodeConfig` for sandbox assembly. OpenCode manages provider, gateway and authentication; authorized native configuration, authentication and plugins must be available inside the sandbox. See [docs/AGENT.md](docs/AGENT.md).
 
-## 卸载
+### Uninstall
 
-结束运行中的相关进程后，在仓库根目录执行：
+Stop related processes, then use the same manager:
 
 ```bash
-./uninstall.sh
+./scripts/setup.sh
+# Select Uninstall, or use:
+./scripts/setup.sh --action uninstall
+# To uninstall only OpenLibr (after removing LibView):
+./scripts/setup.sh --component openlibr --action uninstall
 ```
 
-脚本卸载所选 Python 环境中的 `openlibr` 包，并移除属于该环境、由本安装器生成的用户入口。保留配置、知识库、Git 历史、日志、checkpoint、源码与共享 Python 依赖。用户目录仍有其他命令时保留共享 PATH；否则只移除安装器标记的准确 PATH 片段，不删除其他 shell 设置。
-
-```bash
-./uninstall.sh --check
-./uninstall.sh --python /path/to/python
-```
-
-卸载应选择安装时使用的解释器。它不搜索／卸载其他环境，也不删除其他环境对应的用户入口。已有配置和知识库保留，因此以后重新安装可继续使用。
+Uninstallation removes the selected environment's package and its owned launcher, preserving configuration, knowledge, Git history, logs, checkpoints, source and shared Python dependencies. Shared PATH settings remain while other user commands exist. It does not search other Python environments. LibView uninstallation also removes its generated frontend/build directories in this checkout.
 
 ## LibView
 
 可选的独立可视化监控台位于 [libview/](libview/README.md)：
 
 ```bash
-./libview/install.sh
+./scripts/setup.sh --component all
 libview
 ```
 
-本机打开 http://127.0.0.1:8765，其他电脑打开 `http://服务器IP:8765`（默认监听所有 IPv4 网卡）。LibView 依赖 OpenLibr，但运行进程独立；完整卸载两者时先执行 `./libview/uninstall.sh`，再执行根目录的 `./uninstall.sh`。
+本机打开 http://127.0.0.1:8765，其他电脑打开 `http://服务器IP:8765`（默认监听所有 IPv4 网卡）。LibView 依赖 OpenLibr，但运行进程独立；完整卸载使用 `./scripts/setup.sh --component all --action uninstall`。
 
 ## 脚本验证
 

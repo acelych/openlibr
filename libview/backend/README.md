@@ -6,7 +6,7 @@ configuration, state, logs, library JSONL or library Git repository.
 
 ## Install
 
-From the repository root, run `./libview/install.sh`. It checks Python/pip,
+From the repository root, run `./scripts/setup.sh --component all`. It checks Python/pip,
 Node/npm and Git, installs into the existing Python environment and builds the
 frontend. `--check` performs only preflight; `--python /path/to/python` selects
 an existing interpreter. See [the application README](../README.md).
@@ -61,6 +61,7 @@ python -m pytest -m unit
 Tests use isolated temporary configs, libraries and logs. The acceptance library
 under `.agents/` can also be opened read-only with the CLI.
 
-`../uninstall.sh` removes LibView and its generated frontend files, leaving
+From the repository root, `./scripts/setup.sh --component libview --action uninstall`
+removes LibView and its generated frontend files, leaving
 OpenLibr, shared Python dependencies and user data intact. Use the same Python
 environment as for installation. No Node/npm is needed for removal.

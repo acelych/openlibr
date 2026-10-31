@@ -36,7 +36,7 @@ Python 依赖安装到 OpenLibr 当前使用的环境，不为 LibView 创建额
 
 服务默认监听 `0.0.0.0:8765`，同时接受本机回环地址和服务器各 IPv4 网卡地址上的连接；浏览器使用 `127.0.0.1` 或服务器实际 IP。`--host`／`--port` 可覆盖默认值，指定 `--host 127.0.0.1` 时仅本机可访问。
 
-安装由 `install.sh` 串联环境检查、依赖安装、前端构建和入口验证；`uninstall.sh` 处理所选 Python 环境中的 LibView 及本项目生成物，不卸载共享 OpenLibr 依赖或触碰用户数据。两者均提供只检查的 `--check`，无需创建安装器自身的配置或环境。
+安装管理统一由仓库 `scripts/setup.sh` 提供英文交互入口，支持 `--component openlibr|libview|all`、显式 `--action` 和无副作用 `--check`。未安装时自动安装；已有安装时比较 checkout 与所选 Python 环境中安装回执的 commit 祖先关系，选择更新、重装或卸载。回执在各组件成功后原子写入该环境 scripts 目录的 `.openlibr-installation.json`，记录源码路径、commit 和工作树修改标记；editable 安装不构成不可变源码快照。内部组件脚本串联环境检查、依赖安装、前端构建和入口验证；单独卸载 LibView 不卸载共享 OpenLibr 或触碰用户数据，完整卸载按依赖逆序。安装器不创建额外 Python 环境。
 
 本期不引入 WebSocket、消息队列、后台任务系统或额外历史数据库。刷新只在 LibView 自身取样；不向模型请求工作进度。
 
@@ -293,8 +293,6 @@ libview/
 ├── DESIGN.md
 ├── README.md                 # 安装、启动、验收及观测边界
 ├── API.md                    # 前后端 HTTP 展示契约
-├── install.sh                # 环境检查、安装与前端构建
-├── uninstall.sh              # 卸载 LibView 与清理生成物
 ├── backend/
 │   ├── pyproject.toml        # libview + FastAPI/psutil，依赖 openlibr
 │   ├── libview/

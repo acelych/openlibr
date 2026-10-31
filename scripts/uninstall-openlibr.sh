@@ -1,40 +1,40 @@
 #!/usr/bin/env bash
 # Uninstall the application; never delete OpenLibr configuration or knowledge.
 set -Eeuo pipefail
-trap 'printf "OpenLibr 卸载失败（第 %s 行），请检查上方错误。\n" "$LINENO" >&2' ERR
+trap 'printf "OpenLibr uninstallation failed at line %s; see the error above.\n" "$LINENO" >&2' ERR
 PYTHON_BIN="${PYTHON:-}"
 CHECK_ONLY=false
 usage() {
-    printf '%s\n' '用法：./uninstall.sh [--check] [--python /path/to/python]' \
-        '  --check   仅检查所选 Python 环境并显示范围，不执行卸载' \
-        '  --python  使用安装时选择的 Python 环境'
+    printf '%s\n' 'Usage: scripts/setup.sh --action uninstall [--check] [--python /path/to/python]' \
+        '  --check   Show scope without uninstalling' \
+        '  --python  Select the Python environment used for installation'
 }
-fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
     case "$1" in
         --check) CHECK_ONLY=true; shift ;;
-        --python) (($# >= 2)) || fail '--python 缺少解释器路径'; PYTHON_BIN="$2"; shift 2 ;;
+        --python) (($# >= 2)) || fail '--python requires an interpreter path'; PYTHON_BIN="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        *) usage >&2; fail "未知参数：$1" ;;
+        *) usage >&2; fail "Unknown argument: $1" ;;
     esac
 done
 if [[ -z "$PYTHON_BIN" ]]; then
     if command -v python >/dev/null 2>&1; then PYTHON_BIN=python;
     elif command -v python3 >/dev/null 2>&1; then PYTHON_BIN=python3;
-    else fail '请指定安装时使用的 Python 解释器'; fi
+    else fail 'Select the Python interpreter used for installation'; fi
 fi
-command -v "$PYTHON_BIN" >/dev/null 2>&1 || fail "找不到 Python：$PYTHON_BIN"
-"$PYTHON_BIN" -m pip --version || fail '所选 Python 环境没有可用的 pip'
-printf '卸载范围：所选 Python 环境中的 openlibr 包，以及本安装器生成的用户命令入口。\n'
-printf '保留 ~/.config/openlibr、知识库、日志、checkpoint、源码和共享依赖。\n'
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || fail "Python not found: $PYTHON_BIN"
+"$PYTHON_BIN" -m pip --version || fail 'pip is unavailable in the selected environment'
+printf 'Scope: openlibr in the selected Python environment and installer-owned launchers.\n'
+printf 'Preserving configuration, knowledge, logs, checkpoints, source and shared dependencies.\n'
 if [[ "$CHECK_ONLY" == true ]]; then
-    printf '检查完成；未卸载或修改任何文件。\n'
+    printf 'Checks complete; no files or packages changed.\n'
     exit 0
 fi
 if "$PYTHON_BIN" -m pip show openlibr >/dev/null 2>&1; then
     "$PYTHON_BIN" -m pip uninstall -y openlibr
 else
-    printf '所选环境未安装 OpenLibr，检查安装器留下的入口。\n'
+    printf 'OpenLibr is not installed; checking for leftover launchers.\n'
 fi
 "$PYTHON_BIN" - <<'PY'
 import os
@@ -54,7 +54,7 @@ if launcher.is_file() and not launcher.is_symlink():
     try:
         if launcher.read_text(encoding="utf-8") == expected:
             launcher.unlink()
-            print("已移除安装器入口：" + str(launcher))
+            print("Removed installer launcher: " + str(launcher))
     except UnicodeError:
         pass
 
@@ -82,8 +82,8 @@ if not shared:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        print("已移除安装器 PATH 段：" + str(rc))
+        print("Removed installer PATH block: " + str(rc))
 else:
-    print("用户命令目录仍有其他入口，保留共享 PATH 设置。")
-print("OpenLibr 卸载完成，用户配置与知识数据未删除。")
+    print("Other commands remain in the user bin directory; preserving shared PATH settings.")
+print("OpenLibr uninstalled; configuration and knowledge preserved.")
 PY

@@ -22,8 +22,7 @@ def installation(tmp_path):
     (root / "openlibr").mkdir()
     (root / "openlibr/config.py").write_text("# source marker\n")
     (root / "pyproject.toml").write_text("# project marker\n")
-    for name in ("install.sh", "uninstall.sh"):
-        shutil.copyfile(ROOT / name, root / name)
+    shutil.copytree(ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     home = tmp_path / "home with spaces"
     home.mkdir()
     (home / ".bashrc").write_text("# user settings\nexport USER_SENTINEL=preserved\n")
@@ -50,10 +49,15 @@ elif args[0] == "-c":
     if os.environ.get("OLD_PYTHON") and "version_info" in args[1]:
         sys.exit(1)
     exec(args[1])
-elif args == ["-"]:
+elif args == ["-"] or args[0].endswith("setup.py"):
     original = sysconfig.get_path
     sysconfig.get_path = lambda name, *a, **kw: os.environ["SCRIPTS_DIR"] if name == "scripts" else original(name, *a, **kw)
-    exec(sys.stdin.read(), {"__name__": "__main__"})
+    if args == ["-"]:
+        exec(sys.stdin.read(), {"__name__": "__main__"})
+    else:
+        import runpy
+        sys.argv = args
+        runpy.run_path(args[0], run_name="__main__")
 else:
     sys.exit(99)
 ''')
@@ -63,7 +67,8 @@ else:
     git.write_text('#!/bin/sh\nprintf "git version fixture\\n"\n')
     git.chmod(0o755)
     env = {**os.environ, "HOME": str(home), "SHELL": "/bin/bash", "PATH": str(tools),
-           "PYTHON": str(python), "PIP_LOG": str(log), "SCRIPTS_DIR": str(scripts)}
+           "PYTHON": str(python), "PIP_LOG": str(log), "SCRIPTS_DIR": str(scripts),
+           "PYTHONPATH": str(ROOT)}
     for key in ("OLD_PYTHON", "PIP_FAIL", "PACKAGE_MISSING", "ZDOTDIR"):
         env.pop(key, None)
     return root, home, scripts, tools, log, env
@@ -71,7 +76,8 @@ else:
 
 def invoke(fixture, script, *args, **overrides):
     root, _, _, _, _, env = fixture
-    return subprocess.run(["/bin/bash", str(root / script), *args], cwd=root.parent,
+    script = {"install.sh": "install-openlibr.sh", "uninstall.sh": "uninstall-openlibr.sh"}.get(script, script)
+    return subprocess.run(["/bin/bash", str(root / "scripts" / script), *args], cwd=root.parent,
                           env={**env, **overrides}, text=True, capture_output=True)
 
 
@@ -110,7 +116,7 @@ def test_install_initializes_config_and_new_shell_finds_command(installation):
     assert shell.returncode == 0, shell.stderr
     assert str(launcher) in shell.stdout
     assert "OpenLibr fixture entry" in shell.stdout
-    assert "Agent 配置待补充" in result.stdout
+    assert "Agent configuration incomplete" in result.stdout
 
 
 def test_existing_config_and_shell_settings_survive_repeat_install(installation):
@@ -146,7 +152,7 @@ def test_command_already_on_path_needs_no_shell_changes(installation):
     original = (home / ".bashrc").read_bytes()
     result = invoke(installation, "install.sh", PATH=f"{scripts}:{tools}")
     assert result.returncode == 0, result.stderr
-    assert "PATH 已能找到" in result.stdout
+    assert "already on PATH" in result.stdout
     assert not (home / ".local").exists()
     assert (home / ".bashrc").read_bytes() == original
 
@@ -206,7 +212,7 @@ def test_unowned_launcher_is_never_overwritten(installation):
     launcher.write_text("user-owned command")
     result = invoke(installation, "install.sh")
     assert result.returncode != 0
-    assert "不覆盖" in result.stderr
+    assert "Refusing to overwrite" in result.stderr
     assert launcher.read_text() == "user-owned command"
 
 
@@ -215,7 +221,7 @@ def test_failed_install_does_not_initialize_home_or_report_success(installation,
     home = installation[1]
     result = invoke(installation, "install.sh", **{flag: "1"})
     assert result.returncode != 0
-    assert "安装完成" not in result.stdout
+    assert "Installation complete" not in result.stdout
     assert not (home / ".config").exists()
     assert not (home / ".local").exists()
 
@@ -224,5 +230,140 @@ def test_failed_install_does_not_initialize_home_or_report_success(installation,
 def test_missing_python_argument_fails_without_side_effects(installation, script):
     result = invoke(installation, script, "--python")
     assert result.returncode != 0
-    assert "缺少解释器路径" in result.stderr
+    assert "requires an interpreter path" in result.stderr
     assert calls(installation) == []
+
+
+def setup(fixture, *args, input="", **overrides):
+    root, _, _, _, _, env = fixture
+    return subprocess.run(["/bin/bash", str(root / "scripts/setup.sh"), "--component", "openlibr", *args],
+                          cwd=root.parent, env={**env, **overrides}, input=input,
+                          text=True, capture_output=True)
+
+
+def receipt(fixture):
+    return fixture[2] / ".openlibr-installation.json"
+
+
+def git_commit(fixture, text):
+    root, _, _, tools = fixture[:4]
+    (tools / "git").unlink(missing_ok=True)
+    (tools / "git").symlink_to(shutil.which("git"))
+    def git(*args):
+        return subprocess.run([shutil.which("git"), "-C", str(root), *args],
+                              check=True, text=True, capture_output=True).stdout.strip()
+    if not (root / ".git").exists():
+        git("init")
+    (root / "version.txt").write_text(text)
+    git("add", ".")
+    git("-c", "user.name=Installer Test", "-c", "user.email=installer@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-m", text)
+    return git("rev-parse", "HEAD")
+
+
+def test_first_setup_installs_and_records_real_commit(installation):
+    commit = git_commit(installation, "initial")
+    result = setup(installation, PACKAGE_MISSING="1")
+    assert result.returncode == 0, result.stderr
+    assert "First setup: installing automatically" in result.stdout
+    record = json.loads(receipt(installation).read_text())["openlibr"]
+    assert record == {"source": str(installation[0]), "commit": commit, "dirty": False}
+    assert ["install", "-e", str(installation[0])] in calls(installation)
+
+
+def test_menu_exit_and_eof_do_not_change_installation(installation):
+    for answer in ("4\n", ""):
+        result = setup(installation, input=answer)
+        assert result.returncode == (0 if answer else 1)
+    assert not receipt(installation).exists()
+    assert not any(call[0] in {"install", "uninstall"} for call in calls(installation))
+
+
+def test_update_compares_history_and_records_new_commit(installation):
+    old = git_commit(installation, "initial")
+    assert setup(installation, "--action", "install").returncode == 0
+    new = git_commit(installation, "newer")
+    result = setup(installation, input="1\n")
+    assert result.returncode == 0, result.stderr
+    assert "checkout is newer (update available)" in result.stdout
+    assert old in result.stdout and new in result.stdout
+    assert json.loads(receipt(installation).read_text())["openlibr"]["commit"] == new
+    result = setup(installation, "--action", "status")
+    assert result.returncode == 0 and "same commit" in result.stdout
+
+
+def test_unknown_installation_requires_explicit_reinstall(installation):
+    result = setup(installation, "--action", "update")
+    assert result.returncode != 0
+    assert "Cannot update" in result.stderr
+    assert not any(call[0] == "install" for call in calls(installation))
+    result = setup(installation, input="2\n")
+    assert result.returncode == 0, result.stderr
+    assert receipt(installation).exists()
+
+
+def test_check_does_not_write_receipt_or_config(installation):
+    result = setup(installation, "--check")
+    assert result.returncode == 0, result.stderr
+    assert not receipt(installation).exists()
+    assert not (installation[1] / ".config").exists()
+    assert not any(call[0] in {"install", "uninstall"} for call in calls(installation))
+
+
+def test_failure_does_not_advance_receipt(installation):
+    git_commit(installation, "initial")
+    assert setup(installation, "--action", "install").returncode == 0
+    before = receipt(installation).read_bytes()
+    git_commit(installation, "newer")
+    result = setup(installation, "--action", "update", PIP_FAIL="1")
+    assert result.returncode != 0
+    assert "Setup complete" not in result.stdout
+    assert receipt(installation).read_bytes() == before
+
+
+def test_uninstall_refuses_to_break_libview_dependency(installation):
+    result = setup(installation, "--action", "uninstall")
+    assert result.returncode != 0
+    assert "LibView depends on OpenLibr" in result.stderr
+    assert not any(call[0] == "uninstall" for call in calls(installation))
+
+
+@pytest.mark.parametrize("history", ["older", "diverged", "unavailable"])
+def test_update_rejects_downgrade_divergence_and_missing_history(installation, history):
+    initial = git_commit(installation, "initial")
+    newer = git_commit(installation, "newer")
+    record = {"source": str(installation[0]), "commit": newer, "dirty": False}
+    if history == "unavailable":
+        record["commit"] = "f" * 40
+    else:
+        subprocess.run([shutil.which("git"), "-C", str(installation[0]),
+                        "checkout", "--detach", initial], check=True, capture_output=True)
+        if history == "diverged":
+            git_commit(installation, "different branch")
+    receipt(installation).write_text(json.dumps({"openlibr": record}))
+    before = receipt(installation).read_bytes()
+    result = setup(installation, "--action", "update")
+    assert result.returncode != 0
+    assert {"older": "downgrade", "diverged": "diverged histories",
+            "unavailable": "absent from local history"}[history] in result.stderr
+    assert receipt(installation).read_bytes() == before
+    assert not any(call[0] == "install" for call in calls(installation))
+
+
+def test_modified_checkout_is_reported_and_recorded(installation):
+    commit = git_commit(installation, "initial")
+    (installation[0] / "version.txt").write_text("uncommitted changes")
+    result = setup(installation, "--action", "install")
+    assert result.returncode == 0, result.stderr
+    assert "Working tree: modified" in result.stdout
+    assert "Selected action: reinstall" in result.stdout
+    record = json.loads(receipt(installation).read_text())["openlibr"]
+    assert record["commit"] == commit and record["dirty"] is True
+
+
+def test_invalid_receipt_fails_before_installation(installation):
+    receipt(installation).write_text('{"openlibr":{"source":"somewhere","commit":123}}')
+    result = setup(installation, "--action", "install")
+    assert result.returncode != 0
+    assert "Invalid installation receipt" in result.stderr
+    assert not any(call[0] == "install" for call in calls(installation))
