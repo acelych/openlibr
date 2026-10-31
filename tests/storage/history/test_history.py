@@ -628,3 +628,27 @@ def test_orphan_becoming_hidden_only_is_updated_not_deleted(tmp_path):
     assert records[1]["changes"] == [{
         "kind": "tag", "id": orphan.id, "name": "shared", "change": "created",
     }]
+
+
+def test_compare_contents_matches_history_for_the_same_transition(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    tag = library.graph.createTag("旧名")
+    addFact(
+        library, "f",
+        tag=TagAssociation(tag, RelationType.Association, "r"),
+    )
+    commit(library, "c1")
+    before = library.contents()
+
+    library.graph.renameTag(tag.id, "新名")
+    addDerived(library, "d")
+    library.save()
+    after = library.contents()
+    commit(library, "c2")
+
+    expected = library.history(limit=1)[0]["changes"]
+    assert expected == [
+        {"kind": "experience", "id": "d", "change": "created"},
+        {"kind": "tag", "id": tag.id, "name": "新名", "change": "updated"},
+    ]
+    assert KnowledgeLibrary.compareContents(before, after) == expected

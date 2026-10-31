@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging as std_logging
 import os
+import stat
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
@@ -131,6 +132,16 @@ class RunLog:
     def open(cls, config: Config, operation: str, *, checkpointKey: str | None = None) -> "RunLog":
         """Construct a scope; acquire resources only when entering it."""
         return cls(config, operation, checkpointKey=checkpointKey)
+
+    @classmethod
+    def readSnapshot(cls, path: str | Path) -> dict | None:
+        """Read one published state snapshot without creating or locking anything.
+
+        The observation envelope, ``schemaVersion`` and ``checkpointDigest`` are
+        validated. A missing file returns None; damaged or unsupported files
+        raise ``RunCheckpointConflict``. Controller restore is not performed.
+        """
+        return cls._readSnapshot(Path(path), requireVersion=True)
 
     @property
     def state(self) -> dict:
@@ -416,17 +427,37 @@ class RunLog:
                 temporary.unlink(missing_ok=True)
 
     def _read_previous_state(self) -> None:
+        self._previous = self._readSnapshot(self.stateFile, requireVersion=False)
+
+    @staticmethod
+    def _readSnapshot(path: Path, *, requireVersion: bool) -> dict | None:
+        def rejectConstant(value: str):
+            raise ValueError(f"Non-JSON numeric constant: {value}")
+
         try:
-            text = self.stateFile.read_text(encoding="utf-8")
+            info = path.lstat()
         except FileNotFoundError:
-            self._previous = None
-            return
+            return None
+        except OSError as error:
+            raise RunCheckpointConflict(
+                "Existing run state is unreadable; refusing to overwrite it"
+            ) from error
+        if not stat.S_ISREG(info.st_mode):
+            label = "symlink" if stat.S_ISLNK(info.st_mode) else "non-regular file"
+            raise RunCheckpointConflict(
+                f"Existing run state is a {label}, not a regular file; "
+                "refusing to overwrite it"
+            )
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
         except (OSError, UnicodeError) as error:
             raise RunCheckpointConflict(
                 "Existing run state is unreadable; refusing to overwrite it"
             ) from error
         try:
-            previous = json.loads(text)
+            previous = json.loads(text, parse_constant=rejectConstant)
         except ValueError as error:
             raise RunCheckpointConflict(
                 "Existing run state is damaged; refusing to overwrite it"
@@ -434,6 +465,16 @@ class RunLog:
         if not isinstance(previous, dict):
             raise RunCheckpointConflict(
                 "Existing run state is not an object; refusing to overwrite it"
+            )
+        version = previous.get("schemaVersion", _UNSET)
+        if version is _UNSET:
+            if requireVersion:
+                raise RunCheckpointConflict(
+                    "Existing run state has no schemaVersion; refusing to overwrite it"
+                )
+        elif type(version) is not int or version != 1:
+            raise RunCheckpointConflict(
+                "Existing run state version is unsupported; refusing to overwrite it"
             )
         checkpoint = previous.get("checkpoint")
         if checkpoint is not None:
@@ -445,7 +486,7 @@ class RunLog:
                 raise RunCheckpointConflict(
                     "Existing run checkpoint digest is invalid; refusing to overwrite it"
                 )
-        self._previous = previous
+        return previous
 
     def _record_previous_state(self):
         previous = self._previous or {}

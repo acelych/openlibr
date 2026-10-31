@@ -325,6 +325,62 @@ def test_resource_ids_uses_the_same_strict_parse_as_reload(tmp_path):
     assert library.resourceIds(reloaded.contents()) == {"tag-1", "f", "d"}
 
 
+def test_compare_contents_reports_created_updated_deleted_and_tag_changes():
+    """Unit: snapshot comparison uses the same change definitions as history."""
+    before = _snapshot(
+        [{"tag-1": {"name": "旧名"}}],
+        [{"f": _associated_fact_body("F", [
+            {"tag": "tag-1", "relation": "Association", "reason": "r"},
+        ])}],
+        [{"d": _derived_body("D")}],
+    )
+    after = _snapshot(
+        [{"tag-1": {"name": "新名"}}, {"tag-2": {"name": "new"}}],
+        [{"f": _associated_fact_body("F", [
+            {"tag": "tag-2", "relation": "Dependency", "reason": "r2"},
+        ])}, {"f2": _associated_fact_body("F2")}],
+        [],
+    )
+
+    assert KnowledgeLibrary.compareContents(before, after) == [
+        {"kind": "experience", "id": "d", "change": "deleted"},
+        {"kind": "experience", "id": "f", "change": "updated"},
+        {"kind": "experience", "id": "f2", "change": "created"},
+        {"kind": "tag", "id": "tag-1", "name": "新名", "change": "updated"},
+        {"kind": "tag", "id": "tag-2", "name": "new", "change": "created"},
+    ]
+    assert KnowledgeLibrary.compareContents(after, after) == []
+
+
+def test_compare_contents_honors_visible_and_rejects_invalid_input():
+    """Unit: comparison reuses strict parsing, visibility and input checks."""
+    before = _snapshot(
+        [{"tag-shared": {"name": "shared"}}],
+        [],
+        [{"secret": {**_derived_body("Secret"), "tagAsso": [
+            {"tag": "tag-shared", "relation": "Association", "reason": "hidden"},
+        ]}}],
+    )
+    after = _snapshot(
+        [{"tag-shared": {"name": "renamed"}}],
+        [],
+        [{"secret": {**_derived_body("Secret 2"), "tagAsso": [
+            {"tag": "tag-shared", "relation": "Association", "reason": "hidden"},
+        ]}}],
+    )
+    visible = lambda experience: experience.id != "secret"
+    assert KnowledgeLibrary.compareContents(before, after, visible=visible) == []
+
+    with pytest.raises(TypeError, match="callable"):
+        KnowledgeLibrary.compareContents(before, after, visible=True)
+    with pytest.raises(ValueError, match="exactly the three"):
+        KnowledgeLibrary.compareContents({"tag.jsonl": ""}, after)
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        KnowledgeLibrary.compareContents(
+            after, {**after, "fact.jsonl": "not JSON\n"},
+        )
+
+
 @pytest.mark.parametrize("contents,message", [
     ({"tag.jsonl": "", "fact.jsonl": ""}, "exactly the three"),
     ({**{"tag.jsonl": "", "fact.jsonl": "", "deriv.jsonl": ""}, "extra": ""},

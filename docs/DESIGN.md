@@ -957,6 +957,10 @@ state.json 的发布是单文件原子替换：先在同目录写临时文件、
 
 RunLog.open(config, operation, *, checkpointKey=None) 构造上下文管理器，进入时取得运行锁并发布 initializing 执行描述；遗留 checkpoint 的 key 与本次不同或已断损时抛出 RunCheckpointConflict，不覆盖。logger(owner, invocationId=None) 返回运行绑定的 LoggerAdapter；publish(status, *, activity, action, current, progress, reason, trigger) 发布完整快照，其中 trigger 必填，其他关键字参数默认为 None。checkpointKey 返回本次请求标识；setCheckpoint(dict|None) 持久化业务 checkpoint 并立即发布快照；previousCheckpoint／checkpoint 返回独立副本。finish(outcome, reason=None) 请求结束并以 finalizing 描述收尾，退出作用域时才发布结束描述；未请求结果记为 incomplete，KeyboardInterrupt 记为 cancelled，其他异常记为 failed。state 返回最后成功发布快照的独立副本。记录故障抛出 RunLogError，保留诊断快照并释放锁。调用方负责业务条件与资源回收，publish 不执行 graph 操作，Git 收尾也不进入 RunLog。
 
+只读观测接口 `RunLog.readSnapshot(path) -> dict | None` 不创建运行作用域、不取得运行锁，也不创建、改写或删除任何文件或资源；路径不存在返回 None。它只校验观测封套和 checkpointDigest：路径必须是普通 UTF-8 文件，符号链接、非普通文件、不可读文本、截断或非法 JSON、非对象顶层、缺失或不为整数 1 的 `schemaVersion`（bool 也拒绝），以及 checkpoint 非对象或 digest 不符都抛出 RunCheckpointConflict。合法的旧观测状态若缺少 `schemaVersion`，运行恢复入口可继续把它当作旧运行信息处理，但该状态不是当前版本，readSnapshot 不把它当作合法观测快照。该接口不执行 controller.restore，不解释 checkpoint 的业务字段。
+
+`KnowledgeLibrary.compareContents(before, after, *, visible=None) -> list[dict]` 用 `parseContents` 构建两个独立只读图，并复用 `history` 使用的 `_changesBetween` 变更定义；返回与历史同形的 `kind=experience/tag`、`change=created/updated/deleted` 记录，标签记录带 `name`，`visible` 过滤隐藏派生。它是纯函数，不读写文件、不生成 id，也不改变当前 graph 或历史状态。
+
 run.logger 返回的适配器显式绑定 runId／invocationId，可以传入服务线程使用；普通 logging.getLogger 不会自动写入该运行文件。每次日志与快照发布由进程内锁串行执行，避免全局 logger 状态把不同运行混在一起。记录设施不根据工具文本切换业务活动，也不把文本当作有效回执。
 
 ### 8.7 验证与剩余接入

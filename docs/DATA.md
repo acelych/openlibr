@@ -464,6 +464,7 @@ KnowledgeLibrary 的公开操作：
 | `reload() -> void`、`contents() -> dict`、`serialize() -> dict` | 重新读取三份文件，保留当前图已有预留，并预留所有可到达历史 blob 键及提交消息 trailer 中的资源 id；`contents` 返回磁盘原文并保留 CRLF／空白；`serialize` 把内存图渲染为 canonical JSONL 文本 |
 | `parseContents(contents: dict) -> KnowledgeGraph` | 用与 `reload` 相同的严格逐行解析，把三份 JSONL 快照构建为只读 KnowledgeGraph；保留事实／派生分类、标签关联和标签名称。非法记录、未知标签 id、跨文件重复 id 等直接报错。controller 的 scope 校验、恢复和基线核对通过该图及其公开方法检查，不调用私有 JSONL 解析 |
 | `resourceIds(contents: dict) -> set[str]` | 基于 `parseContents` 的同一严格解析提取全部 tag／fact／deriv 资源 id；不另写宽松解析。controller 的恢复、预留和基线核对只调用公开接口，不自行解析 JSONL |
+| `compareContents(before, after, *, visible=None) -> list[dict]` | 用 `parseContents` 构建两个只读图并复用历史 `_changesBetween`，返回与 `history` 同形的经验／标签变更：`kind=experience/tag`、`change=created/updated/deleted`，标签记录含 `name`；`visible` 过滤隐藏派生。纯函数，不读写文件、不生成 id、不改变当前 graph |
 | `save() -> void`、`install(contents) -> void` | 只重写工作区三份 JSONL，不暂存、不提交 Git；workflow 只安装图表示真正变化的文件，未变文件保留原文 |
 | `lock()` | 非阻塞取得库内写锁；已被其他 workflow 占用时立即抛出 LibraryBusyError，不等待 |
 | `version() -> Optional[str]` | 返回库自身 Git 的 HEAD，未出生时返回 None |

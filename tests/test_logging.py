@@ -419,3 +419,85 @@ def test_checkpoint_without_digest_is_rejected_but_plain_state_is_not(tmp_path):
     with RunLog.open(config, "chat") as run:
         run.finish("succeeded")
     assert not state.exists()
+
+
+@pytest.mark.unit
+def test_read_snapshot_missing_path_returns_none_without_creating_anything(tmp_path):
+    path = tmp_path / "missing" / "state.json"
+    assert RunLog.readSnapshot(path) is None
+    assert not path.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_read_snapshot_returns_published_checkpoint_while_run_lock_is_held(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    key = "read-snapshot"
+    with RunLog.open(config, "add", checkpointKey=key) as run:
+        run.setCheckpoint({"key": key, "schemaVersion": 1})
+        snapshot = RunLog.readSnapshot(run.stateFile)
+        assert snapshot["schemaVersion"] == 1
+        assert snapshot["runId"] == run.runId
+        assert snapshot["checkpoint"] == {"key": key, "schemaVersion": 1}
+        assert snapshot["checkpointDigest"]
+        run.finish("failed")
+    assert RunLog.readSnapshot(run.stateFile) == json.loads(
+        run.stateFile.read_text()
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("payload,message", [
+    (b'{"runId": ', "damaged"),
+    (b"not-json", "damaged"),
+    (b"[]", "not an object"),
+    (b"\xff\xfe", "unreadable"),
+    (b'{"runId":"old","status":"running"}', "schemaVersion"),
+    (b'{"schemaVersion":true,"runId":"old"}', "version"),
+    (b'{"schemaVersion":2,"runId":"old"}', "version"),
+    (b'{"schemaVersion":1,"checkpoint":{"value":NaN}}', "damaged"),
+    (b'{"schemaVersion":1,"checkpoint":{"value":Infinity}}', "damaged"),
+    (b'{"schemaVersion":1,"progress":{"count":-Infinity}}', "damaged"),
+])
+def test_read_snapshot_rejects_damaged_or_unsupported_files(tmp_path, payload, message):
+    from openlibr.logging import RunCheckpointConflict
+
+    path = tmp_path / "state.json"
+    path.write_bytes(payload)
+    with pytest.raises(RunCheckpointConflict, match=message):
+        RunLog.readSnapshot(path)
+    assert path.read_bytes() == payload
+
+
+@pytest.mark.unit
+def test_read_snapshot_rejects_symlinks_and_non_regular_paths(tmp_path):
+    from openlibr.logging import RunCheckpointConflict
+
+    target = tmp_path / "target.json"
+    target.write_text(json.dumps({"schemaVersion": 1}), encoding="utf-8")
+    link = tmp_path / "state.json"
+    link.symlink_to(target)
+    with pytest.raises(RunCheckpointConflict, match="symlink"):
+        RunLog.readSnapshot(link)
+
+    directory = tmp_path / "directory"
+    directory.mkdir()
+    with pytest.raises(RunCheckpointConflict, match="not a regular file"):
+        RunLog.readSnapshot(directory)
+
+
+def test_read_snapshot_rejects_bad_checkpoint_digest_without_writing(tmp_path):
+    from openlibr.logging import RunCheckpointConflict
+
+    config = Config.load(tmp_path / "config.json")
+    with RunLog.open(config, "add", checkpointKey="digest") as run:
+        run.setCheckpoint({"key": "digest"})
+        run.finish("failed")
+    state = run.stateFile
+    damaged = json.loads(state.read_text())
+    damaged["checkpoint"]["key"] = "tampered"
+    state.write_text(json.dumps(damaged), encoding="utf-8")
+    before = state.read_bytes()
+
+    with pytest.raises(RunCheckpointConflict, match="digest"):
+        RunLog.readSnapshot(state)
+    assert state.read_bytes() == before

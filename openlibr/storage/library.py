@@ -146,6 +146,22 @@ class KnowledgeLibrary:
         ids.update(experience.id for experience in graph.getExperiences())
         return ids
 
+    @classmethod
+    def compareContents(
+        cls, before: dict, after: dict, *, visible=None,
+    ) -> list[dict]:
+        """Return visible domain changes between two JSONL snapshots.
+
+        Both snapshots use the same strict parse as :meth:`reload`, and the
+        change definitions match :meth:`history`. This is a pure read: it does
+        not touch the current graph, generate ids or perform any I/O.
+        """
+        if visible is not None and not callable(visible):
+            raise TypeError("visible must be callable")
+        return cls._changesBetween(
+            cls.parseContents(before), cls.parseContents(after), None, visible,
+        )
+
     def serialize(self) -> dict[str, str]:
         """Render the in-memory graph as the three canonical JSONL files."""
         tags, facts, derived = [], [], []
