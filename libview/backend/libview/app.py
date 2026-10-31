@@ -134,7 +134,7 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="libview")
     parser.add_argument("--config", default=None, help="Path to an existing OpenLibr config.json")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: all IPv4 interfaces)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--frontend-dist", default=None, help="Path to the built frontend directory")
     options = parser.parse_args(argv)

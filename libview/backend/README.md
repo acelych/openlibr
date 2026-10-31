@@ -14,8 +14,12 @@ an existing interpreter. See [the application README](../README.md).
 ## Run
 
 ```bash
-libview --config ~/.config/openlibr/config.json --host 127.0.0.1 --port 8765
+libview --config ~/.config/openlibr/config.json --port 8765
 ```
+
+The default bind address is `0.0.0.0` (all IPv4 interfaces). Open
+`http://127.0.0.1:8765` locally or `http://SERVER_IP:8765` from another machine
+that can reach the port. Use `--host 127.0.0.1` for loopback-only access.
 
 If `--config` is omitted, the default `~/.config/openlibr/config.json` is
 monitored. If it does not exist, the API still starts and reports that the

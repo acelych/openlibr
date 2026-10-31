@@ -77,3 +77,4 @@ else
     printf '将 "%s" 加入 PATH 后可直接使用 libview。\n' "$SCRIPTS_DIR"
 fi
 printf '浏览器：http://127.0.0.1:8765\n'
+printf '远程访问：http://服务器IP:8765（默认监听所有 IPv4 网卡）\n'

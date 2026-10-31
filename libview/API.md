@@ -59,6 +59,6 @@ iteration 为 checkpoint.baseKnowledge → checkpoint.knowledge；working 为 HE
 - snapshot 必须是服务内有界缓存中的同一来源；服务重启／过期返回 409，前端刷新 overview 后再请求。
 - 数据首次加载、无记录、错误、过期、暂停均需显式呈现。轮询只针对可见页面，未变化来源复用缓存。
 - 同步 Python API 可被 FastAPI 线程池调用，缓存需锁保护。
-- 开发默认后端 127.0.0.1:8765，前端 127.0.0.1:5173；Vite 将 /api 代理至后端。
-- 运行命令拟为 `libview --config /path/config.json --host 127.0.0.1 --port 8765`；生产静态文件默认定位 `libview/frontend/dist`，允许启动参数 --frontend-dist。
+- 后端默认监听 0.0.0.0:8765，本机通过 127.0.0.1:8765、其他电脑通过服务器 IP:8765 访问。开发前端为 127.0.0.1:5173；Vite 将 /api 代理至本机后端。
+- 运行命令为 `libview --config /path/config.json --port 8765`；可通过 `--host 127.0.0.1` 仅监听回环地址。生产静态文件默认定位 `libview/frontend/dist`，允许启动参数 --frontend-dist。
 - OpenLibr 新接口：`RunLog.readSnapshot(path) -> dict | None`（不存在返回 None，坏文件／digest／版本错误抛 RunCheckpointConflict，不创建文件）；`KnowledgeLibrary.compareContents(before, after, *, visible=None) -> list[dict]`（复用历史变更，kind=experience/tag，change=created/updated/deleted）。后端负责映射为展示 Change。

@@ -74,7 +74,7 @@ openlibr config
 libview
 ```
 
-打开 http://127.0.0.1:8765。LibView 依赖 OpenLibr，但运行进程独立；完整卸载两者时先执行 `./libview/uninstall.sh`，再执行根目录的 `./uninstall.sh`。
+本机打开 http://127.0.0.1:8765，其他电脑打开 `http://服务器IP:8765`（默认监听所有 IPv4 网卡）。LibView 依赖 OpenLibr，但运行进程独立；完整卸载两者时先执行 `./libview/uninstall.sh`，再执行根目录的 `./uninstall.sh`。
 
 ## 脚本验证
 
