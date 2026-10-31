@@ -64,11 +64,13 @@ pytest --collect-only -q -m "e2e and fake_model"
   - `tests/workflows/test_end_to_end.py`：公开 `main` 完成 add／ask 并断言最终
     业务结果的替身链路为 e2e + fake_model，其余 CLI 预检、runner、sandbox 和
     HTTP 协作为 integration。
+  - `tests/test_installation.py`：真实 Bash、隔离 HOME、Config 初始化和 shell 命令接入
+    为 integration；pip 使用替身，不卸载测试机程序，也不作为模型工作流验收。
 - 不新增测试类框架，不按源码字符串猜测分类。`pyproject.toml` 注册五个标记并启用
   `--strict-markers`；`tests/conftest.py` 在收集时拒绝未分类、多边界、e2e 缺少
   驱动标签，以及非 e2e 携带驱动标签的节点。
 
-## 当前数量（收集结果，不代表执行通过）
+## 数量基线（移除会话总时限时的历史收集结果，不代表当前数量或执行通过）
 
 ```text
 534 collected
