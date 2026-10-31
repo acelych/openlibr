@@ -2,10 +2,8 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping
-import math
 from pathlib import Path
 from threading import Event, Lock
-from time import monotonic
 from typing import final
 
 from .exec.environment import ExecutionEnvironment
@@ -21,10 +19,10 @@ class HarnessRuntime(ABC):
     """
 
     _knownFeatures = frozenset({
-        "alwaysOn", "sessionResume", "nativeTools", "timeout", "cancellation",
+        "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment", "loopback",
     })
-    _terminalStates = frozenset({"succeeded", "failed", "timed_out", "cancelled", "unsupported"})
+    _terminalStates = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -32,16 +30,14 @@ class HarnessRuntime(ABC):
             raise TypeError("Override _executeNative, not the shared run lifecycle")
 
     def __init__(
-        self, environment: ExecutionEnvironment, *, features: Collection[str] = (), timeout: float = 120,
+        self, environment: ExecutionEnvironment, *, features: Collection[str] = (),
     ) -> None:
         if not isinstance(environment, ExecutionEnvironment):
             raise TypeError("A bound ExecutionEnvironment is required")
-        self._validateTimeout(timeout)
         if isinstance(features, str) or set(features) - self._knownFeatures:
             raise ValueError("Unknown runtime feature")
         self._environment = environment
         self._features = frozenset(features)
-        self._defaultTimeout = timeout
         self._runLock = Lock()
         self._cancelSignal = Event()
         self._externalCancellation = None
@@ -109,7 +105,7 @@ class HarnessRuntime(ABC):
     @final
     def run(
         self, invocationId: str, alwaysOnText: str, message: str, *,
-        sessionID: str | None = None, timeout: float | None = None,
+        sessionID: str | None = None,
         cancellation: Event | None = None, environment: Mapping[str, str] | None = None,
         requiredFeatures: Collection[str] = (), onEvent: Callable[[str, str], None] | None = None,
     ) -> None:
@@ -119,8 +115,6 @@ class HarnessRuntime(ABC):
             raise ValueError("Resolved context text and a nonempty message are required")
         if sessionID is not None and (not isinstance(sessionID, str) or not sessionID):
             raise ValueError("sessionID must be a nonempty string or None")
-        if timeout is not None:
-            self._validateTimeout(timeout)
         if cancellation is not None and not isinstance(cancellation, Event):
             raise TypeError("cancellation must be a threading.Event")
         variables = dict(environment or {})
@@ -143,11 +137,10 @@ class HarnessRuntime(ABC):
             self._sessionID = sessionID
             self._variables, self._onEvent = variables, onEvent
             self._externalCancellation = cancellation
-            self._deadline = monotonic() + (self._defaultTimeout if timeout is None else timeout)
             self._status = "running"
             for condition, name in (
                 (bool(alwaysOnText), "alwaysOn"), (sessionID is not None, "sessionResume"),
-                (timeout is not None, "timeout"), (cancellation is not None, "cancellation"),
+                (cancellation is not None, "cancellation"),
                 (onEvent is not None, "streaming"), (self._environment.policy.mode == "sandbox", "scopedEnvironment"),
             ):
                 if condition:
@@ -173,19 +166,14 @@ class HarnessRuntime(ABC):
             with self._environment.open(self._invocationId) as scope:
                 self._runEnvironment = scope
                 try:
-                    self._remainingTimeout()
                     if self._executeNative() is not None:
                         raise TypeError("_executeNative must update runtime state and return None")
-                    if self._status in {"running", "succeeded"}:
-                        self._remainingTimeout()
                     if self._status == "running":
                         self._status = "succeeded"
                     if self._status not in self._terminalStates:
                         raise ValueError("Native execution produced an invalid terminal state")
                 except KeyboardInterrupt:
                     self._status = "cancelled"
-                except TimeoutError as error:
-                    self._status, self._error = "timed_out", str(error)
                 except Exception as error:
                     self._status, self._error = "failed", f"{type(error).__name__}: {error}"
                 except BaseException as error:
@@ -217,19 +205,8 @@ class HarnessRuntime(ABC):
             self._externalCancellation is not None and self._externalCancellation.is_set()
         )
 
-    def _remainingTimeout(self) -> float:
-        remaining = self._deadline - monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Runtime deadline exceeded")
-        return remaining
-
     def _emit(self, kind: str, content: str) -> None:
         if not isinstance(kind, str) or not isinstance(content, str):
             raise TypeError("Event observation uses string kind and content")
         if self._onEvent is not None:
             self._onEvent(kind, content)
-
-    @staticmethod
-    def _validateTimeout(value: float) -> None:
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-            raise ValueError("timeout must be finite and positive")

@@ -89,7 +89,7 @@ openlibr/harness/
     opencode.py      # OpenCodeRuntime、原生配置、普通 buildRuntime
   exec/
     environment.py  # 策略、资源投影、本次运行作用域
-    process.py      # 子进程、输出、超时与取消
+    process.py      # 子进程、输出、有界操作超时与取消
 ```
 
 这两个子目录分开的是原生对接与执行机制，不是重新建立两套抽象产品。依赖规则为：
@@ -300,7 +300,7 @@ RunLog 与 Config 是分区外的全局设施。CLI 在 AgentExecutor 外层拥�
 | AgentExecutor.run(invocation, onEvent) | AgentResult；完整生命周期见 4.3 |
 | AgentResult | AgentExecutor 从 Runtime 只读属性取得普通值快照，关联自己的 SubmissionReceipt；不保存 Runtime、HarnessExecution 或 RunEnvironment |
 
-公共 run 流程依次负责：验证本次输入与运行条件 → 打开 RunEnvironment → 调用 `_executeNative` → 整理状态和产物 → 在退出路径回收作用域。正常结束、失败、超时、取消和原生异常都走同一个公共结束流程。具体子类不自行关闭基类作用域，也不能通过重写公共流程跳过隔离或回收。
+公共 run 流程依次负责：验证本次输入与运行条件 → 打开 RunEnvironment → 调用 `_executeNative` → 整理状态和产物 → 在退出路径回收作用域。正常结束、失败、取消和原生异常都走同一个公共结束流程。具体子类不自行关闭基类作用域，也不能通过重写公共流程跳过隔离或回收。
 
 **每次调用一个 Runtime 实例。** 一个实例只承载本次 invocationId、执行状态和资源引用，不共享给并发任务。结束后保留普通值查询，不保留可用的临时运行句柄；再次调用创建新实例。会话数据库可以跨调用保留，但运行对象不因此复用。AgentExecutor 可以复用构造入口，不复用已运行的对象。
 
@@ -314,7 +314,7 @@ RunLog 与 Config 是分区外的全局设施。CLI 在 AgentExecutor 外层拥�
 
 workflow 使用同一 bootstrap 中的 validateWorkflowResources，在打开 RunLog、加载知识库和创建临时输入目录前预检资源位置，再通过 createWorkflowExecutor 装配受保护的执行策略和 executor；这些函数接收 Config 与普通路径，不接收业务状态，也不调用模型或读写知识。预检同时拒绝素材与可写资源冲突，绑定目标的绝对路径、占位符和父目录跳转规则与 exec 一致。最终实际挂载仍由 exec 再次检查。CLI 只保管本轮临时工作目录和输入文件的作用域，不持有 Runtime 的 RunEnvironment。
 
-产品配置消费的优先级为：本次显式调用覆盖；环境中 opencode 范围覆盖 common 范围；配置的特殊路径环境变量覆盖对应命名路径。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 中的路径也相对 OpenLibr 配置目录解析，`OPENCODE_DB=:memory:` 保留原生内存库含义。显式项目目录高于配置的工作目录。请求中的 always-on 文本和消息属于本次调用，不写入全局 JSON。
+产品配置消费的优先级为：本次显式调用覆盖；环境中 opencode 范围覆盖 common 范围；配置的特殊路径环境变量覆盖对应命名路径。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 中的路径也相对 OpenLibr 配置目录解析，`OPENCODE_DB=:memory:` 保留原生内存库含义。显式项目目录高于配置的工作目录。请求中的 always-on 文本和消息属于本次调用，不写入全局 JSON。Agent 调用不设总运行时长或状态墙钟 deadline；已移除的 `timeout` 不作为产品配置键、注册选项或 chat 参数，旧 `harnesses.opencode.timeout` 键和 `chat --timeout`／`--harness-option timeout=...` 均按未知项具体拒绝，不保留别名或静默忽略。
 
 CLI 入口：`python -m openlibr config` 初始化配置；`python -m openlibr chat --message "问题"` 通过通用执行器运行。产品选项统一用 `--harness-option NAME=JSON`，由描述符校验，例如 `--harness-option promptMode=replace`。通用 CLI 不再预设 OpenCode 的 prompt-mode、native-config、database 或 permission 参数。全局 `--config` 始终指 OpenLibr JSON；原生文件可在产品选项中以 `configFile` 指定。底层对话入口不代表知识维护活动图所定义的控制流已经实现。
 
@@ -337,19 +337,19 @@ createExecutor 绑定所选产品的普通构造入口和 ContextAssembler；每
 | 操作／属性 | 契约 |
 | --- | --- |
 | run 的内容参数 | invocationId、alwaysOnText、message 为字符串；只有已装配文本，不接收 ContextPlan、ContextManifest 或来源声明 |
-| run 的控制参数 | sessionID、timeout、environment、cancellation、requiredFeatures、onEvent；使用普通值和标准库类型，不接收 RunEnvironment 或内部执行记录 |
+| run 的控制参数 | sessionID、environment、cancellation、requiredFeatures、onEvent；使用普通值和标准库类型，不接收 RunEnvironment 或内部执行记录。run 不接收总运行时长或状态墙钟 deadline |
 | run 的返回 | void；调用结束后从本对象读取只读属性，不返回 HarnessExecution，也不返回自身作为另一层结果包装 |
-| supports(feature) | 功能名字符串 → bool；已知功能包括 alwaysOn、sessionResume、nativeTools、timeout、cancellation、streaming、scopedEnvironment、loopback；loopback 由网络策略计算，sessionResume 同时受 persistSessions 限制。未知名称报错，原生产品配置不混入功能名 |
+| supports(feature) | 功能名字符串 → bool；已知功能包括 alwaysOn、sessionResume、nativeTools、cancellation、streaming、scopedEnvironment、loopback；loopback 由网络策略计算，sessionResume 同时受 persistSessions 限制。未知名称报错，原生产品配置不混入功能名；不再提供 timeout 能力 |
 | cancel() | 请求取消；公共流程确保原生调用停止和作用域回收，取消不等于成功 |
 | invocationId | 本次调用标识，字符串；与 AgentInvocation 和提交通道绑定 |
-| status、succeeded | 调用前的执行描述为 created，执行期间为 running，结束后为 succeeded／failed／timed_out／cancelled／unsupported；succeeded 是 status 为 succeeded 的只读布尔值。已运行实例不能再次 run，也不能并发 run |
+| status、succeeded | 调用前的执行描述为 created，执行期间为 running，结束后为 succeeded／failed／cancelled／unsupported；Agent 端没有 timed_out 状态。succeeded 是 status 为 succeeded 的只读布尔值。已运行实例不能再次 run，也不能并发 run |
 | text、sessionID | 输出文本与可空原生会话标识；续会话标识与本次 Runtime 实例不是一回事 |
 | error、stderr、returncode | 可空错误文本、标准错误文本、可空整数退出码；保留失败诊断，不转成自然语言成功判断 |
 | artifacts | 命名产物路径的独立副本，只含 finish 允许导出的路径；不含仍可使用的运行资源句柄 |
 
 run 依据内容、控制参数和必需功能名称统一校验支持情况，不要求 Agent 先取出能力表再重复解释。状态由基类维护，具体子类只更新受保护的本次执行值，不让调用方任意修改结果字段。
 
-公共 run 使用同一个执行截止时间，版本探测与原生步骤使用剩余时间，不各自重新计时；原生步骤在截止时间后才返回时也不能报告成功。ProcessRunner 和原生步骤需要配合公共取消信号终止实际执行，回收仍由基类退出路径保证。
+公共 run 不设 Agent 总运行时长或状态墙钟截止时间，也不保留 `timeout=None` 形式的兼容参数；实际原生会话按进程退出、显式取消或执行故障结束，不因总超时被截断。单次版本探测、HTTP 请求、环境探测和进程回收等确定性有界操作仍可使用下层操作超时：版本探测固定 10 秒，失败时把 Runtime 置为 failed 并保留具体错误，不向 Agent 暴露 timed_out。`ProcessRunner` 的可选 timeout 参数只为这些 bounded operations 提供时限，缺省 None 不设 deadline，实际 opencode run 不传 timeout。取消仍通过公共取消信号终止实际执行，回收由基类退出路径保证；不新增后台 job 框架，也不默认自动重试。
 
 事件观察使用 `onEvent(kind: str, content: str) -> None`，不恢复公共 HarnessEvent／ToolCall 类型。kind 是 text、reasoning、tool、step_start、step_finish、error 或 native；文本／推理内容原样传递，error 传递错误文本。tool 的 content 明确为 JSON 文本，字段为 name、status、arguments、output、error；未知原生事件以 native 加 JSON 诊断文本保留。该文本不是调用结果或提交回执，不能据其宣称成功。观察回调异常会停止当前原生进程并使本次运行失败。
 
@@ -357,17 +357,17 @@ AgentResult 属于 agent，保存 invocationId、status、text、sessionID、err
 
 ### 2.5 调用生命周期与提交协作模型
 
-AgentInvocation 是调用输入，不能用全局配置代替；超时、取消、会话、能力要求和本次环境属于它。`contextPlan` 与 `profile` 至少有一个：`contextPlan` 有值时其 id 必须等于 invocation.id；`contextPlan` 为 None 时 `profile` 必须是有效来源声明，由 ContextAssembler 生成 plan。profile 存在时 assembler 必须按它生成 plan，若同时传入 contextPlan，只能作为已解析候选复核，不能用它取代或静默忽略 profile。assemble 的显式 profile 参数与 invocation.profile 都存在且不相等时直接拒绝。profile 为 None 时只校验显式已解析 plan。`startupData` 是 runner 提供的结构化启动数据（材料 text／question、目录索引、定位、finishOnly 等），不是提示词正文，也不得与常驻 blocks 混同；其值必须是 JSON 对象映射。validateSubmission 是程序回调：校验通过返回 None，不通过抛异常；校验器读取副本，不能暗中改写被接收的 payload。
+AgentInvocation 是调用输入，不能用全局配置代替；取消、会话、能力要求和本次环境属于它，但不含总运行时长或状态墙钟 deadline。`contextPlan` 与 `profile` 至少有一个：`contextPlan` 有值时其 id 必须等于 invocation.id；`contextPlan` 为 None 时 `profile` 必须是有效来源声明，由 ContextAssembler 生成 plan。profile 存在时 assembler 必须按它生成 plan，若同时传入 contextPlan，只能作为已解析候选复核，不能用它取代或静默忽略 profile。assemble 的显式 profile 参数与 invocation.profile 都存在且不相等时直接拒绝。profile 为 None 时只校验显式已解析 plan。`startupData` 是 runner 提供的结构化启动数据（材料 text／question、目录索引、定位、finishOnly 等），不是提示词正文，也不得与常驻 blocks 混同；其值必须是 JSON 对象映射。validateSubmission 是程序回调：校验通过返回 None，不通过抛异常；校验器读取副本，不能暗中改写被接收的 payload。
 
 | 类型 | 字段 | 接口 |
 | --- | --- | --- |
-| AgentInvocation | id: String；`contextPlan: Optional<ContextPlan> = None`；`profile: Optional<ContextProfile> = None`；`startupData: Mapping<String, JsonValue> = {}`；`sessionID: Optional<String>`；`requiredCapabilities: frozenset<String>`；requireSubmission: bool；`validateSubmission: Optional<Callable>`；`timeout: Optional<float>`；`cancellation: Optional<Event>`；`environment: dict<String, String>` | 作为 AgentExecutor.run 的输入；校验规则见上段 |
+| AgentInvocation | id: String；`contextPlan: Optional<ContextPlan> = None`；`profile: Optional<ContextProfile> = None`；`startupData: Mapping<String, JsonValue> = {}`；`sessionID: Optional<String>`；`requiredCapabilities: frozenset<String>`；requireSubmission: bool；`validateSubmission: Optional<Callable>`；`cancellation: Optional<Event>`；`environment: dict<String, String>` | 作为 AgentExecutor.run 的输入；校验规则见上段；不接收 timeout |
 | SubmissionChannel | invocationId: String；`validator: Optional<Callable>`；私有 `_receipt: Optional<SubmissionReceipt>`、`_token: String`、`_lock: Lock`；`receipt: Optional<SubmissionReceipt>`，查询返回副本 | accept(invocationId, payload) → SubmissionReceipt；environment() → dict；`__enter__()` → SubmissionChannel；`__exit__()` → void |
-| ProcessRunner | 可复用的 CLI 子进程组件 | run(command, *, cwd, environment, input, timeout, cancellation, onLine, runEnvironment) → ProcessExecution；在 RunEnvironment 中启动 |
-| ProcessExecution | status: String，进程本地的 exited／timed_out／cancelled／failed；`returncode: Optional<int>`；stdout、stderr: String；`error: Optional<String>` | 仅由 harness 内部使用；结合退出码更新 Runtime 的普通状态值，不返回给 Agent |
+| ProcessRunner | 可复用的 CLI 子进程组件 | run(command, *, cwd, environment, input, timeout: Optional<float> = None, cancellation, onLine, runEnvironment) → ProcessExecution；在 RunEnvironment 中启动。timeout 只用于版本探测、HTTP 请求、环境探测、进程回收等 bounded operations，实际 harness 会话不传总超时 |
+| ProcessExecution | status: String，进程本地的 exited／timed_out／cancelled／failed；`returncode: Optional<int>`；stdout、stderr: String；`error: Optional<String>` | 仅由 harness 内部使用；timed_out 只表示该有界命令自身超时，不是 Agent／Runtime 结束状态；结合退出码更新 Runtime 的普通状态值，不返回给 Agent |
 | SubmissionReceipt | invocationId、receiptId: String；payload: JsonValue | toDict() → dict；仅在 agent 提交协议内使用 |
 
-SubmissionChannel 的 HTTP server 和服务线程在进入／退出上下文时创建及关闭；它不是长期服务。receipt 查询返回副本，回执可随 AgentResult 在调用结束后保留。AgentExecutor 核对 Runtime.invocationId 和回执的 invocationId，读取普通值快照后直接构造 AgentResult，不额外经过 ResultAdapter。ProcessRunner 是 Execution 内的可复用 CLI 子进程组件，不要求其他 SDK／HTTP 实现也使用子进程。
+SubmissionChannel 的 HTTP server 和服务线程在进入／退出上下文时创建及关闭；它不是长期服务。receipt 查询返回副本，回执可随 AgentResult 在调用结束后保留。AgentExecutor 核对 Runtime.invocationId 和回执的 invocationId，读取普通值快照后直接构造 AgentResult，不额外经过 ResultAdapter。ProcessRunner 是 Execution 内的可复用 CLI 子进程组件，不要求其他 SDK／HTTP 实现也使用子进程。它的 timeout 不是 Agent 总运行时长，也不改变 checkpoint 停止恢复协议。
 
 ### 2.6 对外调用边界
 
@@ -398,7 +398,7 @@ SubmissionChannel 的 HTTP server 和服务线程在进入／退出上下文时�
 
 ### 2.7 执行环境策略与资源生命周期
 
-Execution 是 `harness/exec/` 内的独立职责，提供 ExecutionEnvironment、RunEnvironment、ProcessRunner 及资源声明。每次普通构造入口绑定所需策略与原生资源，ExecutionEnvironment 检查系统资源和后端可用性。HarnessRuntime 基类的公共 run 打开独立 RunEnvironment，并在成功、失败、超时、取消及原生异常时负责统一关闭；AgentExecutor 不管理该作用域。
+Execution 是 `harness/exec/` 内的独立职责，提供 ExecutionEnvironment、RunEnvironment、ProcessRunner 及资源声明。每次普通构造入口绑定所需策略与原生资源，ExecutionEnvironment 检查系统资源和后端可用性。HarnessRuntime 基类的公共 run 打开独立 RunEnvironment，并在成功、失败、取消及原生异常时负责统一关闭；AgentExecutor 不管理该作用域。
 
 | 环境类型 | 字段 | 接口 |
 | --- | --- | --- |
@@ -433,7 +433,7 @@ SQLite 持久会话需要创建 WAL／SHM 等旁文件，受保护 workflow 的�
 - 持久会话数据库按 `persistSessions` 决定是否跨 run 保留；in-memory/临时状态不会作为 artifacts 导出。
 - always-on 的 AGENTS.md 默认写在本次 context 目录；配置了 `opencodeAlwaysOn` 时映射为本次 state，仍由环境生命周期处理。
 - `runEnvironment.finish` 只导出运行声明且位于可写绑定资源内的 artifacts，不能借返回值读取任意宿主文件；失败保留诊断也不包含 HOME。
-- `ProcessRunner` 负责进程组终止、超时、取消和 stdout/stderr 收集；正常进程退出的本地状态为 exited，再由原生实现结合 returncode 判断执行是否成功。sandbox 命令由 `RunEnvironment.launch` 统一包裹，具体子类不自行拼 bwrap。
+- `ProcessRunner` 负责进程组终止、底层有界命令超时、取消和 stdout/stderr 收集；其 timeout 只用于版本探测、HTTP 请求、环境探测、进程回收等 bounded operations，实际 harness 会话不设总超时。正常进程退出的本地状态为 exited，再由原生实现结合 returncode 判断执行是否成功。sandbox 命令由 `RunEnvironment.launch` 统一包裹，具体子类不自行拼 bwrap。
 - 基类 run 收集 finish 允许保留的产物路径并存入自己的只读结果值；具体子类不另设一条关闭路径。RunEnvironment 退出后，Runtime 不向 Agent 返回失效的临时目录或资源句柄。
 
 实测：真实 bubblewrap 中读取工作区允许文件成功，读取范围外文件不存在，只读文件写入失败，可写输出目录写入成功；私有 HOME 在两次 run 中不同且结束后删除，持久会话 state 保留。真实 OpenCode 在该沙箱中完成一次回答、一次 read 工具访问和一次提交；范围外材料不可见。宿主若不支持 namespace，构建直接报 EnvironmentUnavailable，不静默执行。
@@ -711,7 +711,7 @@ sequenceDiagram
                     R-->>U: onEvent(公共普通值)，不暴露内部事件对象
                 end
             end
-            R->>R: 公共流程记录正常结束、失败、超时或取消
+            R->>R: 公共流程记录正常结束、失败或取消
             R->>V: finish(artifacts, success)
             V-->>R: 允许保留的产物路径
             R->>V: 退出本次作用域
@@ -764,7 +764,7 @@ CLI 客户端发送 invocationId 与 payload，通道核对凭据和调用身份
 | --- | --- | --- | --- |
 | succeeded | 有 | true | true |
 | succeeded | 无 | true | false |
-| failed／timed_out／cancelled／unsupported | 有或无 | true 或 false | false，已有回执保留 |
+| failed／cancelled／unsupported | 有或无 | true 或 false | false，已有回执保留 |
 | succeeded | 通常无 | false（普通对话） | true，但 submitted=false |
 
 事件观察和提交都发生在本次运行期间。格式检查在 POST 时完成；会话结束后只关联 Runtime 普通值快照与已有回执，不重跑格式检查或追加 LLM 审查。ContextPlan、Runtime 和回执的调用身份不匹配属于契约错误，不消费为正常完成。
@@ -887,7 +887,7 @@ executor = createExecutor(config, projectDirectory=Path("project"))
 result = executor.run(AgentInvocation("invocation-id", contextPlan))
 ```
 
-OpenCode 产品配置由 OpenCodeConfig 表示；普通 entry 为每次调用构造 OpenCodeRuntime，并绑定 `harness/exec/` 中的 ExecutionEnvironment。createExecutor 把构造入口交给 AgentExecutor。即使直接使用具体 Runtime，也应调用继承的公共 run；子类不能重写 run，运行作用域的公共执行方法也不作为扩展点。
+OpenCode 产品配置由 OpenCodeConfig 表示，不再包含 `timeout`；harness settings 也不接受该键。普通 entry 为每次调用构造 OpenCodeRuntime，并绑定 `harness/exec/` 中的 ExecutionEnvironment。createExecutor 把构造入口交给 AgentExecutor。即使直接使用具体 Runtime，也应调用继承的公共 run；子类不能重写 run，运行作用域的公共执行方法也不作为扩展点。
 
 - `configFile`：原生 OpenCode JSON／JSONC 文件，经 `OPENCODE_CONFIG` 传入。相对资源解析、schema 校验以及全局／项目／显式配置合并均由 OpenCode 执行；接入层不提取 provider、不读取认证文件、不改写原文件。
 - `model`：可选的 `provider/model` 覆盖；未提供则使用原生配置选出的模型。
@@ -899,7 +899,7 @@ OpenCode 产品配置由 OpenCodeConfig 表示；普通 entry 为每次调用构
 - `environment`：产品级环境覆盖，只进入 RunEnvironment 构造的环境；宿主变量仍受 inheritEnvironment 白名单限制。
 - `permissions`：OpenCode V1 的原生 permission 字符串或对象，例如 `"allow"` 或 `{"*":"deny","read":{"**/allowed.txt":"allow"}}`。未提供则保留原生配置。1.19.4 CLI 的 V1 引擎会拒绝 V2 action/resource/effect 数组，接入使用实际引擎接受的格式，不因 schema 接受就宣称运行支持。
 
-自定义 provider、认证插件、MCP、工具与原生认证刷新机制都交给所选 OpenCode 配置加载，不在 Python 中实现某个 provider 的认证特例。认证文件、插件依赖等必须由 executionEnvironment.bindings／readOnlyPaths 显式声明，不能靠暴露整个 HOME 解决。本机 cannbot 只用于集成测试，不是正式代码的默认值。CLI 为非交互执行；原生 ask 权限请求会由 CLI 拒绝，自动化任务需要明确的 allow／deny 策略。
+provider 自身的网络超时保持 OpenCode／provider 原生行为，OpenLibr 不覆盖它，也不因此新增自动重试。自定义 provider、认证插件、MCP、工具与原生认证刷新机制都交给所选 OpenCode 配置加载，不在 Python 中实现某个 provider 的认证特例。认证文件、插件依赖等必须由 executionEnvironment.bindings／readOnlyPaths 显式声明，不能靠暴露整个 HOME 解决。本机 cannbot 只用于集成测试，不是正式代码的默认值。CLI 为非交互执行；原生 ask 权限请求会由 CLI 拒绝，自动化任务需要明确的 allow／deny 策略。
 
 执行环境的文件边界由 ExecutionEnvironment 落实：只读／可写挂载同时约束 read、shell 和脚本，工具级 permission 只是额外一层。工作目录和会话目录的所有权、临时 HOME、清理和保留见 2.7。阶段范围仍由上游选择材料；环境隔离不能替代“哪些事实／派生允许进入上下文”的业务过滤。
 
@@ -928,7 +928,7 @@ replace 模式通过 `OPENCODE_CONFIG_CONTENT` 设置当前 agent 的 `system`�
 
 #### 执行与状态查询
 
-CLI 为 `opencode run --format json --dir <workDirectory>`；replace 模式额外加 `--agent <agent>`，显式模型和续会话分别加 `--model`、`--session`。append 模式不选自定义 agent，因此使用原生默认 agent 与基础提示词。
+CLI 为 `opencode run --format json --dir <workDirectory>`；replace 模式额外加 `--agent <agent>`，显式模型和续会话分别加 `--model`、`--session`。不向 `opencode run` 传任何总运行时长或 timeout 参数，进程按退出、显式取消或故障结束。append 模式不选自定义 agent，因此使用原生默认 agent 与基础提示词。
 
 继承的 run 返回 void，调用方从 HarnessRuntime 的只读属性取得状态、sessionID、text、error、退出码与 artifacts 的普通值。显式且允许保留的数据库路径可由 artifacts["database"] 查询。不返回 HarnessExecution，不向 Agent 暴露内部执行记录，也不强制生成 request.json、events.jsonl、stderr.log 或 execution.json。
 
@@ -936,13 +936,13 @@ CLI 为 `opencode run --format json --dir <workDirectory>`；replace 模式额�
 
 #### 验证与示例
 
-通用入口为 `python -m openlibr --config FILE chat --help`；examples.opencode_chat 复用同一入口。`--work-dir`、`--session` 和 `--timeout` 是共同调用输入；OpenCode 的 configFile、model、database、promptMode、permissions 等由 Config 或 `--harness-option NAME=JSON` 提供。例如 `--harness-option promptMode=replace`、`--harness-option permissions=allow`。产品选项由配置和产品文档说明，不单独提供枚举命令。CLI 从 AgentResult 的值快照输出状态，不再访问 result.execution。
+通用入口为 `python -m openlibr --config FILE chat --help`；examples.opencode_chat 复用同一入口。`--work-dir` 和 `--session` 是共同调用输入；OpenCode 的 configFile、model、database、promptMode、permissions 等由 Config 或 `--harness-option NAME=JSON` 提供。例如 `--harness-option promptMode=replace`、`--harness-option permissions=allow`。chat 不提供 `--timeout`，`--harness-option` 也不接受 `timeout`；旧参数和旧配置键明确拒绝，不保留无意义别名。产品选项由配置和产品文档说明，不单独提供枚举命令。CLI 从 AgentResult 的值快照输出状态，不再访问 result.execution。
 
 本机 JSONC 配置文件接入已实际调用成功，模型从文件选择，认证由原生插件完成，没有 Python 侧认证头拼装。工作目录为 `.agents/opencode-config-check/workspace`，数据库独立存于 `.agents/opencode-config-check/sessions/conversations.db`。原生权限实测：read 规则默认 deny、`**/allowed.txt` 为 allow 时，allowed.txt 读取成功，denied.txt 的 read 事件为 error。此版本按原生路径匹配规则执行，不能假定简单文件名或绝对路径规则一定匹配到项目相对路径。
 
 沙箱实测使用 `.agents/environment-live`：OpenCode 在 bubblewrap 中的私有 HOME 启动成功；read 工具能读取工作区内文件，读取 `.agents/environment-live/outside.txt` 返回不存在；在允许的 writable 目录写入成功；通过沙箱内提交 CLI 提交 `{"result":4}` 得到回执，`submitted=true`。认证和插件依赖以逐项只读资源投影，没有挂载整个 HOME。该配置只为本机集成测试存在，不是产品默认值。
 
-迁移后再次用该沙箱配置真实运行 OpenCode，已通过新 entry → Runtime 公共流程 → exec 的调用链完成 `{"result":4}` 提交，外层返回 succeeded、submitted=true、complete=true。自动化测试还在实际 sandbox 内执行提交 CLI 的错误重试与有效提交，校验运行目录回收；另检查取消、超时、原生异常、观察回调异常和无效产物均不能绕过基类退出流程。
+迁移后再次用该沙箱配置真实运行 OpenCode，已通过新 entry → Runtime 公共流程 → exec 的调用链完成 `{"result":4}` 提交，外层返回 succeeded、submitted=true、complete=true。自动化测试还在实际 sandbox 内执行提交 CLI 的错误重试与有效提交，校验运行目录回收；另检查取消、底层有界操作超时、原生异常、观察回调异常和无效产物均不能绕过基类退出流程；这些超时只属于有界命令，不是 Agent 总运行时长。
 
 依据：[官方配置 schema](https://opencode.ai/config.json)、本机 `opencode --version`／`run --help`／`debug agent`，以及 [v1.19.4 run 源码](https://github.com/anomalyco/opencode/blob/v1.19.4/packages/opencode/src/cli/cmd/run.ts)。HTTP／SDK 传输尚未实现，不假定其端点与 CLI 等价。
 

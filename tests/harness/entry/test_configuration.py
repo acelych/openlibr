@@ -18,14 +18,14 @@ def test_resources_environment_and_settings_reach_factory(tmp_path):
     config.update({
         "paths": {"opencodeConfig": "native.jsonc", "workDirectory": "work", "opencodeDatabase": "state/native.db"},
         "environment": {"opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}},
-        "harnesses": {"opencode": {"executable": "my-opencode", "timeout": 45}},
+        "harnesses": {"opencode": {"executable": "my-opencode"}},
     })
     native = _configure(config, None, {})
     assert native.configFile == native_file
     assert native.database == tmp_path / "state" / "native.db"
     assert native.workDirectory == tmp_path / "work"
     assert native.executable == "my-opencode"
-    assert native.timeout == 45
+    assert not hasattr(native, "timeout")
     assert native.promptMode == "append"
     assert native.alwaysOnFile is None
     assert native.environment["OPENCODE_DISABLE_PROJECT_CONFIG"] == "true"
@@ -68,9 +68,9 @@ def test_call_overrides_do_not_change_persistent_configuration(tmp_path):
     assert config.getHarnessSettings()["model"] is None
 
 
-@pytest.mark.parametrize("settings", [{"timeout": True}, {"unexpected": 1}, {"agent": None}])
+@pytest.mark.parametrize("settings", [{"timeout": 45}, {"unexpected": 1}, {"agent": None}])
 def test_invalid_harness_options_are_not_silently_ignored(tmp_path, settings):
     config = Config.load(tmp_path / "config.json")
-    config.update({"harnesses": {"opencode": settings}})
     with pytest.raises(ValueError, match="opencode"):
+        config.update({"harnesses": {"opencode": settings}})
         _configure(config, None, {})

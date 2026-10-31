@@ -20,6 +20,7 @@
 - 所有命令行打印由一个统一终端出口负责。handler 只返回现有的 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／SubmissionReceipt／Config 等实例，不自行 print、safe_dump 或拼排版；`@` 把实例传给下游，没有下游时才由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途错误统一写 stderr 并以非零退出，标明命令段索引、命令和具体问题，stdout 不得留下部分成功输出。
 - 结果格式由提交 CLI 即时检查并向当前 Agent 报错。状态内的提交可以即时消费并返回后续工作；会话结束只核对执行结果和状态工作完成记录，不追加 LLM 自检。会话后续失败不抹掉已消费的判断，不把未完成项计为已查。
 - 资源不足直接报错停止并记录 failed 或错误，不设预算门禁、不阻塞等待补充，也不静默裁剪输入。workflow 一旦建立 checkpoint，失败、未完成和取消都保留现场；成功只有在 Git 版本确认后才清理运行检查点。
+- Agent 调用不设总运行时长或状态墙钟 deadline，也不保留 `timeout` 兼容参数、能力或 Agent 端 `timed_out` 状态。单次版本探测、HTTP 请求、环境探测和进程回收等确定性有界操作仍可使用底层操作超时；`ProcessRunner` 的可选 `timeout=None` 只服务这些 bounded operations，实际 harness 会话按退出、显式取消或故障结束。版本探测超时映射 Runtime failed 的具体错误，不跨成 Agent 的 timed_out；ProcessExecution 的进程本地 timed_out 保留给有界命令，不改变 checkpoint 停止恢复协议。旧 `timeout` 配置键和 CLI 参数明确拒绝，不静默忽略，不新增后台 job 框架，也不默认自动重试。
 - 请求身份包含材料清单的相对 path、size 和 sha256；同路径内容变化的重试也会被拒绝。素材目录、祖先或文件中的 symlink 及非普通文件直接报错，不静默跳过。
 - 知识库默认位于用户 Config 目录下的 `library`（默认 `~/.config/openlibr/library`）。Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`，不纳入配置、日志、认证或会话数据，也不自动提交源码仓库；整轮完整更新成功且 JSONL 有变化时提交一次，无变化不空提交。
 - `state.json` 同时是运行观测快照和完整 workflow checkpoint：同一请求的重试恢复 activity、action、当前任务、队列、已查与标记理由、阶段权限和回执；checkpoint 的 knowledge 是最近确认持久化的三份原始 JSONL，controller.reservedResourceIds 保存完整非 live 预留集合（历史已记录及本轮未提交删除），运行中外部改写不能成为新基线。顶层 checkpointDigest 检测断损或外部编辑；不同请求、材料内容变化或外部修改的 checkpoint 不覆盖、不自动抹掉。安装失败或安装后的 checkpoint 发布失败后本进程 faulted，只有重试恢复才继续；安装前 journal 失败回滚当前提交。

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, field
 import json
-import math
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -30,7 +29,6 @@ class OpenCodeConfig:
 
     model: str | None = None
     executable: str = "opencode"
-    timeout: float = 120.0
     configFile: Path | None = None
     workDirectory: Path = field(default_factory=Path.cwd)
     database: Path | None = None
@@ -45,8 +43,6 @@ class OpenCodeConfig:
             "/" not in self.model or any(not part for part in self.model.split("/", 1))
         ):
             raise ValueError("model must be provider/model, or None for native configuration")
-        if isinstance(self.timeout, bool) or not isinstance(self.timeout, (int, float)) or not math.isfinite(self.timeout) or self.timeout <= 0:
-            raise ValueError("timeout must be finite and positive")
         if not self.agent:
             raise ValueError("agent must not be empty")
         if self.promptMode not in {"append", "replace"}:
@@ -86,8 +82,8 @@ class OpenCodeRuntime(HarnessRuntime):
         self, config: OpenCodeConfig, environment: ExecutionEnvironment, runner: ProcessRunner | None = None,
     ) -> None:
         super().__init__(environment, features={
-            "alwaysOn", "sessionResume", "nativeTools", "timeout", "cancellation", "streaming", "scopedEnvironment",
-        }, timeout=config.timeout)
+            "alwaysOn", "sessionResume", "nativeTools", "cancellation", "streaming", "scopedEnvironment",
+        })
         self._config = config
         self._runner = runner if runner is not None else ProcessRunner()
 
@@ -146,13 +142,17 @@ class OpenCodeRuntime(HarnessRuntime):
             command.extend(["--session", self._sessionID])
         version = self._runner.run(
             [config.executable, "--version"], cwd=workspace, environment=environment,
-            input="", timeout=min(self._remainingTimeout(), 10), cancellation=self._cancelled,
+            input="", timeout=10, cancellation=self._cancelled,
             runEnvironment=scope,
         )
         if version.status != "exited" or version.returncode != 0:
-            self._status = version.status if version.status in {"timed_out", "cancelled"} else "failed"
+            self._status = "cancelled" if version.status == "cancelled" else "failed"
             self._returncode, self._stderr = version.returncode, version.stderr
-            self._error = version.error or "OpenCode version probe failed"
+            self._error = (
+                "OpenCode version probe timed out after 10 seconds"
+                if version.status == "timed_out"
+                else version.error or "OpenCode version probe failed"
+            )
             return
         if version.stdout.strip() != "1.19.4":
             raise ValueError("Only the verified OpenCode 1.19.4 CLI is supported")
@@ -176,10 +176,10 @@ class OpenCodeRuntime(HarnessRuntime):
 
         process = self._runner.run(
             command, cwd=workspace, environment=environment, input=self._message,
-            timeout=self._remainingTimeout(), cancellation=self._cancelled, onLine=receive,
+            cancellation=self._cancelled, onLine=receive,
             runEnvironment=scope,
         )
-        self._status = process.status if process.status in {"cancelled", "timed_out"} else "failed"
+        self._status = "cancelled" if process.status == "cancelled" else "failed"
         if process.status == "exited" and process.returncode == 0 and event_count and event_error is None:
             self._status = "succeeded"
         self._returncode, self._stderr = process.returncode, process.stderr
@@ -244,14 +244,12 @@ class OpenCodeRuntime(HarnessRuntime):
 def _configure(config: Config, projectDirectory: Path | None, overrides: dict) -> OpenCodeConfig:
     """Native option/resource mapping belongs to this product, not bootstrap."""
     settings = config.getHarnessSettings("opencode")
-    expected = {"executable", "model", "timeout", "agent", "promptMode", "permissions"}
+    expected = {"executable", "model", "agent", "promptMode", "permissions"}
     if set(settings) - expected:
         raise ValueError(f"Unknown harnesses.opencode settings: {set(settings) - expected}")
     for key in ("executable", "agent"):
         if not isinstance(settings[key], str) or not settings[key]:
             raise ValueError(f"harnesses.opencode.{key} must be a nonempty string")
-    if isinstance(settings["timeout"], bool) or not isinstance(settings["timeout"], (int, float)):
-        raise ValueError("harnesses.opencode.timeout must be a number")
     if settings["model"] is not None and not isinstance(settings["model"], str):
         raise ValueError("harnesses.opencode.model must be a string or null")
     environment = {**config.getEnvironment("opencode"), **overrides.get("environment", {})}
@@ -311,7 +309,6 @@ def openCodeDescriptor() -> HarnessDescriptor:
             HarnessOption("model", "Native provider/model override", "string", nullable=True),
             HarnessOption("executable", "OpenCode executable", "string"),
             HarnessOption("agent", "Replace-mode target agent", "string"),
-            HarnessOption("timeout", "Default process timeout in seconds", "number"),
             HarnessOption("promptMode", "OpenCode-only always-on delivery", "string", choices=("append", "replace")),
             HarnessOption("permissions", "OpenCode V1 permission string/object", nullable=True),
             HarnessOption("configFile", "Native JSON/JSONC file", "path", nullable=True),

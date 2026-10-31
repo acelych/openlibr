@@ -673,7 +673,7 @@ RSI 可演化的是知识文本、软组织与管理员指导；固定流程、�
 
 资源不足独立于业务状态拓扑，可以在任务准备、Agent 调用、CLI 往返、结果消费或状态转换期间发生。程序直接报错停止，记录 failed 或明确的错误原因；不设预算门禁，不阻塞等待补充或充值，也不静默裁剪输入、把必需材料换成摘要或跳过未完成工作。
 
-HTTP 请求线程中的致命 I/O、内存或 checkpoint 故障会触发本次 AgentInvocation 的 cancellation Event，停止正在执行的 Runtime；runner 将此类停止记为 failed，而非用户主动 cancelled。不能只向模型返回 500 后让它继续运行直到超时。可修正的 JSON／字段错误仍在原会话返回，不触发取消。
+HTTP 请求线程中的致命 I/O、内存或 checkpoint 故障会触发本次 AgentInvocation 的 cancellation Event，停止正在执行的 Runtime；runner 将此类停止记为 failed，而非用户主动 cancelled。不能只向模型返回 500 后让它继续运行；这类故障必须通过取消实际停止 Runtime。Agent 调用不设总运行时长或状态墙钟 deadline，只有版本探测、HTTP 请求、环境探测和进程回收等确定性有界操作可各自使用底层超时。可修正的 JSON／字段错误仍在原会话返回，不触发取消。
 
 停止时保留当前 activity、action、工作项、已消费判断、已应用修改和 checkpoint，不自动回滚知识写入，也不自动重放。正在执行的调用按执行控制机制停止，确定性操作在安全边界结束并记录实际结果。只有显式重试同一请求才从 checkpoint 继续；不自动重试，不把资源不足当作业务状态或完成条件。
 
@@ -727,7 +727,7 @@ Config.load 不启动 harness，也不创建全部资源目录。已有文件先
 | getLoggingSettings() | dict，返回日志设置的独立副本 |
 | update(patch)、save() | void |
 
-load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。路径解析统一展开 `~`，相对资源路径以配置文件所在目录为基准，不随进程 cwd 改变。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。
+load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。路径解析统一展开 `~`，相对资源路径以配置文件所在目录为基准，不随进程 cwd 改变。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。Agent 调用不设总运行时长或状态墙钟 deadline；旧版 `harnesses.opencode.timeout` 是已移除的显式配置键，加载时按未知字段具体拒绝并指出位置，不静默忽略，也不提供兼容别名。
 
 当前默认配置全文如下：
 
@@ -768,7 +768,6 @@ load 是类方法；getPath 可返回 None，表示资源交由调用方或原�
     "opencode": {
       "executable": "opencode",
       "model": null,
-      "timeout": 120,
       "agent": "openlibr",
       "promptMode": "append",
       "permissions": null
@@ -829,7 +828,7 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 
 | 字段 | 契约 |
 | --- | --- |
-| timestamp | UTC ISO 8601 时间，带毫秒及 Z；耗时使用单调时钟计算，不能用墙上时间差判断超时 |
+| timestamp | UTC ISO 8601 时间，带毫秒及 Z；耗时使用单调时钟计算，不能用墙上时间差判断耗时或底层有界操作超时 |
 | level | DEBUG、INFO、WARNING、ERROR、CRITICAL，沿用 Python logging 语义 |
 | owner | 稳定的模块／职责名称，例如 openlibr.workflow、openlibr.agent.executor、openlibr.harness.runtime、openlibr.harness.entry.opencode、openlibr.harness.exec.process |
 | message | 面向人的简短事件说明，不靠它作为业务协议 |

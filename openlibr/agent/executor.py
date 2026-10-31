@@ -25,7 +25,6 @@ class AgentInvocation:
     requiredCapabilities: frozenset[str] = frozenset()
     requireSubmission: bool = True
     validateSubmission: Callable[[JsonValue], None] | None = None
-    timeout: float | None = None
     cancellation: Event | None = None
     environment: dict[str, str] = field(default_factory=dict, repr=False)
 
@@ -47,11 +46,6 @@ class AgentInvocation:
         startupData = dict(self.startupData)
         _validateJsonValue(startupData, "Invocation startup data", set())
         object.__setattr__(self, "startupData", startupData)
-        if self.timeout is not None and (
-            isinstance(self.timeout, bool) or not isinstance(self.timeout, (int, float))
-            or not math.isfinite(self.timeout) or self.timeout <= 0
-        ):
-            raise ValueError("Invocation timeout must be finite and positive")
 
 
 def _validateJsonValue(value, location: str, seen: set[int]) -> None:
@@ -139,7 +133,7 @@ class AgentExecutor:
         with (channel if channel is not None else nullcontext()):
             runtime.run(
                 invocation.id, "\n\n".join(_blockText(block) for block in plan.alwaysOnContext.blocks),
-                plan.startupMessage.content, sessionID=invocation.sessionID, timeout=invocation.timeout,
+                plan.startupMessage.content, sessionID=invocation.sessionID,
                 cancellation=invocation.cancellation, requiredFeatures=required, onEvent=onEvent,
                 environment={**invocation.environment, **(channel.environment() if channel else {})},
             )

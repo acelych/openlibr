@@ -49,7 +49,6 @@ class Config:
                 "opencode": {
                     "executable": "opencode",
                     "model": None,
-                    "timeout": 120,
                     "agent": "openlibr",
                     "promptMode": "append",
                     "permissions": None,
@@ -209,6 +208,10 @@ class Config:
         for name, settings in values["harnesses"].items():
             if not isinstance(name, str) or not name or not isinstance(settings, dict):
                 raise ValueError("harnesses must map names to settings objects")
+            if name == "opencode" and "timeout" in settings:
+                raise ValueError(
+                    "harnesses.opencode.timeout has been removed; remove the timeout field"
+                )
         selected = values["defaultHarness"]
         if not isinstance(selected, str) or not selected or selected not in values["harnesses"]:
             raise ValueError("defaultHarness must name a configured harness")

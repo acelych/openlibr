@@ -71,9 +71,9 @@ pytest --collect-only -q -m "e2e and fake_model"
 ## 当前数量（收集结果，不代表执行通过）
 
 ```text
-528 collected
-158 unit
-362 integration
+534 collected
+160 unit
+366 integration
 8 e2e + fake_model
 0 e2e + real_model
 ```

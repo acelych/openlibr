@@ -45,6 +45,15 @@ def test_bad_config_returns_error_without_overwriting(capsys, tmp_path):
     assert path.read_text() == "broken"
 
 
+def test_chat_rejects_the_removed_timeout_argument(capsys, tmp_path):
+    path = tmp_path / "config.json"
+    assert main([
+        "--config", str(path), "chat", "--message", "hello", "--timeout", "5",
+    ]) == 1
+    error = capsys.readouterr().err
+    assert "chat" in error and "未知参数" in error
+
+
 def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsys, tmp_path, monkeypatch):
     native = tmp_path / "native.jsonc"
     native.write_text("{}")
@@ -54,7 +63,7 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
     config.update({
         "paths": {"opencodeConfig": "native.jsonc", "workDirectory": "work", "opencodeDatabase": "db/history.db", "alwaysOn": "always-on.txt"},
         "environment": {"opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}},
-        "harnesses": {"opencode": {"model": "custom/model", "timeout": 30}},
+        "harnesses": {"opencode": {"model": "custom/model"}},
         "executionEnvironment": {"mode": "host"},
     })
     config.save()
@@ -137,7 +146,6 @@ def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, mo
     ("succeeded", True, False, "incomplete"),
     ("succeeded", True, True, "succeeded"),
     ("failed", True, True, "failed"),
-    ("timed_out", False, False, "failed"),
     ("cancelled", False, False, "cancelled"),
     ("unsupported", False, False, "failed"),
 ])
@@ -213,7 +221,6 @@ def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys)
     ("incomplete", "incomplete"),
     ("failed", "failed"),
     ("cancelled", "cancelled"),
-    ("timed_out", "failed"),
 ])
 def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, capsys, status, outcome):
     from openlibr.workflows.runner import WorkflowResult

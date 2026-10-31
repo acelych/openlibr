@@ -545,7 +545,7 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
     assert controller.checkpoint()["controller"]["task"] is not None
 
 
-def test_fatal_channel_error_cancels_real_process_without_waiting_for_timeout(tmp_path):
+def test_fatal_channel_error_cancels_real_process_without_deadline(tmp_path):
     def diskFull(checkpoint):
         raise OSError("disk full")
 
@@ -572,7 +572,7 @@ def test_fatal_channel_error_cancels_real_process_without_waiting_for_timeout(tm
         started = monotonic()
         execution = ProcessRunner().run(
             [sys.executable, "-u", "-c", "import time; time.sleep(30)"],
-            cwd=tmp_path, environment=os.environ, input="", timeout=10,
+            cwd=tmp_path, environment=os.environ, input="",
             cancellation=stop.is_set,
         )
         elapsed = monotonic() - started

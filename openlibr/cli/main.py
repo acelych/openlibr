@@ -158,7 +158,6 @@ def _buildParser() -> _Parser:
     chat.add_argument("--message", required=True)
     chat.add_argument("--session")
     chat.add_argument("--work-dir", type=Path)
-    chat.add_argument("--timeout", type=float)
     chat.add_argument("--harness-option", action="append", default=[], metavar="NAME=JSON", help="Product-specific override, validated by its descriptor")
     chat.add_argument("--require-submission", action="store_true")
     return parser
@@ -591,7 +590,7 @@ def _ask(args: Namespace, config: Config) -> WorkflowResult:
 def _workflowOutcome(status: str) -> str:
     if status in {"succeeded", "incomplete", "failed", "cancelled"}:
         return status
-    return "failed" if status in {"timed_out", "unsupported"} else "incomplete"
+    return "failed" if status == "unsupported" else "incomplete"
 
 
 def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliError:
@@ -636,7 +635,7 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
     run.logger(__name__, invocationId=plan.id).info(
         "Starting agent invocation", extra={"event": "invocation_started"})
     result = executor.run(AgentInvocation(
-        plan.id, plan, sessionID=args.session, timeout=args.timeout,
+        plan.id, plan, sessionID=args.session,
         requireSubmission=args.require_submission,
         environment=environment,
     ))

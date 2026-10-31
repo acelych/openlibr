@@ -111,3 +111,23 @@
 ## 本轮结论
 
 七项已按顺序完成、逐项提交。模型逐项对照、528 项回归与真实模型闭环分别有证据；本轮待办无未完成项。真实验收保留了外层超时及恢复事实，不以“最终成功”抹去中断过程；不将此次隔离实测扩大为尚未建模功能、其他 harness 或真实性能基准的承诺。
+
+## 后续待办：彻底移除 Agent 总运行时长（模型与文档先行）
+
+本节是新的独立一轮；上文第 1—7 项及“本轮结论”只记录历史完成情况，不因本轮回退为未完成。用户已授权实际移除总时限；先修订模型，再实现和定向验收后提交。
+
+- [x] **模型与主文档**：在 `AGENTS.md`、`docs/DESIGN.md`、`docs/AGENT.md` 约定彻底移除 Agent 总运行时长／状态墙钟 deadline，不以改大数字或 `timeout=None` 兼容。删除 `AgentInvocation.timeout`、`HarnessRuntime.run` 的 timeout 控制参数与 `supports(timeout)` 能力、`OpenCodeConfig`／harness settings 的 `timeout`、`chat --timeout` 和 `--harness-option timeout`；Agent 端不再有 `timed_out`。版本探测、HTTP 请求、环境探测和进程回收等确定性有界操作仍可使用底层超时；`ProcessRunner` 的 `timeout` 可选且只用于这些 bounded operations，实际 `opencode run` 不传 timeout，按退出、显式取消或故障结束；版本探测固定 10 秒，失败映射 Runtime failed 的具体错误；`ProcessExecution` 进程本地 `timed_out` 保留，不改 checkpoint 停止恢复协议。旧 timeout 键与参数明确拒绝，不保留别名、不新增后台 job 框架、不默认自动重试，也不改 provider 自身网络超时。默认 config JSON 示例已删除 timeout。
+- [x] **代码实现（主代理并行派两组）**：
+  - Agent／Harness 组：移除 `AgentInvocation.timeout`、Runtime.run 的 timeout 参数、timeout 能力、OpenCodeConfig／harness settings 的 timeout 和 Agent 端 `timed_out`；`ProcessRunner` 仅在有界操作接收可选 timeout；版本探测 10 秒失败写 Runtime failed 具体错误；`opencode run` 不传 timeout；不改 provider 自身网络超时。
+  - CLI／Config 组：删除 `chat --timeout` 与 `--harness-option timeout` 的注册和帮助；旧 `harnesses.opencode.timeout` 配置键及旧 CLI 参数按未知项具体报错，不静默忽略、不保留无意义别名。
+- [x] **定向验收与提交**：按本次代码影响执行单元／集成测试，覆盖旧配置键和 CLI 参数拒绝、版本探测超时映射 failed、有界 `ProcessRunner` 超时、`opencode run` 无总超时、Agent 无 `timed_out` 及既有 checkpoint 停止恢复语义不变；主代理复核最终差异后提交，不重复已有有效测试或扩大为无必要全量回归。
+- 历史证据：`docs/research/real-model-acceptance-20261030.md` 等 research／others 中的 420 秒单次调用上限和 600000 ms 外层中断记录保持原样，不按新契约改写历史事实。
+
+### 本项执行与验收记录
+
+- 实现：彻底删除 AgentInvocation／Runtime／OpenCodeConfig／默认配置／CLI 的总 timeout、deadline 和 Agent 端 timed_out；旧配置键明确报错要求移除。实际 OpenCode 会话不传超时参数；版本探测保留 10 秒上限并映射 failed。ProcessRunner 无 deadline 时仍处理退出、显式取消、观察回调和读取故障，故障回收进程组。
+- 主代理验收发现：读取线程的 UTF-8／I/O 异常原先可能只终止线程，失去总 deadline 后会留下无限等待；现通过既有 queue 交还主循环立即失败，并在退出竞态后补查读取错误。非 None 的底层有界 timeout 在启动子进程前校验，避免非法参数启动后泄漏。
+- 子代理定向验证：Runtime／entry／process 37 passed；配置／CLI／Agent 75 passed；CLI 65 passed；runner 状态 3 passed；读取故障补修后 process 11 passed。部分命令范围相交，不将这些数字相加声称独立覆盖数。
+- 主代理验证：无 deadline 的真实进程取消、channel 致命故障、faulted 日志与 checkpoint 队列恢复、状态完成门禁及架构约束，定向 10 passed；独立 reviewer 核对模型与最终差异，无阻断项。未运行全量回归，未重复两轮真实模型实测；此前 528 passed 与历史闭环证据不冒充本次结果。
+- 当前测试收集分类：534 项，其中 unit 160、integration 366、e2e＋fake_model 8；不将收集数称为执行通过数。
+- 提交：包含此执行记录的 `refactor(runtime)` 提交，精确哈希见最终回复及 Git 历史。

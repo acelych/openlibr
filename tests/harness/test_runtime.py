@@ -16,7 +16,7 @@ from openlibr.harness.exec import EnvironmentPolicy, EnvironmentRequirements, En
 pytestmark = pytest.mark.integration
 
 
-FEATURES = {"alwaysOn", "sessionResume", "timeout", "cancellation", "streaming", "scopedEnvironment"}
+FEATURES = {"alwaysOn", "sessionResume", "cancellation", "streaming", "scopedEnvironment"}
 
 
 class ActionRuntime(HarnessRuntime):
@@ -41,7 +41,7 @@ def python_step(instance):
     process = ProcessRunner().run(
         [sys.executable, "-u", "-c", instance._message], cwd=scope.workDirectory,
         environment=scope.environment(instance._variables), input=instance._alwaysOnText,
-        timeout=instance._remainingTimeout(), cancellation=instance._cancelled,
+        cancellation=instance._cancelled,
         onLine=lambda line: instance._emit("text", line.rstrip("\n")), runEnvironment=scope,
     )
     instance._text, instance._stderr = process.stdout.strip(), process.stderr
@@ -70,7 +70,7 @@ def test_runtime_returns_no_record_and_exports_only_value_snapshots(tmp_path):
     assert instance.invocationId == "current" and instance.text == "answer"
 
 
-@pytest.mark.parametrize("error,status", [(ValueError("native failure"), "failed"), (TimeoutError("deadline"), "timed_out"), (KeyboardInterrupt(), "cancelled")])
+@pytest.mark.parametrize("error,status", [(ValueError("native failure"), "failed"), (TimeoutError("native deadline"), "failed"), (KeyboardInterrupt(), "cancelled")])
 def test_native_exceptions_use_shared_exit_path(tmp_path, error, status):
     def action(instance):
         raise error
@@ -113,6 +113,8 @@ def test_unsupported_and_precancelled_calls_never_open_scope(tmp_path):
     assert cancelled.status == "cancelled" and cancelled.roots == []
     with pytest.raises(ValueError, match="Unknown"):
         cancelled.supports("promptMode")
+    with pytest.raises(ValueError, match="Unknown"):
+        cancelled.supports("timeout")
 
 
 @pytest.mark.parametrize("external", [False, True])
@@ -122,7 +124,7 @@ def test_cancellation_and_concurrent_run_cannot_corrupt_the_active_call(tmp_path
     errors = []
     def run():
         try:
-            instance.run("current", "", 'import time; print("ready"); time.sleep(30)', timeout=10,
+            instance.run("current", "", 'import time; print("ready"); time.sleep(30)',
                          cancellation=signal if external else None, onEvent=lambda *_: ready.set())
         except BaseException as error:
             errors.append(error)
@@ -138,22 +140,6 @@ def test_cancellation_and_concurrent_run_cannot_corrupt_the_active_call(tmp_path
     assert not thread.is_alive() and errors == []
     assert instance.status == "cancelled" and instance.invocationId == "current"
     assert instance.text == "ready" and not instance.roots[0].exists()
-
-
-def test_timeout_stops_child_and_reclaims_scope(tmp_path):
-    instance = ActionRuntime(manager(tmp_path), python_step)
-    instance.run("current", "", "import time; time.sleep(30)", timeout=0.1)
-    assert instance.status == "timed_out" and not instance.roots[0].exists()
-
-
-def test_native_step_cannot_report_success_after_the_shared_deadline(tmp_path, monkeypatch):
-    import openlibr.harness.runtime as runtime_module
-    ticks = iter([0.0, 0.0, 2.0])
-    monkeypatch.setattr(runtime_module, "monotonic", lambda: next(ticks))
-    instance = ActionRuntime(manager(tmp_path), lambda value: setattr(value, "_text", "late"))
-    instance.run("current", "", "message", timeout=1)
-    assert instance.status == "timed_out" and not instance.succeeded
-    assert not instance.roots[0].exists()
 
 
 def test_observer_exception_stops_child_and_reclaims_scope(tmp_path):
@@ -193,7 +179,7 @@ print("4")
         if value != {"result": 4}:
             raise ValueError("Expected result=4")
     result = AgentExecutor(ContextAssembler(), build).run(AgentInvocation(
-        "sandbox", plan, timeout=20, validateSubmission=validate,
+        "sandbox", plan, validateSubmission=validate,
         environment={"PYTHONPATH": str(Path(__file__).resolve().parents[2])},
     ))
     assert result.status == "succeeded", (result.error, result.stderr)

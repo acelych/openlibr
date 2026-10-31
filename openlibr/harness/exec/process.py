@@ -1,6 +1,7 @@
 """Shared subprocess lifetime, cancellation and streaming. No vendor semantics."""
 
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 from queue import Queue, Empty
@@ -25,10 +26,15 @@ class ProcessExecution:
 class ProcessRunner:
     def run(
         self, command: list[str], *, cwd: Path, environment: Mapping[str, str],
-        input: str, timeout: float, cancellation: Callable[[], bool] | None = None,
+        input: str, timeout: float | None = None, cancellation: Callable[[], bool] | None = None,
         onLine: Callable[[str], None] | None = None,
         runEnvironment: RunEnvironment | None = None,
     ) -> ProcessExecution:
+        if timeout is not None and (
+            isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or timeout <= 0
+        ):
+            raise ValueError("timeout must be finite and positive")
         if cancellation is not None and cancellation():
             return ProcessExecution("cancelled", None)
         try:
@@ -43,13 +49,17 @@ class ProcessRunner:
             return ProcessExecution("failed", None, error=str(error))
         queue = Queue()
         stdout, stderr = [], []
+        readErrors = []
 
-        def read(stream, destination, notify):
+        def read(stream, destination, notify, name):
             try:
                 for line in stream:
                     destination.append(line)
                     if notify:
                         queue.put(line)
+            except (UnicodeDecodeError, OSError) as error:
+                readErrors.append((name, error))
+                queue.put((name, error))
             finally:
                 stream.close()
                 if notify:
@@ -63,28 +73,32 @@ class ProcessRunner:
                 pass
 
         readers = [
-            Thread(target=read, args=(process.stdout, stdout, True), daemon=True),
-            Thread(target=read, args=(process.stderr, stderr, False), daemon=True),
+            Thread(target=read, args=(process.stdout, stdout, True, "stdout"), daemon=True),
+            Thread(target=read, args=(process.stderr, stderr, False, "stderr"), daemon=True),
             Thread(target=write, daemon=True),
         ]
         for thread in readers:
             thread.start()
-        deadline = monotonic() + timeout
+        deadline = None if timeout is None else monotonic() + timeout
         status, error, drained = "exited", None, False
         try:
             while not drained or process.poll() is None:
                 if cancellation is not None and cancellation():
                     status = "cancelled"
                     break
-                if monotonic() >= deadline:
+                if deadline is not None and monotonic() >= deadline:
                     status = "timed_out"
                     break
                 try:
-                    line = queue.get(timeout=min(0.05, max(0.001, deadline - monotonic())))
+                    wait = 0.05 if deadline is None else min(0.05, max(0.001, deadline - monotonic()))
+                    line = queue.get(timeout=wait)
                 except Empty:
                     continue
                 if line is None:
                     drained = True
+                elif isinstance(line, tuple) and len(line) == 2 and isinstance(line[1], BaseException):
+                    name, exception = line
+                    raise RuntimeError(f"{name} read failed: {exception}") from exception
                 elif onLine is not None:
                     onLine(line)
         except KeyboardInterrupt:
@@ -97,6 +111,9 @@ class ProcessRunner:
             process.wait()
             for thread in readers:
                 thread.join(timeout=2)
+            if status == "exited" and readErrors:
+                name, exception = readErrors[0]
+                status, error = "failed", f"{name} read failed: {exception}"
         if status == "exited" and process.returncode != 0:
             error = f"Process exited with code {process.returncode}"
         return ProcessExecution(status, process.returncode, "".join(stdout), "".join(stderr), error)

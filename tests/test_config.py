@@ -32,8 +32,22 @@ def test_existing_json_is_not_overwritten_or_automatically_rewritten(tmp_path):
     path.write_text(original)
     config = Config.load(path)
     assert config.getPath("library") == tmp_path / "my-library"
-    assert config.getHarnessSettings()["timeout"] == 120
+    assert "timeout" not in config.getHarnessSettings()
     assert path.read_text() == original
+
+
+def test_removed_opencode_timeout_is_rejected_without_rewriting(tmp_path):
+    path = tmp_path / "config.json"
+    original = '{"harnesses": {"opencode": {"timeout": 30}}}\n'
+    path.write_text(original)
+    with pytest.raises(ValueError, match=r"harnesses\.opencode\.timeout"):
+        Config.load(path)
+    assert path.read_text() == original
+    config = Config.load(tmp_path / "fresh.json")
+    before = config.toDict()
+    with pytest.raises(ValueError, match=r"harnesses\.opencode\.timeout"):
+        config.update({"harnesses": {"opencode": {"timeout": 30}}})
+    assert config.toDict() == before
 
 
 @pytest.mark.parametrize("content", ["not JSON", "[]", '{"environment": []}', '{"unknown": 1}', '{"number": NaN}'])

@@ -380,7 +380,6 @@ def test_runner_uses_a_private_task_file_and_declares_loopback(tmp_path):
 
 @pytest.mark.parametrize("runtimeStatus,expected", [
     ("failed", "failed"),
-    ("timed_out", "failed"),
     ("unsupported", "failed"),
     ("cancelled", "cancelled"),
 ])

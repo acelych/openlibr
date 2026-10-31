@@ -2,7 +2,7 @@
 
 import os
 import sys
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 
@@ -22,7 +22,7 @@ def test_streams_before_exit_and_supports_cancellation(tmp_path):
 
     execution = ProcessRunner().run(
         [sys.executable, "-u", "-c", 'import time; print("ready"); time.sleep(30)'],
-        cwd=tmp_path, environment=os.environ, input="", timeout=5,
+        cwd=tmp_path, environment=os.environ, input="",
         cancellation=cancellation.is_set, onLine=receive,
     )
     assert execution.status == "cancelled"
@@ -62,7 +62,54 @@ def test_consumer_failure_stops_process(tmp_path):
 
     result = ProcessRunner().run(
         [sys.executable, "-u", "-c", 'import time; print("ready"); time.sleep(30)'],
-        cwd=tmp_path, environment=os.environ, input="", timeout=5, onLine=broken,
+        cwd=tmp_path, environment=os.environ, input="", onLine=broken,
     )
     assert result.status == "failed"
     assert result.error == "consumer failed"
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), 0, -1, True])
+def test_invalid_bounded_timeout_is_rejected_before_start(tmp_path, timeout):
+    marker = tmp_path / "started"
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('started')"]
+    with pytest.raises(ValueError, match="finite and positive"):
+        ProcessRunner().run(
+            command, cwd=tmp_path, environment=os.environ, input="", timeout=timeout,
+        )
+    assert not marker.exists()
+
+
+def collect_with_watchdog(tmp_path, code):
+    cancellation = Event()
+    results = []
+
+    def target():
+        results.append(ProcessRunner().run(
+            [sys.executable, "-u", "-c", code],
+            cwd=tmp_path, environment=os.environ, input="", cancellation=cancellation.is_set,
+        ))
+
+    worker = Thread(target=target)
+    worker.start()
+    worker.join(10)
+    if worker.is_alive():
+        cancellation.set()
+        worker.join(5)
+        pytest.fail("ProcessRunner did not finish after a stream read error")
+    return results[0]
+
+
+def test_stdout_decode_error_fails_and_terminates_without_deadline(tmp_path):
+    result = collect_with_watchdog(
+        tmp_path,
+        'import sys, time; sys.stdout.buffer.write(b"\\xff\\n"); sys.stdout.buffer.flush(); time.sleep(30)',
+    )
+    assert result.status == "failed" and "stdout read failed" in result.error
+
+
+def test_stderr_decode_error_is_checked_after_child_exit(tmp_path):
+    result = collect_with_watchdog(
+        tmp_path,
+        'import sys; sys.stderr.buffer.write(b"\\xff\\n"); sys.stderr.buffer.flush()',
+    )
+    assert result.status == "failed" and "stderr read failed" in result.error

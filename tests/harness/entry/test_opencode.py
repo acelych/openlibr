@@ -100,12 +100,12 @@ def test_native_tools_are_observed_as_string_diagnostics():
     assert OpenCodeRuntime._decodeEvent({"type": "future"})[:2] == ("native", '{"type": "future"}')
 
 
-def test_environment_session_deadline_and_observation_reach_native_step(native, tmp_path):
+def test_environment_session_and_observation_reach_native_step(native, tmp_path):
     observed = []
-    instance = runtime(tmp_path, timeout=60)
-    instance.run("current", "Context", "message", sessionID="ses_previous", timeout=12,
+    instance = runtime(tmp_path)
+    instance.run("current", "Context", "message", sessionID="ses_previous",
                  environment={"CALL_VALUE": "value"}, onEvent=lambda kind, text: observed.append((kind, text)))
-    assert 0 < native[0]["timeout"] <= 12
+    assert "timeout" not in native[0]
     assert native[0]["environment"]["CALL_VALUE"] == "value"
     assert native[0]["command"][-2:] == ["--session", "ses_previous"]
     assert observed == [("text", "reply")]
@@ -130,6 +130,17 @@ def test_failed_version_does_not_start_native_session(native, monkeypatch, tmp_p
     instance = runtime(tmp_path)
     instance.run("current", "Context", "message")
     assert instance.status == "failed" and "1.19.4" in instance.error
+    assert not native and not list((tmp_path / "private-runs").iterdir())
+
+
+def test_version_probe_timeout_is_bounded_and_maps_to_failed(native, monkeypatch, tmp_path):
+    def version(self, command, **kwargs):
+        assert command[-1] == "--version" and kwargs["timeout"] == 10
+        return ProcessExecution("timed_out", None, error="probe timed out")
+    monkeypatch.setattr(ProcessRunner, "run", version)
+    instance = runtime(tmp_path)
+    instance.run("current", "Context", "message")
+    assert instance.status == "failed" and "timed out" in instance.error
     assert not native and not list((tmp_path / "private-runs").iterdir())
 
 

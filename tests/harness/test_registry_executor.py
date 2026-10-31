@@ -49,6 +49,12 @@ def registry_for_echo(tmp_path, instances):
     return registry
 
 
+@pytest.mark.unit
+def test_invocation_no_longer_accepts_timeout():
+    with pytest.raises(TypeError):
+        AgentInvocation("current", context(), timeout=5)
+
+
 def test_registry_assembles_one_new_runtime_per_call_without_native_branch(tmp_path):
     config = Config.load(tmp_path / "config.json")
     config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
