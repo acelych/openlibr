@@ -12,7 +12,7 @@ LibView 是 OpenLibr 的独立运行监控台：观测路径只读，另经显�
 - 本期提供状态、当前任务、变更、知识网络、Git 历史和网络连接视图，并提供设置与管理入口。不从界面启动、提交、取消或恢复工作流。
 - `state.json` 是观测及恢复资料，不是 LibView 可写的控制接口；管理写入不修改 state 或 checkpoint。controller 仍是业务状态的唯一所有者。
 
-设计基线：`../docs/DESIGN.md` 3.3、3.5、3.6、8；`../docs/DATA.md` 6–7；`../docs/AGENT.md` 1.1。下列五状态直接采用主设计，不重新定义工作流。
+设计基线：`../docs/DESIGN.md` 3.3、3.5、3.6、8；`../docs/DATA.md` 6–7；`../docs/WORKFLOW.md` 1.1。通用执行 package 的目标边界另见 `../docs/AGENT.md`，不将应用观测反向放入上游。下列五状态直接采用主设计，不重新定义工作流。
 
 ## 2. 技术栈
 
