@@ -1,15 +1,20 @@
 import type {
+  AdminChecks,
+  AdminModels,
+  AdminSettingsValues,
   ChangeBasis,
   ChangeKind,
   ChangesResponse,
   CommitDetail,
   GraphResponse,
   HistoryResponse,
+  LibraryMutation,
   NetworkResponse,
   Overview,
   ResourceResponse,
   RunDetail,
   RunsPage,
+  SettingsView,
 } from './types';
 
 const API_BASE = '/api';
@@ -78,18 +83,28 @@ async function readError(response: Response): Promise<string> {
   }
 }
 
-export async function apiRequest<T>(
+async function request<T>(
   path: string,
-  params?: QueryParams,
-  signal?: AbortSignal,
+  init: {
+    method: 'GET' | 'POST' | 'PUT';
+    params?: QueryParams;
+    body?: unknown;
+    signal?: AbortSignal;
+  },
 ): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (init.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}${buildQuery(params)}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+    response = await fetch(`${API_BASE}${path}${buildQuery(init.params)}`, {
+      method: init.method,
+      headers,
       credentials: 'same-origin',
-      signal,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: init.signal,
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -113,6 +128,14 @@ export async function apiRequest<T>(
       'LibView 服务返回了无法解析的 JSON 响应。',
     );
   }
+}
+
+export function apiRequest<T>(
+  path: string,
+  params?: QueryParams,
+  signal?: AbortSignal,
+): Promise<T> {
+  return request<T>(path, { method: 'GET', params, signal });
 }
 
 export function isApiError(error: unknown): error is ApiError {
@@ -209,5 +232,60 @@ export const api = {
 
   network(signal?: AbortSignal): Promise<NetworkResponse> {
     return apiRequest<NetworkResponse>('/network', undefined, signal);
+  },
+
+  adminSettings(signal?: AbortSignal): Promise<SettingsView> {
+    return apiRequest<SettingsView>('/admin/settings', undefined, signal);
+  },
+
+  adminSaveSettings(
+    revision: string,
+    patch: AdminSettingsValues,
+    signal?: AbortSignal,
+  ): Promise<SettingsView> {
+    return request<SettingsView>('/admin/settings', {
+      method: 'PUT',
+      body: { revision, patch },
+      signal,
+    });
+  },
+
+  adminCreateConfig(signal?: AbortSignal): Promise<SettingsView> {
+    return request<SettingsView>('/admin/config', {
+      method: 'POST',
+      body: { revision: null },
+      signal,
+    });
+  },
+
+  adminChecks(signal?: AbortSignal): Promise<AdminChecks> {
+    return apiRequest<AdminChecks>('/admin/checks', undefined, signal);
+  },
+
+  adminModels(harness: string, signal?: AbortSignal): Promise<AdminModels> {
+    return apiRequest<AdminModels>('/admin/models', { harness }, signal);
+  },
+
+  adminInitializeLibrary(
+    revision: string,
+    signal?: AbortSignal,
+  ): Promise<LibraryMutation> {
+    return request<LibraryMutation>('/admin/library/initialize', {
+      method: 'POST',
+      body: { revision },
+      signal,
+    });
+  },
+
+  adminResetLibrary(
+    revision: string,
+    confirmation: string,
+    signal?: AbortSignal,
+  ): Promise<LibraryMutation> {
+    return request<LibraryMutation>('/admin/library/reset', {
+      method: 'POST',
+      body: { revision, confirmation },
+      signal,
+    });
   },
 };

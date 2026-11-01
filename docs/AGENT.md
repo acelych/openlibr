@@ -36,6 +36,8 @@ Config 的路径规则、默认配置与接口统一见 [DESIGN 第 8.1 节](DES
 
 运行日志与 state.json 由 `openlibr/logging.py` 的 RunLog 管理。顶层业务入口拥有记录作用域，chat 由 CLI 建立，Python 调用方显式建立。它们属于整次程序运行，不归 Agent 或 harness 所有；路径、格式、生命周期和接口见 [DESIGN 第 8 节](DESIGN.md#8-全局配置资源与运行记录)。state.json 同时保存观测快照和完整 workflow checkpoint；同一请求重试由 controller 恢复，不同请求不能覆盖未完成 checkpoint。Config 只管理其资源设置，不在 load 时启动日志运行；一次运行可以包含多次 Agent 调用，分别以 runId 和 invocationId 关联。
 
+配置保存、知识库初始化和重置属于程序级管理写入，不进入 Agent 或 harness。配置 GET 稳定读取原始字节并把 sourceRevision 绑定到当前配置；配置 PUT 先匹配 binding／请求 revision，构造并验证候选 Config，再进入 `RunLog.maintenance(config)` 取得真实 state 锁、拒绝保留 checkpoint，最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核；调用方不得在 save 外再嵌套 `Config.lockFile`。库的创建与重置仍先在外层 `Config.lockFile` 内重新读取并匹配 revision，再进入 `RunLog.maintenance`，调用 `KnowledgeLibrary.initialize`／`reset` 取得同一 `.openlibr.lock`。`RunLog.maintenance` 不创建运行、日志或 state，只复用与 CLI 相同的状态锁（允许创建锁文件及状态父目录）；只读活性采样不能替代它。管理操作遵守 DESIGN 8 的恢复与失败现场规则，不把初始化／reset 变成普通知识 CRUD。
+
 workflow runner 已在 CLI 请求路径实时记录任务消费、状态/阶段/对象计时和跨状态推进，并通过 `run.setCheckpoint` 保存 controller checkpoint；AgentExecutor／SubmissionChannel 及 HarnessRuntime／entry／exec 内部事件尚未埋点。后续接入仅记录所选元数据，不转储 payload、不把日志当作回执；执行设施不读写 state.json，不决定业务活动转换。运行绑定的 LoggerAdapter 可供组件和线程使用，日志接入不增加 Runtime.run 的通信参数、不改变既有资源所有权。
 
 ## 2. 调用编排、Harness 抽象基类与执行设施
@@ -228,7 +230,11 @@ classDiagram
         class ProcessRunner
         class ProcessExecution
     }
-    class Config
+    class Config {
+        +revision(configFile) String
+        +lockFile(configFile) context
+        +save(expectedRevision) void
+    }
     class RunLog {
         +state : dict
         +checkpointKey : String
@@ -239,6 +245,7 @@ classDiagram
         +publish(status, ...) void
         +setCheckpoint(checkpoint) void
         +finish(outcome, reason) void
+        +maintenance(config) context
     }
     RunLog ..> Config : 读取全局资源设置
     OpenCodeRuntime --|> HarnessRuntime

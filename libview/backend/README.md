@@ -1,8 +1,12 @@
 # LibView backend
 
-Read-only FastAPI backend for LibView. It imports the installed `openlibr`
-package, binds one existing `config.json`, and never creates or writes the
-configuration, state, logs, library JSONL or library Git repository.
+FastAPI backend for LibView with read-only monitoring and explicit
+administration. It imports the installed `openlibr` package, binds one existing
+`config.json`, and never creates or writes the configuration, state, logs,
+library JSONL or library Git repository while observing. Explicit administration
+endpoints can create the default configuration and initialize/reset the bound
+knowledge library; they reuse OpenLibr's Config, RunLog and KnowledgeLibrary
+locks and validation.
 
 ## Install
 
@@ -36,7 +40,7 @@ In production the same process serves the built frontend from
 
 ## API
 
-All endpoints are read-only `GET` JSON endpoints:
+Read-only `GET` JSON endpoints:
 
 - `/api/overview`
 - `/api/runs`, `/api/runs/{runId}`
@@ -45,6 +49,24 @@ All endpoints are read-only `GET` JSON endpoints:
 - `/api/resources/{id}?snapshot=ID` or `?version=COMMIT`
 - `/api/history`, `/api/commits/{hash}`
 - `/api/network`
+- `/api/admin/settings`, `/api/admin/checks`, `/api/admin/models?harness=opencode`
+
+Explicit administration endpoints:
+
+- `PUT /api/admin/settings` with `{revision, patch}`
+- `POST /api/admin/config` with `{revision: null}`
+- `POST /api/admin/library/initialize` with `{revision}`
+- `POST /api/admin/library/reset` with `{revision, confirmation}`
+
+Administration writes require `Content-Type: application/json` and same-origin
+`Origin`/`Sec-Fetch-Site`; cross-origin writes return 403. `GET /api/admin/settings`
+never creates a configuration. All `environment.*.*` values and credential-like
+fields are redacted; native configuration, authentication material and stderr are
+never returned. Writes take the same configuration, run-state and library locks as
+the CLI and return 409 for an active run, a retained checkpoint, a stale
+revision, or a busy lock. After a successful save or library lifecycle operation
+the monitor switches to the new source and drops old snapshot, graph, HEAD and
+history caches.
 
 Snapshot ids are held in a bounded cache. An expired or unknown id returns
 `409`; refresh `/api/overview` first. Errors use `{"error": "..."}`.

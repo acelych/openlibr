@@ -7,6 +7,7 @@ import { GitPage } from './pages/GitPage';
 import { KnowledgePage } from './pages/KnowledgePage';
 import { NetworkPage } from './pages/NetworkPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,6 +35,9 @@ function RoutedApp(): JSX.Element {
       break;
     case 'network':
       page = <NetworkPage />;
+      break;
+    case 'settings':
+      page = <SettingsPage />;
       break;
     case 'overview':
     default:

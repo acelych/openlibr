@@ -1,10 +1,20 @@
 """OpenLibr's JSON configuration and named-resource manager."""
 
+from contextlib import contextmanager
 from copy import deepcopy
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+
+_REVISION_UNSET = object()
+
+
+class ConfigBusyError(OSError):
+    """Another writer currently owns this configuration path."""
 
 
 class Config:
@@ -73,6 +83,38 @@ class Config:
         except (ValueError, TypeError) as error:
             raise ValueError(f"Invalid OpenLibr configuration {location}: {error}") from error
 
+    @staticmethod
+    def revision(configFile: str | Path) -> str | None:
+        """Return the raw file sha256, or None when the configuration is absent."""
+        try:
+            data = Path(configFile).expanduser().read_bytes()
+        except FileNotFoundError:
+            return None
+        return hashlib.sha256(data).hexdigest()
+
+    @staticmethod
+    @contextmanager
+    def lockFile(configFile: str | Path):
+        """Hold a nonblocking exclusive lock beside one configuration path."""
+        path = Path(configFile).expanduser()
+        lockFile = path.with_name(f".{path.name}.lock")
+        lockFile.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lockFile, flags, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ConfigBusyError(
+                    "This configuration is being changed by another writer"
+                ) from None
+            yield path
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
     @property
     def configFile(self) -> Path:
         return self._configFile
@@ -130,11 +172,45 @@ class Config:
         candidate = self._merge(self._values, patch)
         self._values = self._validate(candidate)
 
-    def save(self) -> None:
-        self._validate(self._values)
-        self._write(createOnly=False)
+    def save(self, *, expectedRevision: str | None | object = _REVISION_UNSET) -> None:
+        """Persist atomically under the config lock.
 
-    def _write(self, *, createOnly: bool) -> None:
+        Without ``expectedRevision`` the save still serializes with every other
+        writer but does not compare against a previously read revision. Passing
+        None requires the file to be absent; passing a digest requires the raw
+        file bytes to still match it.
+
+        The optional revision is checked once on entering the lock and again
+        after the temporary file is complete, immediately before publication.
+        This narrows but does not eliminate the final replace window; it is not
+        an atomic compare-and-swap against arbitrary external writers.
+        """
+        self._validate(self._values)
+        provided = expectedRevision is not _REVISION_UNSET
+        createOnly = provided and expectedRevision is None
+        with self.lockFile(self.configFile):
+            if provided:
+                self._checkRevision(expectedRevision)
+            self._write(
+                createOnly=createOnly,
+                verify=(
+                    (lambda: self._checkRevision(expectedRevision))
+                    if provided else None
+                ),
+                reportExisting=createOnly,
+            )
+
+    def _checkRevision(self, expected: str | None) -> None:
+        current = self.revision(self.configFile)
+        if current != expected:
+            expectedLabel = expected or "an absent file"
+            actualLabel = current or "an absent file"
+            raise ValueError(
+                "Configuration changed since it was read: "
+                f"expected revision {expectedLabel}, found {actualLabel}"
+            )
+
+    def _write(self, *, createOnly: bool, verify=None, reportExisting: bool = False) -> None:
         self.configDirectory.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
@@ -147,13 +223,19 @@ class Config:
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            if verify is not None:
+                verify()
             if createOnly:
                 try:
                     # Publish complete defaults atomically without replacing a
                     # file another process/user created in the meantime.
                     os.link(temporary, self.configFile)
                 except FileExistsError:
-                    pass
+                    if reportExisting:
+                        raise ValueError(
+                            "Configuration appeared between validation and "
+                            "publication; it was not overwritten"
+                        ) from None
             else:
                 os.replace(temporary, self.configFile)
         finally:

@@ -1,4 +1,10 @@
-export type PageKey = 'overview' | 'changes' | 'knowledge' | 'git' | 'network';
+export type PageKey =
+  | 'overview'
+  | 'changes'
+  | 'knowledge'
+  | 'git'
+  | 'network'
+  | 'settings';
 
 export const DEFAULT_PAGE: PageKey = 'overview';
 
@@ -8,6 +14,7 @@ const knownPages: readonly PageKey[] = [
   'knowledge',
   'git',
   'network',
+  'settings',
 ];
 
 export function isPageKey(value: string): value is PageKey {

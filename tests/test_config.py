@@ -1,5 +1,6 @@
 """Config initialization and resource semantics, using isolated user directories."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -123,7 +124,9 @@ def test_save_failure_keeps_original_file_and_removes_temporary_file(tmp_path, m
     with pytest.raises(OSError, match="storage failure"):
         config.save()
     assert config.configFile.read_text() == original
-    assert list(tmp_path.iterdir()) == [config.configFile]
+    assert {path.name for path in tmp_path.iterdir()} == {
+        config.configFile.name, f".{config.configFile.name}.lock",
+    }
 
 
 def test_initialization_race_preserves_file_created_by_another_writer(tmp_path, monkeypatch):
@@ -160,3 +163,88 @@ def test_legacy_config_gains_logging_defaults_without_rewrite(tmp_path):
     assert config.getLoggingSettings() == {"level": "INFO"}
     assert path.read_text() == original
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_revision_hashes_raw_bytes_and_missing_file_is_none(tmp_path):
+    path = tmp_path / "config.json"
+    assert Config.revision(path) is None
+    path.write_bytes(b'{"paths": {"library": "raw"}}\r\n')
+    assert Config.revision(path) == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_config_lock_is_nonblocking_and_shared_by_save(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    lockFile = tmp_path / ".config.json.lock"
+    with Config.lockFile(config.configFile):
+        with pytest.raises(OSError, match="another writer"):
+            with Config.lockFile(config.configFile):
+                pytest.fail("a second lock must not be granted")
+        with pytest.raises(OSError, match="another writer"):
+            config.save()
+    assert lockFile.exists()
+    assert stat.S_IMODE(lockFile.stat().st_mode) == 0o600
+    config.save()
+    assert stat.S_IMODE(config.configFile.stat().st_mode) == 0o600
+
+
+def test_save_with_expected_revision_is_compare_and_swap(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    revision = Config.revision(config.configFile)
+    assert revision is not None
+    config.update({"paths": {"library": "next"}})
+    config.save(expectedRevision=revision)
+    assert Config.load(config.configFile).getPath("library") == tmp_path / "next"
+
+    stale = Config.revision(config.configFile)
+    config.update({"paths": {"library": "stale"}})
+    config.configFile.write_text('{"paths": {"library": "external"}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="expected revision"):
+        config.save(expectedRevision=stale)
+    assert "external" in config.configFile.read_text()
+
+
+def test_save_expected_revision_none_requires_an_absent_file(tmp_path):
+    path = tmp_path / "config.json"
+    Config(path, Config.defaults()).save(expectedRevision=None)
+    assert path.exists()
+    with pytest.raises(ValueError, match="expected revision"):
+        Config(path, Config.defaults()).save(expectedRevision=None)
+
+
+def test_save_rechecks_revision_after_the_temporary_file_is_written(tmp_path, monkeypatch):
+    config = Config.load(tmp_path / "config.json")
+    revision = Config.revision(config.configFile)
+    config.update({"paths": {"library": "mine"}})
+    external = '{"paths": {"library": "external"}}'
+    realFsync = os.fsync
+
+    def editBeforePublication(fd):
+        config.configFile.write_text(external, encoding="utf-8")
+        return realFsync(fd)
+
+    monkeypatch.setattr(os, "fsync", editBeforePublication)
+    with pytest.raises(ValueError, match="expected revision"):
+        config.save(expectedRevision=revision)
+    assert config.configFile.read_text(encoding="utf-8") == external
+    assert {path.name for path in tmp_path.iterdir()} == {
+        config.configFile.name, f".{config.configFile.name}.lock",
+    }
+
+
+def test_save_with_expected_absent_revision_never_overwrites_a_racing_file(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    config = Config(path, Config.defaults())
+    external = '{"paths": {"library": "external"}}'
+    realLink = os.link
+
+    def competingWriter(source, destination):
+        path.write_text(external, encoding="utf-8")
+        return realLink(source, destination)
+
+    monkeypatch.setattr(os, "link", competingWriter)
+    with pytest.raises(ValueError, match="appeared"):
+        config.save(expectedRevision=None)
+    assert path.read_text(encoding="utf-8") == external
+    assert {entry.name for entry in tmp_path.iterdir()} == {
+        path.name, f".{path.name}.lock",
+    }

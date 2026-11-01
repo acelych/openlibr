@@ -13,7 +13,7 @@ from threading import Event, Thread
 import pytest
 
 from openlibr import Config
-from openlibr.logging import RunAlreadyActive, RunLog, RunLogError
+from openlibr.logging import RunAlreadyActive, RunCheckpointConflict, RunLog, RunLogError
 
 
 pytestmark = pytest.mark.integration
@@ -501,3 +501,52 @@ def test_read_snapshot_rejects_bad_checkpoint_digest_without_writing(tmp_path):
     with pytest.raises(RunCheckpointConflict, match="digest"):
         RunLog.readSnapshot(state)
     assert state.read_bytes() == before
+
+
+def test_maintenance_uses_the_real_state_lock_without_starting_a_run(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    stateFile = config.getPath("state")
+    logs = config.getPath("logs")
+    with RunLog.maintenance(config):
+        assert not stateFile.exists()
+        assert not logs.exists()
+        with pytest.raises(RunAlreadyActive):
+            with RunLog.open(config, "management"):
+                pytest.fail("maintenance must exclude a real run")
+    assert not stateFile.exists()
+    assert not logs.exists()
+    with RunLog.open(config, "after-maintenance") as run:
+        assert run.state["status"] == "initializing"
+
+
+def test_maintenance_rejects_a_retained_checkpoint_and_releases_the_lock(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    with RunLog.open(config, "test", checkpointKey="request") as run:
+        run.setCheckpoint({"key": "request"})
+        run.finish("failed", reason={"code": "stopped"})
+    stateFile = config.getPath("state")
+    assert stateFile.exists()
+    with pytest.raises(RunCheckpointConflict, match="checkpoint"):
+        with RunLog.maintenance(config):
+            pytest.fail("a retained checkpoint must block maintenance")
+    stateFile.unlink()
+    with RunLog.maintenance(config):
+        pass
+
+
+def test_maintenance_rejects_damaged_state_even_without_a_readable_checkpoint(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    stateFile = config.getPath("state")
+    stateFile.write_text("not JSON", encoding="utf-8")
+    with pytest.raises(RunCheckpointConflict, match="damaged"):
+        with RunLog.maintenance(config):
+            pytest.fail("damaged state must fail closed")
+
+
+def test_maintenance_allows_a_legacy_observation_without_a_checkpoint(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.getPath("state").write_text(
+        json.dumps({"runId": "old", "status": "succeeded"}), encoding="utf-8",
+    )
+    with RunLog.maintenance(config):
+        pass

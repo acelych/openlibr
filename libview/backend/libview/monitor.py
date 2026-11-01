@@ -107,6 +107,10 @@ class SnapshotStore:
                 return None
             return next(reversed(self._items.values()))
 
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
@@ -147,6 +151,37 @@ class MonitorService:
         with self._observeLock:
             self._binding = loadConfig(self._configPath, self._binding)
             return self._binding
+
+    def invalidateAll(self) -> None:
+        """Forget the previous configuration, graph and history sources.
+
+        Management writes call this after a successful save or library
+        lifecycle operation. Old snapshot ids must never resolve to a graph
+        belonging to a different configuration or library.
+        """
+        with self._observeLock:
+            self._binding = loadConfig(self._configPath)
+            self._snapshots.clear()
+            self._library.invalidate()
+            self._stateObservation = None
+            self._headContentsCache.clear()
+            self._lastSourceKey = None
+            self._lastSnapshot = None
+            self._lastIssues = []
+            self._lastConsistent = False
+            self._lastReady = False
+            self._liveSnapshotKey = None
+            self._liveSnapshot = None
+
+    def libraryCounts(self, binding: ConfigBinding) -> dict | None:
+        """Return counts for the configured library using the shared reader."""
+        with self._observeLock:
+            if binding.libraryPath is None:
+                return None
+            disk = self._library.readDisk(binding)
+            if disk.graph is None:
+                return None
+            return self._counts(disk.graph)
 
     def snapshot(self, snapshotId: str) -> Snapshot:
         return self._snapshots.get(snapshotId)

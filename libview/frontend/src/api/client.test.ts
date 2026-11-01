@@ -114,3 +114,77 @@ describe('api errors', () => {
     expect(paramsOf(4).has('snapshot')).toBe(false);
   });
 });
+
+describe('admin writes', () => {
+  it('sends same-origin JSON for settings save, create, initialize and reset', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(200, '{}'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.adminSaveSettings('rev-1', { logging: { level: 'DEBUG' } });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/admin/settings',
+      expect.objectContaining({
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        }),
+        body: JSON.stringify({
+          revision: 'rev-1',
+          patch: { logging: { level: 'DEBUG' } },
+        }),
+      }),
+    );
+
+    await api.adminCreateConfig();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/admin/config',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ revision: null }),
+      }),
+    );
+
+    await api.adminInitializeLibrary('rev-1');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/admin/library/initialize',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ revision: 'rev-1' }),
+      }),
+    );
+
+    await api.adminResetLibrary('rev-1', '/tmp/library');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/admin/library/reset',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          revision: 'rev-1',
+          confirmation: '/tmp/library',
+        }),
+      }),
+    );
+  });
+
+  it('passes the harness name to the model query and never retries at the client layer', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        mockResponse(
+          200,
+          '{"harness":"opencode","available":false,"models":[],"reason":"unsupported"}',
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await api.adminModels('opencode');
+    expect(result.available).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/models?harness=opencode',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+});

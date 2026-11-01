@@ -15,8 +15,13 @@ describe('hash routes', () => {
 
   it('omits empty parameters when building hrefs', () => {
     expect(pageHref('git')).toBe('#/git');
+    expect(pageHref('settings')).toBe('#/settings');
     expect(pageHref('knowledge', { version: 'abc', empty: null })).toBe(
       '#/knowledge?version=abc',
     );
+  });
+
+  it('recognizes the settings and lifecycle page', () => {
+    expect(parseHash('#/settings').page).toBe('settings');
   });
 });

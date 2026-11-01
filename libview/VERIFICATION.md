@@ -50,3 +50,37 @@
 ## 缺失数据的正常空状态
 
 按用户要求，缺失配置／目录不再产生观测错误或采样过渡提示；新增 `configuration` 展示状态区分 missing、ready、invalid。后端 4 项定向 integration 测试通过，覆盖缺失不创建、空目录、配置稍后出现的自动识别、空知识库及损坏配置仍报错；前端 2 项定向组件测试通过，验证正常空状态无警告与 invalid 诊断保留。TypeScript 与生产构建通过。运行频率经前端实际查询配置核对并写入 README。
+
+## 配置、环境与知识库管理验收（2026-11-01 补充）
+
+本节记录新增“设置与管理”页面的验收，不修改首版只读监控台的历史结论。证据使用临时目录、合成记录和原生工具替身，不修改用户配置或知识库，也不属于真实模型验收。
+
+主代理浏览器验收脚本为 `/tmp/opencode/openlibr-admin-acceptance.mjs`，结果文件为 `/tmp/opencode/openlibr-admin-browser-o5IOLU/result.json`。该脚本使用真实 Chromium、生产 FastAPI 服务、当前前端构建产物及隔离临时 fixture（含 OpenCode `models`／`--version` 替身）执行了以下流程：
+
+1. `GET /api/admin/settings` 返回缺失配置状态，且不创建配置文件。
+2. 浏览器显式创建默认配置，磁盘文件权限为 `0600`。
+3. 通过原生模型列表替身选择模型，修改 logging 并新增含点环境变量 `fixture.SECRET`；保存后磁盘保留完整键名和值，后续 `GET` 响应不再包含该敏感值。
+4. 静态检查与模型枚举使用 fixture 可执行文件，不调用模型；检查通过仅表示程序／版本／资源可见。
+5. 外部进程用 `Config.save()` 修改配置后，浏览器使用旧 revision 保存得到冲突；浏览器草稿保持 `ERROR`，磁盘保持外部写入的 `WARNING`，未自动覆盖。
+6. 初始化空库生成三份空 JSONL，未创建 Git 提交。
+7. 输入完整库路径确认重置，删除真实临时 Git 历史（提交 `581d6204`）和旧知识内容，保留 config 与 logs，并重新建立空库。
+
+同一脚本的最后一项 390px 移动端检查当时失败：64 字符 revision 未换行导致 `document.scrollWidth > window.innerWidth`，证据截图在 `/tmp/opencode/openlibr-admin-browser-o5IOLU/settings-mobile.png`。`result.json` 因此记录 `success:false`，其中已通过项为 7 项；不能把该次运行写成整套全部通过。
+
+修复长 revision／长值换行后，使用同一临时 fixture 及长 model、含点长变量名、含点长 scope 的临时副本做定向移动端复检，未重复上述 7 项业务操作：
+
+- 检查脚本：`/tmp/opencode/openlibr-admin-mobile-check.mjs`
+- 截图：`/tmp/opencode/openlibr-admin-mobile-fixed.png`、`/tmp/opencode/openlibr-admin-mobile-long.png`
+- 结果：`window.innerWidth = 390`，`document.documentElement.scrollWidth = 390`，`document.body.scrollWidth = 390`，`pageerror = []`
+- 检测到的视口外元素仅为横向可滚动侧栏内的 nav 项，不扩大 document 宽度。
+
+定向端到端补充命令及结果：
+
+```text
+python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
+7 passed, 1 skipped, 61 deselected
+```
+
+跳过项为 `test_real_sandbox_cli_completes_ask_over_loopback`，当前环境没有 `bwrap`。该命令使用 fake model，不是真实模型实测，也不扩大为全量回归。
+
+交接记录中已有的后端首轮 43 项、管理 22 项加新增 2 项、读取 6／3 项、前端 30 项及单节点修复结果均为各自范围的定向结果；本次不重复执行，也不相加以声称独立总覆盖。管理页浏览器流程使用合成 fixture 和原生工具替身，未执行真实模型请求；用户配置、知识库和认证资源未被本次验收修改。

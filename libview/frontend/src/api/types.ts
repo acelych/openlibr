@@ -211,6 +211,61 @@ export interface CommitDetail {
   patch: string;
 }
 
+export type AdminJsonObject = { [key: string]: JsonValue };
+export type AdminSettingsValues = AdminJsonObject;
+
+export interface AdminHarness {
+  name: string;
+  description: string;
+}
+
+export interface AdminLibrary {
+  path: string | null;
+  exists: boolean;
+  counts: Counts | null;
+  git: boolean;
+  checkpointPresent: boolean;
+}
+
+export interface SettingsView {
+  configPath: string;
+  exists: boolean;
+  revision: string | null;
+  values: AdminSettingsValues;
+  redactedFields: string[];
+  harnesses: AdminHarness[];
+  library: AdminLibrary;
+  writable: boolean;
+  blockedReason: string | null;
+}
+
+export type AdminCheckStatus = 'ready' | 'missing' | 'unsupported' | 'unavailable';
+
+export interface AdminCheck {
+  name: string;
+  status: AdminCheckStatus;
+  detail: string;
+}
+
+export interface AdminChecks {
+  checks: AdminCheck[];
+}
+
+export interface AdminModels {
+  harness: string;
+  available: boolean;
+  models: string[];
+  reason: string | null;
+}
+
+export interface LibraryMutation {
+  path: string;
+  status: string;
+  counts: Counts;
+  git: boolean;
+  settings: SettingsView;
+}
+
 export type NetworkStatus = 'observed' | 'idle' | 'unavailable';
 
 export interface ProcessInfo {

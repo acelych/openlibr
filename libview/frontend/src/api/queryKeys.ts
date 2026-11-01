@@ -38,4 +38,7 @@ export const queryKeys = {
   history: (offset: number, limit: number) => ['history', offset, limit] as const,
   commit: (hash: string) => ['commit', hash] as const,
   network: ['network'] as const,
+  adminSettings: ['adminSettings'] as const,
+  adminChecks: ['adminChecks'] as const,
+  adminModels: (harness: string) => ['adminModels', harness] as const,
 };

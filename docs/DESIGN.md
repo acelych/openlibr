@@ -706,7 +706,6 @@ HTTP 请求线程中的致命 I/O、内存或 checkpoint 故障会触发本次 A
 - 对外最终交付是条目、组织后的上下文或综合回答，以及是否提供 Skill 等导出；Skill 不作为当前两类经验之外的新数据类型。
 - harness 原生指令载体、文件与工具范围、提交关联本次调用的具体方式。
 - 固定事实录入错误的更正协议、历史追溯粒度；不把它混入日常可编辑补丁。
-- LibView 的 Web 配置、环境与知识库管理入口：提案见 [LibView 设计第 11 节](../libview/DESIGN.md#11-后续提案配置环境与知识库管理未实现)。用户已确认重置采用删除旧知识库（含库自身 Git 历史）后重新初始化，不是普通知识 CRUD。现有实现仍为只读监控；初始化细节、管理写入与 CLI 的互斥、checkpoint 处理及失败恢复需先明确，不能由界面绕开本文件的业务和恢复规则。
 
 ## 8. 全局配置、资源与运行记录
 
@@ -730,9 +729,13 @@ Config.load 不启动 harness，也不创建全部资源目录。已有文件先
 | getPath(name)、resolvePath(value)、ensureDirectory(name) | Optional Path、Path、Path |
 | getEnvironment(scope)、getHarnessSettings(name)、getExecutionEnvironment()、toDict() | dict，均返回独立副本 |
 | getLoggingSettings() | dict，返回日志设置的独立副本 |
-| update(patch)、save() | void |
+| revision(configFile) | Optional[str]，静态方法；返回原始文件字节的 sha256，缺失为 None |
+| lockFile(configFile) | 上下文管理器；在 `.<config 文件名>.lock` 上非阻塞独占，竞争抛 ConfigBusyError |
+| update(patch)、save(*, expectedRevision=未传) | void；save 始终在该锁内 0600 原子替换 |
 
 load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。路径解析统一展开 `~`，相对资源路径以配置文件所在目录为基准，不随进程 cwd 改变。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。Agent 调用不设总运行时长或状态墙钟 deadline；旧版 `harnesses.opencode.timeout` 是已移除的显式配置键，加载时按未知字段具体拒绝并指出位置，不静默忽略，也不提供兼容别名。
+
+配置保存的并发协议是“锁内比较后替换”，不是让读改写变成事务：`revision(configFile)` 只读原始文件字节并计算 sha256（不存在返回 None），`lockFile(configFile)` 使用与配置文件同目录的 `.<config 文件名>.lock` 取得非阻塞独占锁，竞争立即失败。每次正常 `save()` 都在该锁内执行；调用方若传入 `expectedRevision`，进入锁时先计算一次当前 revision，并在临时文件完整写完、发布前再次计算，与请求值不符时抛明确的 ValueError、保留外部原文并清理临时文件。传 None 表示要求文件仍不存在，此时以现有 createOnly 的 `os.link` 语义发布，竞争出现的文件不会被覆盖而是报冲突。两次检查把外部手工编辑的窗口收窄到最终 replace 之前的极短区间，但该协议仍不宣称原子 compare-and-swap，也不声称对抗绕过该锁的外部写者或提供跨文件事务。Config.load 的首次创建原语保持不变，仍不覆盖并发创建的文件。
 
 当前默认配置全文如下：
 
@@ -965,6 +968,12 @@ RunLog.open(config, operation, *, checkpointKey=None) 构造上下文管理器�
 只读观测接口 `RunLog.readSnapshot(path) -> dict | None` 不创建运行作用域、不取得运行锁，也不创建、改写或删除任何文件或资源；路径不存在返回 None。它只校验观测封套和 checkpointDigest：路径必须是普通 UTF-8 文件，符号链接、非普通文件、不可读文本、截断或非法 JSON、非对象顶层、缺失或不为整数 1 的 `schemaVersion`（bool 也拒绝），以及 checkpoint 非对象或 digest 不符都抛出 RunCheckpointConflict。合法的旧观测状态若缺少 `schemaVersion`，运行恢复入口可继续把它当作旧运行信息处理，但该状态不是当前版本，readSnapshot 不把它当作合法观测快照。该接口不执行 controller.restore，不解释 checkpoint 的业务字段。
 
 `KnowledgeLibrary.compareContents(before, after, *, visible=None) -> list[dict]` 用 `parseContents` 构建两个独立只读图，并复用 `history` 使用的 `_changesBetween` 变更定义；返回与历史同形的 `kind=experience/tag`、`change=created/updated/deleted` 记录，标签记录带 `name`，`visible` 过滤隐藏派生。它是纯函数，不读写文件、不生成 id，也不改变当前 graph 或历史状态。
+
+`RunLog.maintenance(config)` 是与 `RunLog.open` 共用同一 `.<state 文件名>.lock` 的管理互斥上下文：它非阻塞取得真实运行锁，锁内读取状态快照并在发现任何保留 checkpoint（含损坏、不可读或 digest 不符）时拒绝，不创建 runId、日志或 state.json，也不发布状态或写日志；锁文件的创建及状态父目录是可允许的互斥设施。退出只释放锁。管理操作不得改用只读活性采样代替该互斥。实际调用次序为：配置 GET 稳定读取原始字节并绑定 sourceRevision；配置 PUT 匹配 binding／请求 revision、构造并验证候选 Config，再进入 `RunLog.maintenance`，最后调用 `Config.save(expectedRevision=revision)`，由 save 自行取得配置锁并两次复核，调用方不再嵌套 `Config.lockFile`；库操作仍在外层 `Config.lockFile` 内重新读取并匹配 revision，再进入 maintenance 调用库方法。
+
+`KnowledgeLibrary.initialize(root)` 只接受不存在或仅含 `.openlibr.lock` 的空目录，建立三份空 JSONL，不初始化 Git、不创建空提交，已有任何知识文件或 `.git` 时拒绝；`reset(root)` 在保留同一 `.openlibr.lock` inode 和库根目录的前提下删除旧三份 JSONL 与库自身 `.git`，再建立新的空库，不归档、不保留历史或身份预留。两者都返回 `{path, status, counts:{facts,derived,tags}, git:false}`，其中状态为 `initialized` 或 `reset`；都通过公开 `KnowledgeLibrary.lockRoot(root)` 取得库锁，实例 `lock()` 复用该实现。管理入口先做专用目录白名单校验（除三份 JSONL、`.git`、`.openlibr.lock` 外不得有其他顶层资源），拒绝危险根路径、符号链接祖先或知识文件、外部 gitdir／common-dir／linked worktree 登记及跟踪非知识文件的仓库；核心承担库范围基本校验，配置、日志、state 和会话的资源重叠由后端结合 Config 继续检查。重置不依赖严格 JSONL 解析，因此损坏库仍可安全重置；删除后初始化失败必须报告实际剩余现场，不伪装回滚成功。这些是库级生命周期操作，不是把初始化／reset 变成普通知识 CRUD。
+
+LibView 的 Web 配置、环境与知识库管理入口使用上述公开能力，契约见 [LibView 设计第 11 节](../libview/DESIGN.md#11-配置环境与知识库管理已实现)。用户已确认重置采用删除旧知识库（含库自身 Git 历史）后重新初始化，不是普通知识 CRUD；配置保存与库操作共用 CLI 的锁和 checkpoint 保护，失败时报告实际现场。界面不能绕开本文件的业务和恢复规则。
 
 run.logger 返回的适配器显式绑定 runId／invocationId，可以传入服务线程使用；普通 logging.getLogger 不会自动写入该运行文件。每次日志与快照发布由进程内锁串行执行，避免全局 logger 状态把不同运行混在一起。记录设施不根据工具文本切换业务活动，也不把文本当作有效回执。
 

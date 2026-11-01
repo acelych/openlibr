@@ -4,13 +4,13 @@
 
 ## 1. 定位与边界
 
-LibView 是 OpenLibr 的独立运行、只读可视化应用，其应用代码全部放在 `./libview/`。经确认补充的两个 OpenLibr 公开只读接口见 4.1。
+LibView 是 OpenLibr 的独立运行监控台：观测路径只读，另经显式的设置与管理入口提供配置和知识库管理写入；其应用代码全部放在 `./libview/`。经确认补充的两个 OpenLibr 公开只读接口见 4.1，管理接口见第 11 节。
 
 - **依赖方向：LibView → OpenLibr**。后端直接 import OpenLibr，复用 Config、KnowledgeLibrary、KnowledgeGraph 和经验对象，不复制 JSONL 解析器、资源身份规则或业务控制器。
 - **运行独立**：LibView 与 OpenLibr CLI 是不同进程；任一方启动、退出不要求另一方同时运行。OpenLibr 不导入 LibView，也不用为界面常驻一个 Agent。
 - 浏览器通过 LibView 后端观察本机资源，默认查看 `~/.config/openlibr/config.json` 指向的库，也可在启动时指定另一个已有配置。
-- 本期提供状态、当前任务、变更、知识网络、Git 历史和网络连接视图。不从界面启动、提交、取消或恢复工作流。
-- `state.json` 是观测及恢复资料，不是 LibView 可写的控制接口；controller 仍是业务状态的唯一所有者。
+- 本期提供状态、当前任务、变更、知识网络、Git 历史和网络连接视图，并提供设置与管理入口。不从界面启动、提交、取消或恢复工作流。
+- `state.json` 是观测及恢复资料，不是 LibView 可写的控制接口；管理写入不修改 state 或 checkpoint。controller 仍是业务状态的唯一所有者。
 
 设计基线：`../docs/DESIGN.md` 3.3、3.5、3.6、8；`../docs/DATA.md` 6–7；`../docs/AGENT.md` 1.1。下列五状态直接采用主设计，不重新定义工作流。
 
@@ -50,10 +50,13 @@ flowchart LR
     subgraph ViewProcess[独立 LibView 服务进程]
         API[FastAPI HTTP API]
         Monitor[观测与展示投影]
-        Reader[OpenLibr 公开只读接口]
+        Admin[AdminService 显式管理]
+        Reader[OpenLibr 监控只读接口]
         Probe[系统进程与网络探测]
         UI -->|HTTP 周期刷新／详情查询| API
+        UI -->|HTTP 显式管理操作| API
         API --> Monitor
+        API --> Admin
         Monitor --> Reader
         Monitor --> Probe
     end
@@ -73,6 +76,10 @@ flowchart LR
     Monitor -->|只读| State
     Monitor -->|只读| Logs
     Reader -->|import KnowledgeLibrary／KnowledgeGraph| Library
+    Admin -->|Config revision／lock／save| ConfigFile
+    Admin -->|RunLog.maintenance| State
+    Admin -->|KnowledgeLibrary initialize／reset| Library
+    Admin -->|失效缓存| Monitor
     Probe --> OS
     Probe -->|核对所有权| State
     Controller -->|写入| State
@@ -81,7 +88,7 @@ flowchart LR
     Runtime --> OS
 ```
 
-浏览器不直接读取文件或 import Python。LibView 中的 OpenLibr 对象只表示读取到的快照，不是正在运行的 controller 对象；两个进程之间不共享 Python 内存。
+浏览器不直接读取文件或 import Python。监控边只读；管理边只经 AdminService 调用 OpenLibr 公开管理入口，不自行写 JSONL、Git 或 state。LibView 中的 OpenLibr 对象只表示读取到的快照，不是正在运行的 controller 对象；两个进程之间不共享 Python 内存。
 
 ## 4. 后端职责类图
 
@@ -107,9 +114,52 @@ classDiagram
         +observeOwner(statePath, pid) LivenessView
         +observeConnections(owner) NetworkView
     }
+    class AdminService {
+        +settings() SettingsView
+        +updateSettings(request) SettingsView
+        +createConfig(request) SettingsView
+        +checks() ChecksView
+        +models(harness) ModelsView
+        +initializeLibrary(request) LibraryAdminResult
+        +resetLibrary(request) LibraryAdminResult
+    }
+    class SettingsView {
+        <<HTTP DTO>>
+        +configPath : String
+        +exists : Boolean
+        +revision : String
+        +values : JsonObject
+        +redactedFields : String[]
+        +harnesses : JsonObject
+        +library : JsonObject
+        +writable : Boolean
+        +blockedReason : String
+    }
+    class ChecksView {
+        <<HTTP DTO>>
+        +checks : JsonObject[]
+    }
+    class ModelsView {
+        <<HTTP DTO>>
+        +harness : String
+        +available : Boolean
+        +models : String[]
+        +reason : String
+    }
+    class LibraryAdminResult {
+        <<HTTP DTO>>
+        +path : String
+        +status : String
+        +counts : JsonObject
+        +git : Boolean
+        +settings : SettingsView
+    }
     class Config {
         <<OpenLibr existing>>
         +getPath(name)
+        +revision(configFile)
+        +lockFile(configFile)
+        +save(expectedRevision)
     }
     class KnowledgeLibrary {
         <<OpenLibr existing>>
@@ -120,6 +170,9 @@ classDiagram
         +readVersion(commit)
         +history(target, limit, startCommit, visible)
         +resolveCommit(hash)
+        +lockRoot(root)
+        +initialize(root)
+        +reset(root)
     }
     class KnowledgeGraph {
         <<OpenLibr existing>>
@@ -130,10 +183,15 @@ classDiagram
     class RunLog {
         <<OpenLibr existing>>
         +readSnapshot(path)
+        +maintenance(config)
     }
     MonitorService --> RunReader
     MonitorService --> LibraryReader
     MonitorService --> SystemProbe
+    AdminService --> Config : revision／lock／save
+    AdminService --> RunLog : maintenance lock
+    AdminService --> KnowledgeLibrary : initialize／reset
+    AdminService --> MonitorService : invalidate caches
     RunReader --> Config : resource paths
     RunReader --> RunLog : public snapshot reader
     LibraryReader --> Config : library path
@@ -142,7 +200,7 @@ classDiagram
     LibraryReader --> KnowledgeGraph : public queries
 ```
 
-`MonitorSnapshot` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象、checkpoint schema 或状态机。LibView 不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口。
+`MonitorSnapshot`、`SettingsView`、`ChecksView`、`ModelsView`、`LibraryAdminResult` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象或公开 Python 实体，也不是 checkpoint schema 或状态机。监控路径不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口；管理路径只经第 11 节公开入口保存配置、初始化和重置库，不推进 controller 业务状态。
 
 配置读取必须避免 `Config.load()` 在配置缺失时创建文件的副作用：读取已有配置后使用公开构造及校验；不存在时显示“尚未配置”，不初始化 OpenLibr。同样不为监控而创建库、状态文件或锁文件。
 
@@ -156,6 +214,8 @@ classDiagram
 | 任意两快照的领域变更汇总原本只有 KnowledgeLibrary 私有实现 | `KnowledgeLibrary.compareContents(before, after, *, visible=None)` 复用严格解析及现有变更定义；LibView 再补字段前后值展示，不复制“对象是否发生更新”的领域规则 |
 
 两项都是公开读接口，不新增领域对象或控制协议。readSnapshot 不存在时返回 None；只接受普通 UTF-8 文件及整数 schemaVersion=1，拒绝非法 JSON、非有限数字常量和失配 digest。运行恢复共用读取实现，并保留旧观测状态缺省版本字段的兼容路径。
+
+监控采样路径仍不调用写接口。第 11 节的管理写入口使用独立公开契约：`Config.revision`／`lockFile`／`save(expectedRevision)`、`RunLog.maintenance` 与 `KnowledgeLibrary.lockRoot`／`initialize`／`reset`；这些不属于监控采样，第 1—10 节的观测读取仍保持只读。
 
 另一个实际成本是 `KnowledgeLibrary.load()` 会加载并预留全历史资源 id：因此当前采样不反复调用 load。有 checkpoint 时直接 `parseContents()`；无 checkpoint 时在 LibView 做三份普通 UTF-8 文件的稳定字节采集，**仍只交给 OpenLibr 解析**，不自行逐行解析 JSONL。历史页面按需创建并缓存 KnowledgeLibrary 实例，历史读取失败只影响历史区，不阻断当前状态与已取得的图。
 
@@ -281,10 +341,11 @@ Git 历史复用 `history()` 与 `readVersion()`；提交消息、时间、分�
 3. **知识网络**：二分图、搜索、邻域展开、资源详情、当前／历史快照来源。
 4. **Git 历史**：提交列表、父提交、消息与时间、对象变更、选中提交的字段差异及文本 diff。
 5. **网络与进程**：关联进程树、TCP 连接、宿主机网卡及采样速率、观测能力说明。
+6. **设置与管理**：配置编辑与 revision 冲突、创建默认配置、harness／model 选项与静态环境检查；知识库位置、计数、Git 与 checkpoint 状态，以及显式初始化和重置。管理操作走独立写接口，成功后失效相关采样、图和历史缓存。
 
 顶栏始终保留当前监控配置、当前运行活性、最后采样时间、刷新／暂停。查看历史运行时加明显“历史”标识，历史状态图不覆盖顶栏的当前活性。服务断连时保留上次数据并标记过期，不继续展示为实时。
 
-LibView 是面向人的本机查看器，不是 Agent 的知识入口。人类查看完整知识图不会改变 controller 对工作中 Agent 的派生读取授权，也不把可视化内容注入 Agent 上下文。
+LibView 是面向人的本机监控与管理控制台，不是 Agent 的知识入口。人类查看完整知识图或执行管理操作都不会改变 controller 对工作中 Agent 的派生读取授权，也不把可视化内容注入 Agent 上下文。
 
 ## 9. 工程结构与 HTTP 边界
 
@@ -300,6 +361,7 @@ libview/
 │   │   ├── monitor.py        # 一次采样、来源一致性与展示投影
 │   │   ├── runs.py           # 只读 state／日志
 │   │   ├── library.py        # OpenLibr 图、历史和差异读取
+│   │   ├── admin.py          # 配置、环境检查与库生命周期管理
 │   │   └── system.py         # 只读进程／锁所有权／网络采样
 │   └── tests/
 └── frontend/
@@ -308,7 +370,7 @@ libview/
     └── tests/
 ```
 
-API 按读取成本分开，不把全图、正文与历史塞进每次刷新：
+观测 API 只读，管理 API 走显式写入口；两者按读取成本和权限分开，不把全图、正文与历史塞进每次刷新：
 
 | API | 用途 |
 | --- | --- |
@@ -318,8 +380,11 @@ API 按读取成本分开，不把全图、正文与历史塞进每次刷新：
 | `GET /api/graph`、`/api/resources/{id}` | 指定快照或版本的图邻域与资源详情 |
 | `GET /api/history`、`/api/commits/{hash}` | 分页提交历史与提交差异 |
 | `GET /api/network` | 当前活性证据所关联的进程与网络采样 |
+| `GET /api/admin/settings`、`/api/admin/checks`、`/api/admin/models` | 管理表单的当前配置、revision、静态环境检查及可用 harness model 选项 |
+| `PUT /api/admin/settings`、`POST /api/admin/config` | 显式保存配置或创建默认配置；锁竞争、revision 不符和外部改写均返回冲突 |
+| `POST /api/admin/library/initialize`、`/api/admin/library/reset` | 显式初始化空库或删库重建；共用库锁并拒绝保留 checkpoint |
 
-接口必须显式传递快照／版本来源，版本失效返回 409，不能拿上一轮的 id 偷换成当前正文。字段及分页格式见 API.md。本期一个服务绑定一个配置；切换库通过启动参数，浏览器不传任意文件路径。
+观测接口必须显式传递快照／版本来源，版本失效返回 409，不能拿上一轮的 id 偷换成当前正文。管理接口同样绑定服务当前配置，并携带读取时的 revision；浏览器不传任意文件路径。字段及分页格式见 API.md。本期一个服务绑定一个配置；可在设置页修改 `paths.library` 并在保存成功后失效相关缓存、重新绑定读取，也可在启动时指定另一配置。
 
 ## 10. 实现后的验收边界
 
@@ -333,19 +398,19 @@ API 按读取成本分开，不把全图、正文与历史塞进每次刷新：
 
 已按“Python 依赖 OpenLibr、进程独立、HTTP 向浏览器提供展示投影”的边界实现并完成定向验收；不据此宣称新的跨文件原子性或完整运行归档能力。
 
-## 11. 后续提案：配置、环境与知识库管理（未实现）
+## 11. 配置、环境与知识库管理（已实现）
 
-2026-10-31 用户建议增加 Web GUI，用于选择 harness 和 model、修改 OpenLibr 配置与环境、初始化和重置知识库。本节记录下一版方向及待定事项，不改变第 1—10 节已实现的只读契约，也不表示已开放写 API。
+2026-10-31 用户建议增加 Web GUI，用于选择 harness 和 model、修改 OpenLibr 配置与环境、初始化和重置知识库。本节保留该提案的定位，并记录已落到 OpenLibr 公开入口的核心契约：观测页面仍是只读，管理操作走显式写入口；配置保存与库初始化／重置由程序级设施承担，不在 Web handler 中重写生命周期。初始化和 reset 是库级生命周期操作，不是普通知识 CRUD。
 
 ### 11.1 页面与能力
 
-建议增加“设置与管理”入口，按以下内容组织：
+“设置与管理”入口按以下内容组织：
 
-| 分区 | 建议能力 | 与现有设施的关系 |
+| 分区 | 能力 | 与现有设施的关系 |
 | --- | --- | --- |
 | 配置 | 创建默认配置；选择默认 harness、model；设置原生配置位置、库位置及日志等级；查看修改并保存 | 使用现有 Config 构造、update、save 与路径解析；不复制一套默认值或校验规则 |
 | 执行环境 | 编辑配置中的环境变量、沙箱网络与文件访问设置；检查 Python、Git、harness、bwrap 及必要资源是否可用 | 修改 OpenLibr 的 environment／executionEnvironment，不把配置保存等同于宿主 shell 或已运行进程环境已改变 |
-| 知识库 | 查看解析后的实际位置、资源数量、Git 和 checkpoint 状态；显式初始化空库；提供语义清晰的重置操作 | 管理行为归 OpenLibr 的公开设施，LibView 负责表单、展示和调用，不在 Web handler 中另写 JSONL／Git 生命周期 |
+| 知识库 | 查看解析后的实际位置、资源数量、Git 和 checkpoint 状态；显式初始化空库；提供语义清晰的重置操作 | 管理行为归 OpenLibr 的公开设施：`KnowledgeLibrary.initialize`／`reset` 负责 JSONL／Git 生命周期，LibView 只负责表单、展示和调用 |
 
 当前实际适配器只有 OpenCode。harness 选择应来自已实现、已注册的能力，不能只因 config 中存在一个名称就展示为可运行。未来新增适配器后再扩展选项。
 
@@ -355,28 +420,42 @@ API 按读取成本分开，不把全图、正文与历史塞进每次刷新：
 
 ### 11.2 配置保存与生效
 
-- 页面绑定服务当前监控的配置，不把浏览器传入的任意路径当成已授权管理目标。库位置可编辑范围及保存后的监控切换方式待设计。
-- 编辑基于已读取配置，只更新用户提交的字段，保留其他有效配置和环境变量。凭据值不随完整 config 回传浏览器，脱敏显示值不能在保存时覆盖原值；敏感变量的编辑方式待确定。
-- 复用 Config 校验并按字段返回错误；检测编辑期间的外部改写后报告冲突。现有 Config.save 只有单文件原子替换，不具备并发 compare-and-swap，所需的并发写协议必须在实现前明确。
-- 配置保存影响后续调用，不在线更换当前 Agent 的 harness、model、权限或执行环境。运行中以及保留 checkpoint 时哪些字段允许修改、何时切换资源路径，需要明确规则。
-- 观测页面仍保持只读；管理操作走显式写入口，成功后重新读取实际结果并使相关采样、图和历史缓存失效。
+- 页面绑定服务当前监控的配置，不把浏览器传入的任意路径当成已授权管理目标。`paths` 中只允许编辑 `library` 和 `opencodeConfig`；库路径不得与配置、state、日志、临时目录、产物、工作目录、原生数据库或认证资源重叠，也不得与原生配置路径重叠。
+- GET 稳定读取原始配置字节并绑定 `sourceRevision`；响应中的环境值全部为 null，并列出脱敏字段。PUT 基于该读取结果构造候选配置，只替换明确提交的字段：未编辑的环境值必须省略，不能回传 null 或脱敏占位符覆盖原值；候选配置仍经 Config 校验和 harness／环境检查。
+- 实际保存次序是：PUT 先比较 binding／请求 revision，验证候选 Config，再进入 `RunLog.maintenance` 取得 state 互斥并拒绝保留 checkpoint，最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核 revision。调用方不得在 `save` 外再嵌套 `Config.lockFile`，避免同一 flock 自冲突。
+- 配置保存影响后续调用，不在线更换当前 Agent 的 harness、model、权限或执行环境。锁竞争、revision 不符或文件被外部改写都明确失败并保留原文件。
+- 观测页面仍保持只读；管理操作走显式写入口。同源保存成功后重新读取实际配置、失效相关采样／图／历史缓存并返回最新 `SettingsView`。
 
 ### 11.3 初始化与“重置”的语义
 
-初始化建议只针对尚不存在的库，创建符合既有存储约定的空库，不覆盖已有 JSONL、不启动 Agent，也不创建空 Git 提交。是否需要提前初始化 Git 仓库，应与 OpenLibr 现有的首次成功更新收尾契约一起确定。
+初始化只针对尚不存在的库（或仅含共享锁文件的空目录），创建符合既有存储约定的三份空 JSONL，不覆盖已有 JSONL、不启动 Agent，也不创建空 Git 提交。初始化不提前建立 Git 仓库；首次成功更新仍按既有收尾契约决定是否建库。
 
-**重置方向已由用户确认（2026-10-31）：删除旧知识库，重新初始化。** 暂不实现直接知识 CRUD，也不采用归档旧库或保留原 Git 历史的重置方式。删除范围包括专用知识库目录中的三份 JSONL 和库自身的 Git 历史，然后在原配置位置建立新的空库；具体初始化、互斥和失败恢复实现仍待设计。
+**重置方向已由用户确认（2026-10-31）：删除旧知识库，重新初始化。** 不实现直接知识 CRUD，也不采用归档旧库或保留原 Git 历史的重置方式。删除范围包括专用知识库目录中的三份 JSONL 和库自身的 Git 历史，然后在原配置位置建立新的空库。实现保留库根目录和原 `.openlibr.lock` inode，防止并发者因换锁分裂；重置不依赖严格 JSONL 解析，因此损坏库也能执行。
 
 这是终止旧库并创建新库的库级生命周期操作，不是绕过固定事实不可整体删除约束的普通 CRUD，也不能以只清空三份 JSONL、留下旧历史和身份预留的方式冒充完成重置。同一知识库内的历史资源 id 不可复用规则保持不变。
 
-执行前应展示目标库及将删除其 Git 历史的结果；只处理经校验的专用知识库目录，不能因为配置的路径包含其他资源就一并删除。配置、认证、日志、会话与 checkpoint 不因“重置知识库”被顺带删除。删除后初始化失败必须如实报告实际状态，不能宣称已恢复旧库或重置成功；具体失败恢复契约在实现前明确。
+执行前应展示目标库及将删除其 Git 历史的结果；只处理经校验的专用知识库目录（顶层只允许三份 JSONL、`.git` 和 `.openlibr.lock`），不能因为配置的路径包含其他资源就一并删除。拒绝危险根路径、符号链接祖先或知识文件、外部 gitdir／common-dir／linked worktree 登记及跟踪非知识文件的仓库。配置、认证、日志、会话与 checkpoint 不因“重置知识库”被顺带删除。删除后初始化失败必须如实报告实际剩余现场，不能宣称已恢复旧库或重置成功；核心不回滚成假成功。
 
-管理写入必须与 CLI 共享 OpenLibr 的运行／库互斥规则；只读活性采样不是写锁。库被占用或存在未处理 checkpoint 时不直接覆写现场。当前没有公开的初始化／重置管理入口，所需领域操作、锁边界与失败恢复契约应先在 OpenLibr 内收拢，再由 LibView 调用。
+管理写入必须与 CLI 共享 OpenLibr 的运行／库互斥规则；只读活性采样不是写锁。库被占用或存在未处理 checkpoint 时不直接覆写现场。公开入口已经收拢在 OpenLibr：`RunLog.maintenance` 复用 CLI 的 state 锁并拒绝 checkpoint，`KnowledgeLibrary.lockRoot` 复用 CLI 的 `.openlibr.lock`；LibView 不自行取得或替换这些锁。
 
-### 11.4 建议实施顺序与验证
+### 11.4 实施顺序与验证
 
-1. 配置与环境只读检查、harness／model 选项及配置编辑保存。
-2. 显式创建配置和初始化空库，保存后刷新现有监控页面。
-3. 按已确认的“删库并重新初始化”语义，明确资源锁和失败恢复后实现库管理。
+1. 配置与环境只读检查、harness／model 选项及配置编辑保存（核心 revision 冲突检测与锁已提供）。
+2. 显式创建配置和初始化空库，保存后刷新现有监控页面（`KnowledgeLibrary.initialize` 已提供）。
+3. 按已确认的“删库并重新初始化”语义实现库管理（`KnowledgeLibrary.reset` 已提供，共用锁与失败现场报告）。
 
-验证按边界选择：配置合并／脱敏／选项映射用单元测试；真实配置保存、外部改写冲突、CLI 互斥、初始化／重置失败保留用隔离目录集成测试；最后通过浏览器验证编辑—保存—重新读取及监控刷新。模型静态列表与替身连通测试不作为真实模型就绪验收。
+验证按边界选择：配置合并／脱敏／选项映射、revision 与锁冲突用单元测试；真实配置保存、外部改写冲突、CLI 互斥、checkpoint 保护、初始化／重置失败保留用隔离目录集成测试；最后通过浏览器验证编辑—保存—重新读取及监控刷新。模型静态列表与替身连通测试不作为真实模型就绪验收。
+
+### 11.5 已实现的公开管理契约
+
+| 入口 | 契约 |
+| --- | --- |
+| `Config.revision(configFile)` | 返回原始文件字节的 sha256；文件不存在返回 None |
+| `Config.lockFile(configFile)` | 在 `.<config 文件名>.lock` 上非阻塞独占；竞争以 `ConfigBusyError` 失败 |
+| `Config.save(*, expectedRevision=未传)` | 始终在配置锁内以 0600 原子替换；给定 revision 时在入锁和发布前两次比较原始文件，不符抛 ValueError 并保留原文件；None 使用 createOnly 链接语义要求文件仍不存在 |
+| `RunLog.maintenance(config)` | 取得与 CLI 相同的 `.<state 文件名>.lock`，锁内读取快照并拒绝任何保留 checkpoint（损坏也拒绝）；可创建锁文件及父目录作为互斥设施，但不创建运行、日志或 state，退出只释放锁 |
+| `KnowledgeLibrary.initialize(root)` | 只接受不存在或仅含锁文件的空目录，创建三份空 JSONL，不建 Git；返回 `{path, status:"initialized", counts:{facts:0,derived:0,tags:0}, git:false}` |
+| `KnowledgeLibrary.reset(root)` | 保留库根与 `.openlibr.lock` inode，删除旧三份 JSONL 和库自身 `.git`，建立新空库；返回 `status:"reset"` 的同形结果 |
+| `KnowledgeLibrary.lockRoot(root)` | 不加载 graph 的公开库锁；实例 `lock()` 复用同一实现 |
+
+实际调用次序如下。配置 GET 稳定读取原始字节，把 `sourceRevision` 绑定到当前配置；配置 PUT 先匹配 binding／请求 revision，构造并验证候选 Config，再进入 `RunLog.maintenance(config)`，最后调用 `Config.save(expectedRevision=revision)`；`save` 自己取得配置锁并在锁内两次复核 revision，调用方不再嵌套 `Config.lockFile`。库操作仍在外层 `Config.lockFile(boundConfigPath)` 内重新读取配置并匹配 revision，随后进入 `RunLog.maintenance(config)`，最后调用 `KnowledgeLibrary.initialize`／`reset`，由库方法取得同一 `.openlibr.lock`。checkpoint 保护和锁竞争都直接失败，不排队、不覆写。无效目标、已有库或不安全目录抛 ValueError（后端映射为拒绝），删除或新库写入失败抛 OSError 并附实际剩余现场。管理与日常 CRUD 分开，初始化／reset 不进入普通经验编辑接口。

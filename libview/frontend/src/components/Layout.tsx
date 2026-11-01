@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Settings,
   WifiOff,
   type LucideIcon,
 } from 'lucide-react';
@@ -68,6 +69,13 @@ const navItems: NavItem[] = [
     href: '#/network',
     icon: Activity,
   },
+  {
+    key: 'settings',
+    label: '设置与管理',
+    hint: '配置与知识库',
+    href: '#/settings',
+    icon: Settings,
+  },
 ];
 
 const pageLabels: Record<PageKey, string> = {
@@ -76,6 +84,7 @@ const pageLabels: Record<PageKey, string> = {
   knowledge: '知识网络',
   git: 'Git 历史',
   network: '网络与进程',
+  settings: '设置与管理',
 };
 
 function Brand(): JSX.Element {
@@ -86,7 +95,7 @@ function Brand(): JSX.Element {
       </span>
       <span className="brand__text">
         <strong>LibView</strong>
-        <small>OpenLibr 只读监控台</small>
+        <small>OpenLibr 监控与管理</small>
       </span>
     </a>
   );
@@ -132,7 +141,9 @@ function Sidebar({ active }: { active: PageKey }): JSX.Element {
             {source?.library ? baseName(source.library) : '尚未读取'}
           </code>
         </div>
-        <p className="sidebar__note">只读观察 · 不启动、不提交、不恢复工作流</p>
+        <p className="sidebar__note">
+          观测默认只读 · 设置页显式管理配置与知识库
+        </p>
       </div>
     </aside>
   );

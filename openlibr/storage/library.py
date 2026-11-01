@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -33,6 +34,14 @@ class LibraryBusyError(LibraryGitError):
     """Another workflow owns this library's writer lock."""
 
 
+class LibraryManagementError(ValueError):
+    """The requested library lifecycle operation is not allowed."""
+
+
+class LibraryOperationError(OSError):
+    """A library lifecycle operation failed while changing files."""
+
+
 class KnowledgeLibrary:
     """Holds one graph backed by ``tag.jsonl``, ``fact.jsonl`` and ``deriv.jsonl``.
 
@@ -43,6 +52,8 @@ class KnowledgeLibrary:
     """
 
     _lockName = ".openlibr.lock"
+    _knowledgeNames = ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
+    _allowedTopLevel = {*_knowledgeNames, ".git", _lockName}
     _historyLimit = 100
 
     def __init__(self, root: str | Path) -> None:
@@ -192,12 +203,15 @@ class KnowledgeLibrary:
         """Low-level save: rewrite all three files without staging or committing Git."""
         self.install(self.serialize())
 
+    @classmethod
     @contextmanager
-    def lock(self):
-        """Serialize writers for this library, even across different configs."""
-        self.root.mkdir(parents=True, exist_ok=True)
-        lockFile = self.root / self._lockName
-        fd = os.open(lockFile, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    def lockRoot(cls, root: str | Path):
+        """Serialize writers for one library root without loading its graph."""
+        path = Path(root).expanduser().resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        lockFile = path / cls._lockName
+        flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lockFile, flags, 0o600)
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -205,12 +219,244 @@ class KnowledgeLibrary:
                 raise LibraryBusyError(
                     "Knowledge library is busy in another workflow"
                 ) from None
-            yield self
+            yield path
         finally:
             try:
                 fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
                 os.close(fd)
+
+    @contextmanager
+    def lock(self):
+        """Serialize writers for this library, even across different configs."""
+        with self.lockRoot(self.root):
+            yield self
+
+    @classmethod
+    def initialize(cls, root: str | Path) -> dict:
+        """Create an empty three-file library when no library exists yet.
+
+        Only an absent directory or one containing just the shared lock file is
+        accepted. The empty library has no Git repository and no empty commit;
+        an existing knowledge library is rejected rather than overwritten.
+        """
+        target = cls._managementRoot(root)
+        with cls.lockRoot(target) as lockedRoot:
+            cls._assertManageableRoot(lockedRoot)
+            names = {path.name for path in lockedRoot.iterdir()}
+            if names & set(cls._knowledgeNames) or ".git" in names:
+                raise LibraryManagementError(
+                    f"Knowledge library already exists at {lockedRoot}"
+                )
+            unexpected = names - {cls._lockName}
+            if unexpected:
+                raise LibraryManagementError(
+                    "Refusing to initialize a nonempty directory "
+                    f"{lockedRoot}; found {sorted(unexpected)}"
+                )
+            cls._createEmptyKnowledge(lockedRoot)
+        return cls._managementResult(lockedRoot, "initialized")
+
+    @classmethod
+    def reset(cls, root: str | Path) -> dict:
+        """Delete the old knowledge JSONL and Git history, then recreate empty.
+
+        The library root and its ``.openlibr.lock`` inode are preserved so the
+        CLI and management operations keep sharing one lock. No archive or
+        historical id reservation is retained. Failures report the actual
+        remaining state instead of claiming a rollback.
+        """
+        target = cls._managementRoot(root)
+        with cls.lockRoot(target) as lockedRoot:
+            cls._assertManageableRoot(lockedRoot)
+            names = {path.name for path in lockedRoot.iterdir()}
+            if ".git" in names:
+                cls._assertSafeGitRepository(lockedRoot)
+            cls._deleteKnowledge(lockedRoot)
+            cls._createEmptyKnowledge(lockedRoot)
+        return cls._managementResult(lockedRoot, "reset")
+
+    @staticmethod
+    def _managementResult(root: Path, status: str) -> dict:
+        return {
+            "path": str(root),
+            "status": status,
+            "counts": {"facts": 0, "derived": 0, "tags": 0},
+            "git": False,
+        }
+
+    @classmethod
+    def _managementRoot(cls, root: str | Path) -> Path:
+        raw = Path(os.path.abspath(Path(root).expanduser()))
+        cls._rejectSymlinkAncestors(raw)
+        resolved = raw.resolve()
+        if resolved == Path(resolved.anchor):
+            raise LibraryManagementError("Refusing to manage the filesystem root")
+        try:
+            home = Path.home().resolve()
+        except (OSError, RuntimeError):
+            home = None
+        if home is not None and (resolved == home or resolved in home.parents):
+            raise LibraryManagementError(
+                "Refusing to manage the user home directory or its ancestors"
+            )
+        if raw.exists() and not raw.is_dir():
+            raise LibraryManagementError(f"Library path is not a directory: {resolved}")
+        return resolved
+
+    @staticmethod
+    def _rejectSymlinkAncestors(path: Path) -> None:
+        for candidate in (path, *path.parents):
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise LibraryOperationError(
+                    f"Unable to inspect library path {candidate}: {error}"
+                ) from error
+            if stat.S_ISLNK(info.st_mode):
+                raise LibraryManagementError(
+                    f"Library path uses a symlink: {candidate}"
+                )
+
+    @classmethod
+    def _assertManageableRoot(cls, root: Path) -> None:
+        info = root.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise LibraryManagementError(f"Library path is a symlink: {root}")
+        if not stat.S_ISDIR(info.st_mode):
+            raise LibraryManagementError(f"Library path is not a directory: {root}")
+        names = {path.name for path in root.iterdir()}
+        unexpected = names - cls._allowedTopLevel
+        if unexpected:
+            raise LibraryManagementError(
+                "Library directory contains resources other than the three JSONL "
+                f"files, .git and the lock: {sorted(unexpected)}"
+            )
+        for name in names:
+            path = root / name
+            info = path.lstat()
+            if name in cls._knowledgeNames:
+                if not stat.S_ISREG(info.st_mode):
+                    label = "symlink" if stat.S_ISLNK(info.st_mode) else "non-regular file"
+                    raise LibraryManagementError(
+                        f"Knowledge file is a {label}, not a regular file: {path}"
+                    )
+            elif name == ".git":
+                if not stat.S_ISDIR(info.st_mode):
+                    raise LibraryManagementError(
+                        "Library .git is not a directory; external gitdir or "
+                        "worktree layouts are not supported"
+                    )
+            elif name == cls._lockName and not stat.S_ISREG(info.st_mode):
+                raise LibraryManagementError(
+                    f"Library lock is not a regular file: {path}"
+                )
+
+    @classmethod
+    def _createEmptyKnowledge(cls, root: Path) -> None:
+        try:
+            for name in cls._knowledgeNames:
+                cls._writeText(root / name, "")
+        except OSError as error:
+            present = sorted(path.name for path in root.iterdir())
+            raise LibraryOperationError(
+                f"Unable to initialize an empty knowledge library at {root}: "
+                f"{error}; current entries: {present}"
+            ) from error
+
+    @classmethod
+    def _deleteKnowledge(cls, root: Path) -> None:
+        gitPath = root / ".git"
+        if gitPath.exists():
+            try:
+                shutil.rmtree(gitPath)
+            except OSError as error:
+                present = sorted(path.name for path in root.iterdir())
+                raise LibraryOperationError(
+                    f"Unable to delete library Git history {gitPath}: {error}; "
+                    f"current entries: {present}"
+                ) from error
+        for name in cls._knowledgeNames:
+            path = root / name
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                present = sorted(entry.name for entry in root.iterdir())
+                raise LibraryOperationError(
+                    f"Unable to delete knowledge file {path}: {error}; "
+                    f"current entries: {present}"
+                ) from error
+
+    @classmethod
+    def _assertSafeGitRepository(cls, root: Path) -> None:
+        def output(*args: str) -> str:
+            result = cls._gitAt(root, list(args), check=False, text=True)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip().splitlines()
+                raise LibraryOperationError(
+                    "Unable to inspect the library Git repository: "
+                    + (detail[-1] if detail else "unknown error")
+                )
+            return result.stdout
+
+        def resolveGitPath(value: str) -> Path:
+            path = Path(value.strip()).expanduser()
+            if not path.is_absolute():
+                path = root / path
+            return path.resolve()
+
+        top = resolveGitPath(output("rev-parse", "--show-toplevel"))
+        if top != root:
+            raise LibraryManagementError(
+                "Library path is not the root of its own Git repository"
+            )
+        expectedGitDir = (root / ".git").resolve()
+        gitDir = resolveGitPath(output("rev-parse", "--absolute-git-dir"))
+        if gitDir != expectedGitDir:
+            raise LibraryManagementError(
+                "Library uses an external Git directory or worktree"
+            )
+        commonDir = resolveGitPath(output("rev-parse", "--git-common-dir"))
+        if commonDir != expectedGitDir:
+            raise LibraryManagementError(
+                "Library Git common directory is outside its own .git"
+            )
+        try:
+            registered = {path.name for path in (expectedGitDir / "worktrees").iterdir()}
+        except FileNotFoundError:
+            registered = set()
+        except OSError as error:
+            raise LibraryOperationError(
+                f"Unable to inspect library Git worktree registrations: {error}"
+            ) from error
+        if registered:
+            raise LibraryManagementError(
+                "Library Git repository has linked worktrees outside the library"
+            )
+        worktrees = {
+            resolveGitPath(line[len("worktree "):])
+            for line in output("worktree", "list", "--porcelain").splitlines()
+            if line.startswith("worktree ")
+        }
+        if worktrees - {root}:
+            raise LibraryManagementError(
+                "Library Git repository has linked worktrees outside the library"
+            )
+        tracked: set[str] = set()
+        head = cls._gitAt(root, ["rev-parse", "--verify", "HEAD"], check=False, text=True)
+        if head.returncode == 0:
+            tracked.update(output("ls-tree", "-r", "--name-only", "HEAD").splitlines())
+        tracked.update(output("ls-files").splitlines())
+        names = {line for line in tracked if line}
+        if names - set(cls._knowledgeNames):
+            raise LibraryManagementError(
+                "Library repository tracks files other than tag.jsonl, "
+                "fact.jsonl and deriv.jsonl"
+            )
 
     # ------------------------------------------------------------------- Git
     def version(self) -> str | None:
@@ -388,8 +634,8 @@ class KnowledgeLibrary:
 
     def _blobId(self, name: str, value: str) -> str:
         """Let Git's own clean/filter rules compute the committed blob id."""
-        result = self._runGit(
-            ["hash-object", f"--path={name}", "--stdin"],
+        result = self._gitAt(
+            self.root, ["hash-object", f"--path={name}", "--stdin"],
             check=True, text=False, input=value.encode("utf-8"),
         )
         return result.stdout.decode("utf-8").strip()
@@ -478,10 +724,11 @@ class KnowledgeLibrary:
             )
 
     def _git(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
-        return self._runGit(args, check=check, text=True)
+        return self._gitAt(self.root, args, check=check, text=True)
 
-    def _runGit(
-        self, args: list[str], *, check: bool, text: bool,
+    @classmethod
+    def _gitAt(
+        cls, root: Path, args: list[str], *, check: bool, text: bool,
         input: bytes | str | None = None,
     ) -> subprocess.CompletedProcess:
         environment = {
@@ -490,7 +737,7 @@ class KnowledgeLibrary:
         }
         environment["GIT_TERMINAL_PROMPT"] = "0"
         command = [
-            "git", "-C", str(self.root),
+            "git", "-C", str(root),
             "-c", "user.name=OpenLibr",
             "-c", "user.email=openlibr@localhost",
             *args,

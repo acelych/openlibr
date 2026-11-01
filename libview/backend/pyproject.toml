@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "libview"
 version = "0.1.0"
-description = "Read-only local viewer for OpenLibr"
+description = "Local OpenLibr viewer with read-only monitoring and explicit administration"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",

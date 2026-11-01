@@ -456,6 +456,8 @@ source 保存原始来源定位，不要求存储目录中存在同名文件；c
 
 初始化先逐行读取 tag.jsonl，用记录键作为 Tag id 登记标签；再读取 fact.jsonl 和 deriv.jsonl，用记录键作为经验 id，构建经验，并按 `tagAsso.tag` 的 id 解析已登记标签、建立关联与邻接。三个文件之间不得有重复资源 id。加载从不生成新 id，也不迁移旧名称引用；找不到对应标签 id 时按上下文报错。若磁盘记录把名称写进 `tagAsso.tag`，不会按名称猜测或建立迁移协议，而会以未知标签 id 的具体错误失败。不自动执行内嵌脚本。不存在的库可初始化为空集合。
 
+库级初始化和重置是公开生命周期操作，不是普通知识 CRUD。`initialize` 只用于创建尚不存在的空库；`reset` 删除旧库的三份 JSONL 与库自身 Git 历史后重新建立空库，不归档旧内容，也不保留历史资源 id 预留。两者共用 `lockRoot` 的真实库锁，重置始终保留库根目录和原 `.openlibr.lock` inode，避免并发者打开旧锁文件后与新锁分裂。专用根目录只允许三份 JSONL、`.git` 和 `.openlibr.lock` 这些顶层资源；其他文件、危险根路径、符号链接祖先或知识文件、外部 gitdir／common-dir／linked worktree 登记 以及跟踪非知识文件的仓库都被拒绝。重置不要求先严格解析损坏的 JSONL；删除或新库初始化失败时报告实际剩余现场和具体错误，不宣称已回滚或成功。配置、日志、state 和会话等资源与库位置的重叠由后端结合 Config 检查，核心承担库范围基本校验。
+
 KnowledgeLibrary 的公开操作：
 
 | 操作 | 契约 |
@@ -466,6 +468,9 @@ KnowledgeLibrary 的公开操作：
 | `resourceIds(contents: dict) -> set[str]` | 基于 `parseContents` 的同一严格解析提取全部 tag／fact／deriv 资源 id；不另写宽松解析。controller 的恢复、预留和基线核对只调用公开接口，不自行解析 JSONL |
 | `compareContents(before, after, *, visible=None) -> list[dict]` | 用 `parseContents` 构建两个只读图并复用历史 `_changesBetween`，返回与 `history` 同形的经验／标签变更：`kind=experience/tag`、`change=created/updated/deleted`，标签记录含 `name`；`visible` 过滤隐藏派生。纯函数，不读写文件、不生成 id、不改变当前 graph |
 | `save() -> void`、`install(contents) -> void` | 只重写工作区三份 JSONL，不暂存、不提交 Git；workflow 只安装图表示真正变化的文件，未变文件保留原文 |
+| `lockRoot(root)` | 类方法；在不加载 graph 的情况下从库根取得同一非阻塞写锁，返回上下文中的根路径；实例 `lock()` 复用它 |
+| `initialize(root) -> dict` | 只接受不存在或仅含 `.openlibr.lock` 的空目录，建立三份空 JSONL，不初始化 Git、不创建空提交，已有知识文件或 `.git` 时拒绝；返回 `{path, status:"initialized", counts:{facts:0,derived:0,tags:0}, git:false}` |
+| `reset(root) -> dict` | 保留同一库根与 `.openlibr.lock` inode，删除旧三份 JSONL 和库自身 `.git`，再建立新的空库；不归档、不保留历史或身份预留，返回 `status:"reset"` 的同形结果 |
 | `lock()` | 非阻塞取得库内写锁；已被其他 workflow 占用时立即抛出 LibraryBusyError，不等待 |
 | `version() -> Optional[str]` | 返回库自身 Git 的 HEAD，未出生时返回 None |
 | `assertIterationStart() -> void` | 新一轮更新开始前拒绝无 checkpoint 授权的未提交知识变化、外来暂存文件、非本库仓库根和其他受跟踪文件 |

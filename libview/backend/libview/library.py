@@ -282,6 +282,14 @@ class LibraryReader:
         self._changeCountCache: dict[tuple[str, str], dict[str, int]] = {}
         self._libraryCache: dict[tuple[Path, str | None], KnowledgeLibrary] = {}
 
+    def invalidate(self) -> None:
+        """Drop every cached graph, disk read and historical reader."""
+        with self._lock:
+            self._diskCache.clear()
+            self._graphCache.clear()
+            self._changeCountCache.clear()
+            self._libraryCache.clear()
+
     @staticmethod
     def git(root: Path | None) -> GitMetadata | None:
         return None if root is None else GitMetadata(root)

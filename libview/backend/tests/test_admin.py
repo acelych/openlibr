@@ -1,0 +1,650 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+import pytest
+
+from openlibr.config import Config
+from openlibr.logging import RunLog
+
+from libview.app import create_app
+from libview.runs import loadConfig
+from .conftest import (
+    buildContents, fileHashes, initLibraryGit, makeCheckpoint, writeConfig, writeLibrary,
+)
+
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def isolatedHome(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def _writeValues(path: Path, values: dict) -> Config:
+    config = Config(path, values)
+    config.save()
+    return config
+
+
+def _settings(client: TestClient) -> dict:
+    response = client.get("/api/admin/settings")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _revision(client: TestClient) -> str:
+    revision = _settings(client)["revision"]
+    assert isinstance(revision, str) and revision
+    return revision
+
+
+def test_missing_config_settings_do_not_create_files(tmp_path):
+    path = tmp_path / "nested" / "config.json"
+    client = TestClient(create_app(path))
+    payload = _settings(client)
+    assert payload["configPath"] == str(path.resolve())
+    assert payload["exists"] is False
+    assert payload["revision"] is None
+    assert payload["writable"] is True
+    assert payload["blockedReason"] is None
+    assert payload["library"]["exists"] is False
+    assert payload["library"]["counts"] is None
+    assert payload["library"]["git"] is False
+    assert payload["library"]["checkpointPresent"] is False
+    assert payload["values"]["defaultHarness"] == "opencode"
+    assert payload["values"]["environment"]["opencode"]["OPENCODE_DISABLE_PROJECT_CONFIG"] is None
+    assert "environment.opencode.OPENCODE_DISABLE_PROJECT_CONFIG" in payload["redactedFields"]
+    assert payload["harnesses"] == [{"name": "opencode", "description": "OpenCode CLI 1.19.4"}]
+    assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_create_config_only_once_and_require_null_revision(tmp_path):
+    client = TestClient(create_app(tmp_path / "config.json"))
+    created = client.post("/api/admin/config", json={"revision": None})
+    assert created.status_code == 200, created.text
+    payload = created.json()
+    assert payload["exists"] is True
+    assert payload["revision"]
+    assert (tmp_path / "config.json").exists()
+    repeated = client.post("/api/admin/config", json={"revision": None})
+    assert repeated.status_code == 409
+    invalid = client.post("/api/admin/config", json={"revision": "abc"})
+    assert invalid.status_code == 400
+    unknown = client.post("/api/admin/config", json={"revision": None, "path": "/tmp/x"})
+    assert unknown.status_code == 400
+    assert not (tmp_path / "x").exists()
+
+
+def test_invalid_config_is_reported_without_overwriting(tmp_path):
+    path = tmp_path / "invalid" / "config.json"
+    path.parent.mkdir()
+    path.write_text('{"secret": "S3CR3T-IN-FILE"', encoding="utf-8")
+    client = TestClient(create_app(path))
+    settings = client.get("/api/admin/settings")
+    assert settings.status_code == 422
+    assert "S3CR3T-IN-FILE" not in settings.text
+    checks = client.get("/api/admin/checks")
+    assert checks.status_code == 422
+    created = client.post("/api/admin/config", json={"revision": None})
+    assert created.status_code == 409
+    assert path.read_text(encoding="utf-8") == '{"secret": "S3CR3T-IN-FILE"'
+
+
+def test_settings_put_merges_fields_and_rejects_stale_or_redacted_values(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    secrets = config.toDict()
+    secrets["environment"]["common"]["SECRET_TOKEN"] = "S3CR3T-UNIQUE-VALUE"
+    _writeValues(config.configFile, secrets)
+    client = TestClient(create_app(config.configFile))
+    before = _settings(client)
+    assert "S3CR3T-UNIQUE-VALUE" not in json.dumps(before)
+    assert "environment.common.SECRET_TOKEN" in before["redactedFields"]
+
+    response = client.put("/api/admin/settings", json={
+        "revision": before["revision"],
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["values"]["logging"]["level"] == "DEBUG"
+    assert updated["revision"] != before["revision"]
+    assert updated["values"]["environment"]["common"]["SECRET_TOKEN"] is None
+    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
+    assert saved["environment"]["common"]["SECRET_TOKEN"] == "S3CR3T-UNIQUE-VALUE"
+    assert saved["logging"]["level"] == "DEBUG"
+
+    stale = client.put("/api/admin/settings", json={
+        "revision": before["revision"],
+        "patch": {"logging": {"level": "ERROR"}},
+    })
+    assert stale.status_code == 409
+
+    placeholder = client.put("/api/admin/settings", json={
+        "revision": updated["revision"],
+        "patch": {"environment": {"common": {"SECRET_TOKEN": "***"}}},
+    })
+    assert placeholder.status_code == 400
+
+    unknownPath = client.put("/api/admin/settings", json={
+        "revision": updated["revision"],
+        "patch": {"paths": {"workDirectory": str(tmp_path / "work")}},
+    })
+    assert unknownPath.status_code == 400
+    assert "S3CR3T-UNIQUE-VALUE" not in placeholder.text
+
+
+def test_external_config_edit_conflicts_without_overwrite(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+    values = json.loads(config.configFile.read_text(encoding="utf-8"))
+    values["logging"]["level"] = "ERROR"
+    config.configFile.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
+    response = client.put("/api/admin/settings", json={
+        "revision": revision,
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert response.status_code == 409
+    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
+    assert saved["logging"]["level"] == "ERROR"
+
+
+def test_settings_put_rejects_retained_checkpoint_and_active_lock(tmp_path):
+    library = tmp_path / "library"
+    before, after, _tagId, _expIds = buildContents()
+    writeLibrary(library, before)
+    config = writeConfig(tmp_path, library)
+    makeCheckpoint(tmp_path, config, after, before)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert payload["library"]["checkpointPresent"] is True
+    assert payload["writable"] is False
+    assert "checkpoint" in payload["blockedReason"].lower()
+    blocked = client.put("/api/admin/settings", json={
+        "revision": payload["revision"],
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert blocked.status_code == 409
+
+    clean = writeConfig(tmp_path / "clean", tmp_path / "clean-library")
+    client = TestClient(create_app(clean.configFile))
+    revision = _revision(client)
+    run = RunLog.open(clean, "add")
+    with run:
+        locked = client.put("/api/admin/settings", json={
+            "revision": revision,
+            "patch": {"logging": {"level": "DEBUG"}},
+        })
+        assert locked.status_code == 409
+
+
+def test_initialize_library_returns_core_result_and_settings(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+    response = client.post("/api/admin/library/initialize", json={"revision": revision})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["path"] == str(tmp_path / "library")
+    assert payload["status"] == "initialized"
+    assert payload["counts"] == {"facts": 0, "derived": 0, "tags": 0}
+    assert payload["git"] is False
+    assert payload["settings"]["library"]["exists"] is True
+    assert payload["settings"]["library"]["counts"] == {"facts": 0, "derived": 0, "tags": 0}
+    assert payload["settings"]["library"]["git"] is False
+    assert (tmp_path / "library" / "tag.jsonl").is_file()
+    repeated = client.post(
+        "/api/admin/library/initialize", json={"revision": payload["settings"]["revision"]},
+    )
+    assert repeated.status_code == 409
+    unknown = client.post("/api/admin/library/initialize", json={
+        "revision": payload["settings"]["revision"], "path": "/tmp/other",
+    })
+    assert unknown.status_code == 400
+
+
+def test_reset_library_requires_exact_confirmation_and_keeps_other_resources(tmp_path):
+    library = tmp_path / "library"
+    before, _after, _tagId, _expIds = buildContents()
+    writeLibrary(library, before)
+    initLibraryGit(library)
+    config = writeConfig(tmp_path, library)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    marker = logs / "run.log"
+    marker.write_text("kept\n", encoding="utf-8")
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+
+    wrong = client.post("/api/admin/library/reset", json={
+        "revision": revision, "confirmation": str(tmp_path / "other"),
+    })
+    assert wrong.status_code == 400
+    assert (library / "tag.jsonl").read_text(encoding="utf-8") == before["tag.jsonl"]
+
+    pathField = client.post("/api/admin/library/reset", json={
+        "revision": revision,
+        "confirmation": str(library),
+        "path": str(library),
+    })
+    assert pathField.status_code == 400
+
+    response = client.post("/api/admin/library/reset", json={
+        "revision": revision, "confirmation": str(library),
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["status"] == "reset"
+    assert payload["counts"] == {"facts": 0, "derived": 0, "tags": 0}
+    assert payload["git"] is False
+    assert not (library / ".git").exists()
+    assert (library / "tag.jsonl").read_text(encoding="utf-8") == ""
+    assert config.configFile.is_file()
+    assert marker.read_text(encoding="utf-8") == "kept\n"
+
+
+def test_config_write_switches_library_and_expires_old_snapshots(tmp_path):
+    libraryA = tmp_path / "library-a"
+    before, _after, _tagId, _expIds = buildContents()
+    writeLibrary(libraryA, before)
+    config = writeConfig(tmp_path, libraryA)
+    client = TestClient(create_app(config.configFile))
+    overview = client.get("/api/overview").json()
+    oldSnapshot = overview["snapshotId"]
+    assert oldSnapshot
+    assert overview["counts"] == {"facts": 1, "derived": 1, "tags": 1}
+    revision = _revision(client)
+    libraryB = tmp_path / "library-b"
+    response = client.put("/api/admin/settings", json={
+        "revision": revision,
+        "patch": {"paths": {"library": str(libraryB)}},
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["library"]["path"] == str(libraryB.resolve())
+    expired = client.get("/api/graph", params={"snapshot": oldSnapshot})
+    assert expired.status_code == 409
+    newOverview = client.get("/api/overview").json()
+    assert newOverview["snapshotId"] != oldSnapshot
+    assert newOverview["counts"] == {"facts": 0, "derived": 0, "tags": 0}
+    assert not libraryB.exists()
+
+
+def test_library_path_change_rejects_unsafe_boundaries(tmp_path):
+    library = tmp_path / "library"
+    writeLibrary(library, {})
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    for target in (str(config.configFile), str(logs)):
+        response = client.put("/api/admin/settings", json={
+            "revision": revision,
+            "patch": {"paths": {"library": target}},
+        })
+        assert response.status_code == 400
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+    symlink = client.put("/api/admin/settings", json={
+        "revision": revision,
+        "patch": {"paths": {"library": str(link)}},
+    })
+    assert symlink.status_code == 400
+
+
+def test_checks_are_static_and_separate_version_from_model_request(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    payload = client.get("/api/admin/checks").json()
+    checks = {item["name"]: item for item in payload["checks"]}
+    assert checks["python"]["status"] == "ready"
+    assert checks["git"]["status"] in {"ready", "missing", "unavailable"}
+    harness = checks["harness.opencode"]
+    if harness["status"] == "ready":
+        assert "no model request" in harness["detail"]
+    assert checks["sandbox.model"]["status"] == "unsupported"
+    assert checks["path.library"]["status"] == "ready"
+    assert all(item["status"] in {"ready", "missing", "unsupported", "unavailable"} for item in payload["checks"])
+
+
+def test_models_uses_native_output_and_hides_stderr(tmp_path):
+    library = tmp_path / "library"
+    script = tmp_path / "fake-opencode"
+    script.write_text(
+        "#!/bin/sh\n"
+        "echo 'openai/gpt-5.4'\n"
+        "echo 'not-a-model'\n"
+        "echo 'provider/model/extra'\n"
+        "echo 'cannbot/GLM-5.3'\n"
+        "echo 'SECRET-STDERR' >&2\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    values = Config.defaults()
+    values["paths"]["library"] = str(library)
+    values["harnesses"]["opencode"]["executable"] = str(script)
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    response = client.get("/api/admin/models", params={"harness": "opencode"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["available"] is True
+    assert payload["models"] == ["cannbot/GLM-5.3", "openai/gpt-5.4"]
+    assert payload["reason"] is None
+    assert "SECRET-STDERR" not in response.text
+
+    script.write_text("#!/bin/sh\necho 'SECRET-STDERR' >&2\nexit 3\n", encoding="utf-8")
+    failed = client.get("/api/admin/models", params={"harness": "opencode"})
+    assert failed.status_code == 200
+    assert failed.json()["available"] is False
+    assert failed.json()["models"] == []
+    assert "SECRET-STDERR" not in failed.text
+    assert "status 3" in failed.json()["reason"]
+
+    unknown = client.get("/api/admin/models", params={"harness": "missing"})
+    assert unknown.status_code == 404
+
+
+def test_writes_require_json_and_same_origin(tmp_path):
+    client = TestClient(create_app(tmp_path / "config.json"))
+    cross = client.post(
+        "/api/admin/config", json={"revision": None},
+        headers={"Origin": "http://evil.example"},
+    )
+    assert cross.status_code == 403
+    fetch = client.post(
+        "/api/admin/config", json={"revision": None},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert fetch.status_code == 403
+    scheme = client.post(
+        "/api/admin/config", json={"revision": None},
+        headers={"Origin": "https://testserver"},
+    )
+    assert scheme.status_code == 403
+    notJson = client.post(
+        "/api/admin/config", content=b"{}",
+        headers={"Content-Type": "text/plain"},
+    )
+    assert notJson.status_code == 415
+    same = client.post(
+        "/api/admin/config", json={"revision": None},
+        headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+    )
+    assert same.status_code == 200, same.text
+
+
+def test_symlink_ancestor_library_is_rejected_without_modification(tmp_path):
+    real = tmp_path / "real"
+    library = real / "library"
+    before, _after, _tagId, _expIds = buildContents()
+    writeLibrary(library, before)
+    initLibraryGit(library)
+    link = tmp_path / "linked-parent"
+    link.symlink_to(real, target_is_directory=True)
+
+    values = Config.defaults()
+    values["paths"]["library"] = str(link / "library")
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+    assert _settings(client)["revision"] == revision
+
+    beforeHashes = fileHashes(library)
+    initialize = client.post(
+        "/api/admin/library/initialize", json={"revision": revision},
+    )
+    assert initialize.status_code == 400
+    reset = client.post("/api/admin/library/reset", json={
+        "revision": revision, "confirmation": str(library),
+    })
+    assert reset.status_code == 400
+    assert fileHashes(library) == beforeHashes
+    assert (library / "tag.jsonl").read_text(encoding="utf-8") == before["tag.jsonl"]
+
+
+def test_settings_revision_stays_bound_to_the_parsed_bytes(tmp_path, monkeypatch):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    oldBytes = config.configFile.read_bytes()
+    oldRevision = hashlib.sha256(oldBytes).hexdigest()
+    app = create_app(config.configFile)
+    client = TestClient(app)
+    assert _settings(client)["revision"] == oldRevision
+
+    oldBinding = app.state.monitor.binding()
+    values = json.loads(oldBytes.decode("utf-8"))
+    values["logging"]["level"] = "ERROR"
+    newBytes = (json.dumps(values, indent=2) + "\n").encode("utf-8")
+    config.configFile.write_bytes(newBytes)
+    newRevision = hashlib.sha256(newBytes).hexdigest()
+    assert newRevision != oldRevision
+
+    monkeypatch.setattr(app.state.monitor, "binding", lambda: oldBinding)
+    stale = _settings(client)
+    assert stale["revision"] == oldRevision
+    assert stale["revision"] != newRevision
+    assert stale["values"]["logging"]["level"] == "INFO"
+
+    conflict = client.put("/api/admin/settings", json={
+        "revision": newRevision,
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert conflict.status_code == 409
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["logging"]["level"] == "ERROR"
+
+    refreshed = loadConfig(config.configFile)
+    assert refreshed.sourceRevision == newRevision
+    assert refreshed.config.getLoggingSettings()["level"] == "ERROR"
+
+
+def test_harness_version_requires_the_supported_release(tmp_path):
+    script = tmp_path / "fake-opencode"
+    script.write_text("#!/bin/sh\necho '1.20.0'\n", encoding="utf-8")
+    script.chmod(0o755)
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["harnesses"]["opencode"]["executable"] = str(script)
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
+    assert checks["harness.opencode"]["status"] == "unsupported"
+    assert "1.19.4" in checks["harness.opencode"]["detail"]
+
+    script.write_text("#!/bin/sh\necho '1.19.4'\n", encoding="utf-8")
+    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
+    assert checks["harness.opencode"]["status"] == "ready"
+
+
+def test_native_config_resource_and_model_environment(tmp_path):
+    native = tmp_path / "native.json"
+    script = tmp_path / "fake-opencode"
+    script.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--version\" ]; then echo '1.19.4'; exit 0; fi\n"
+        "if [ -n \"$OPENCODE_CONFIG\" ] && [ -f \"$OPENCODE_CONFIG\" ]; then\n"
+        "  echo 'openai/gpt-5.4'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 4\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["paths"]["opencodeConfig"] = str(native)
+    values["harnesses"]["opencode"]["executable"] = str(script)
+    values["environment"]["opencode"]["OPENCODE_CONFIG"] = "native.json"
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+
+    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
+    assert checks["sandbox.nativeConfig"]["status"] == "missing"
+    assert checks["sandbox.model"]["status"] == "unavailable"
+
+    native.write_text("{}", encoding="utf-8")
+    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
+    assert checks["sandbox.nativeConfig"]["status"] == "ready"
+    assert checks["sandbox.model"]["status"] == "ready"
+
+    models = client.get("/api/admin/models", params={"harness": "opencode"}).json()
+    assert models["available"] is True
+    assert models["models"] == ["openai/gpt-5.4"]
+
+    native.unlink()
+    native.symlink_to(tmp_path / "elsewhere.json")
+    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
+    assert checks["sandbox.nativeConfig"]["status"] == "unavailable"
+
+
+def test_invalid_config_and_patch_errors_do_not_reflect_values(tmp_path):
+    secret = "S3CR3T-VALID-JSON-VALUE"
+    values = Config.defaults()
+    values["logging"]["level"] = secret
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(values), encoding="utf-8")
+    client = TestClient(create_app(path))
+    for response in (
+        client.get("/api/admin/settings"),
+        client.get("/api/admin/checks"),
+        client.get("/api/admin/models", params={"harness": "opencode"}),
+    ):
+        assert response.status_code == 422
+        assert secret not in response.text
+    assert path.read_text(encoding="utf-8") == json.dumps(values)
+
+    config = writeConfig(tmp_path / "valid", tmp_path / "valid" / "library")
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+    patchSecret = "S3CR3T-PATCH-VALUE"
+    for patch in (
+        {"logging": {"level": patchSecret}},
+        {"defaultHarness": patchSecret},
+        {"environment": {"common": {"BAD=NAME": patchSecret}}},
+    ):
+        response = client.put("/api/admin/settings", json={
+            "revision": revision, "patch": patch,
+        })
+        assert response.status_code == 422
+        assert patchSecret not in response.text
+        assert "Invalid" in response.json()["error"]
+
+
+def test_native_config_must_not_overlap_the_library(tmp_path):
+    library = tmp_path / "library"
+    before, _after, _tagId, _expIds = buildContents()
+    writeLibrary(library, before)
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+
+    inside = library / "native.json"
+    response = client.put("/api/admin/settings", json={
+        "revision": revision,
+        "patch": {"paths": {"opencodeConfig": str(inside)}},
+    })
+    assert response.status_code == 400
+
+    native = tmp_path / "native.json"
+    native.write_text("{}", encoding="utf-8")
+    response = client.put("/api/admin/settings", json={
+        "revision": revision,
+        "patch": {"paths": {"library": str(native)}},
+    })
+    assert response.status_code == 400
+    assert _settings(client)["library"]["path"] == str(library.resolve())
+    assert _settings(client)["values"]["paths"]["opencodeConfig"] is None
+
+
+def test_library_with_only_lock_can_initialize(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    (library / ".openlibr.lock").write_text("", encoding="utf-8")
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert payload["library"]["exists"] is False
+    assert payload["library"]["counts"] is None
+    assert payload["library"]["git"] is False
+    assert payload["writable"] is True
+    assert payload["blockedReason"] is None
+
+    response = client.post(
+        "/api/admin/library/initialize", json={"revision": payload["revision"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "initialized"
+    refreshed = _settings(client)
+    assert refreshed["library"]["exists"] is True
+    assert refreshed["library"]["counts"] == {"facts": 0, "derived": 0, "tags": 0}
+
+
+def test_initialized_empty_library_reports_exists_and_corruption_null_counts(tmp_path):
+    library = tmp_path / "library"
+    writeLibrary(library, {name: "" for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl")})
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert payload["library"]["exists"] is True
+    assert payload["library"]["counts"] == {"facts": 0, "derived": 0, "tags": 0}
+    assert payload["library"]["git"] is False
+    assert payload["writable"] is True
+
+    repeated = client.post(
+        "/api/admin/library/initialize", json={"revision": payload["revision"]},
+    )
+    assert repeated.status_code == 409
+
+    (library / "fact.jsonl").write_text("{broken JSONL", encoding="utf-8")
+    corrupted = _settings(client)
+    assert corrupted["library"]["exists"] is True
+    assert corrupted["library"]["counts"] is None
+    assert corrupted["writable"] is True
+    assert corrupted["blockedReason"] is None
+
+
+def test_fifo_config_is_rejected_without_blocking(tmp_path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO creation is not available")
+    import signal
+
+    path = tmp_path / "config.json"
+    os.mkfifo(path)
+
+    def timeout(signum, frame):
+        raise TimeoutError("FIFO configuration read blocked")
+
+    previous = signal.signal(signal.SIGALRM, timeout)
+    signal.setitimer(signal.ITIMER_REAL, 2.0)
+    try:
+        binding = loadConfig(path)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert binding.config is None
+    assert binding.error is not None
+    assert "not a regular file" in binding.error
+
+
+def test_invalid_origin_headers_return_403(tmp_path):
+    client = TestClient(create_app(tmp_path / "config.json"))
+    for origin in ("http://[::1", "http://testserver:not-a-port"):
+        response = client.post(
+            "/api/admin/config",
+            json={"revision": None},
+            headers={"Origin": origin},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]

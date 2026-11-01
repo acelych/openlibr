@@ -5,6 +5,7 @@ it does not infer completion from model output or replay knowledge operations.
 """
 
 from copy import deepcopy
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -142,6 +143,48 @@ class RunLog:
         raise ``RunCheckpointConflict``. Controller restore is not performed.
         """
         return cls._readSnapshot(Path(path), requireVersion=True)
+
+    @classmethod
+    @contextmanager
+    def maintenance(cls, config: Config):
+        """Hold the real run-state lock without creating run records or state.
+
+        Management operations that must not race an active workflow use this
+        scope. It may create the state lock file and its parent directory as
+        locking infrastructure, but it creates no runId, log or state.json and
+        publishes nothing. It acquires the same ``.<state>.lock`` as
+        ``RunLog.open`` and rejects a retained checkpoint, including a damaged
+        or unreadable state file. Leaving the scope only releases the lock.
+        """
+        if not isinstance(config, Config):
+            raise TypeError("maintenance requires a Config instance")
+        logs = config.getPath("logs")
+        stateFile = config.getPath("state")
+        if logs is None or stateFile is None:
+            raise ValueError("paths.logs and paths.state must be configured")
+        lockFile = stateFile.with_name(f".{stateFile.name}.lock")
+        if config.configFile in (stateFile, lockFile) or logs == stateFile:
+            raise ValueError("Run record paths must not replace configuration or each other")
+        stateFile.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lockFile, flags, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RunAlreadyActive("This configuration already has an active run") from None
+            previous = cls._readSnapshot(stateFile, requireVersion=False)
+            if isinstance(previous, dict) and previous.get("checkpoint") is not None:
+                raise RunCheckpointConflict(
+                    "An unfinished workflow checkpoint is present; "
+                    "finish or recover it before maintenance"
+                )
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     @property
     def state(self) -> dict:

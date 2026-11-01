@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import threading
 
@@ -79,6 +81,90 @@ def _rejectConstant(value: str):
     raise ValueError(f"non-JSON numeric constant: {value}")
 
 
+def _statIdentity(info: os.stat_result) -> tuple:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _followIdentity(path: Path) -> tuple:
+    try:
+        return _statIdentity(path.stat())
+    except FileNotFoundError:
+        return ("missing",)
+    except OSError as error:
+        return ("error", type(error).__name__)
+
+
+def _configFingerprint(path: Path) -> tuple:
+    fingerprint = _statFingerprint(path)
+    if fingerprint == ("missing",) or fingerprint[:1] == ("error",):
+        return fingerprint
+    return fingerprint + (_followIdentity(path),)
+
+
+def _sanitizeConfigError(error: BaseException) -> str:
+    text = " ".join(str(error).split())
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", "'?'", text)
+    return text[:200]
+
+
+def _readStableConfig(location: Path) -> tuple[bytes | None, tuple, str | None]:
+    fingerprint = _configFingerprint(location)
+    for _attempt in range(3):
+        beforePath = _configFingerprint(location)
+        if beforePath == ("missing",):
+            return None, beforePath, None
+        if beforePath[:1] == ("error",):
+            return None, beforePath, "the configuration could not be inspected"
+        try:
+            pathInfo = location.stat()
+        except FileNotFoundError:
+            fingerprint = _configFingerprint(location)
+            continue
+        except OSError:
+            return None, beforePath, "the configuration could not be inspected"
+        if not stat.S_ISREG(pathInfo.st_mode):
+            return None, beforePath, "the configuration is not a regular file"
+        followBefore = _statIdentity(pathInfo)
+        try:
+            fd = os.open(
+                location,
+                os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0),
+            )
+        except FileNotFoundError:
+            fingerprint = _configFingerprint(location)
+            continue
+        except OSError as error:
+            return None, beforePath, f"the configuration could not be read: {type(error).__name__}"
+        try:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                return None, beforePath, "the configuration is not a regular file"
+            chunks = []
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            after = os.fstat(fd)
+        except OSError as error:
+            return None, beforePath, f"the configuration could not be read: {type(error).__name__}"
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        afterPath = _configFingerprint(location)
+        followAfter = _followIdentity(location)
+        if (
+            beforePath == afterPath
+            and _statIdentity(before) == _statIdentity(after) == followBefore
+            and followBefore == followAfter
+        ):
+            return b"".join(chunks), afterPath, None
+        fingerprint = afterPath
+    return None, fingerprint, "the configuration changed while being read; retry"
+
+
 @dataclass
 class ConfigBinding:
     """One existing OpenLibr configuration, read without creating anything."""
@@ -87,6 +173,7 @@ class ConfigBinding:
     config: Config | None
     error: str | None
     fingerprint: tuple
+    sourceRevision: str | None = None
 
     @property
     def available(self) -> bool:
@@ -127,22 +214,53 @@ class ConfigBinding:
 
 def loadConfig(path: str | Path | None, previous: ConfigBinding | None = None) -> ConfigBinding:
     location = defaultConfigPath() if path is None else Path(path).expanduser().resolve()
-    fingerprint = _statFingerprint(location)
+    fingerprint = _configFingerprint(location)
     if previous is not None and previous.path == location and previous.fingerprint == fingerprint:
         return previous
     if fingerprint == ("missing",):
         return ConfigBinding(location, None, None, fingerprint)
-    try:
-        text = location.read_text(encoding="utf-8")
-        values = json.loads(text, parse_constant=_rejectConstant)
-        config = Config(location, values)
-    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+    data, fingerprint, problem = _readStableConfig(location)
+    if problem is not None:
         return ConfigBinding(
             location, None,
-            f"Invalid OpenLibr configuration {location}: {error}",
+            f"Invalid OpenLibr configuration {location}: {problem}",
             fingerprint,
         )
-    return ConfigBinding(location, config, None, fingerprint)
+    if data is None:
+        return ConfigBinding(location, None, None, fingerprint)
+    revision = hashlib.sha256(data).hexdigest()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError:
+        return ConfigBinding(
+            location, None,
+            f"Invalid OpenLibr configuration {location}: it is not valid UTF-8",
+            fingerprint, revision,
+        )
+    try:
+        values = json.loads(text, parse_constant=_rejectConstant)
+    except json.JSONDecodeError as error:
+        return ConfigBinding(
+            location, None,
+            f"Invalid OpenLibr configuration {location}: JSON syntax error at "
+            f"line {error.lineno} column {error.colno}",
+            fingerprint, revision,
+        )
+    except (ValueError, TypeError) as error:
+        return ConfigBinding(
+            location, None,
+            f"Invalid OpenLibr configuration {location}: {_sanitizeConfigError(error)}",
+            fingerprint, revision,
+        )
+    try:
+        config = Config(location, values)
+    except (ValueError, TypeError, KeyError) as error:
+        return ConfigBinding(
+            location, None,
+            f"Invalid OpenLibr configuration {location}: {_sanitizeConfigError(error)}",
+            fingerprint, revision,
+        )
+    return ConfigBinding(location, config, None, fingerprint, revision)
 
 
 @dataclass

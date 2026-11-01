@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
+from .admin import AdminService
 from .monitor import ApiError, MonitorService
+
+
+_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_MAX_BODY_BYTES = 1_000_000
 
 
 def _defaultFrontendDist() -> Path:
@@ -30,11 +39,68 @@ def _errorResponse(statusCode: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=statusCode, content={"error": message})
 
 
+def _originProblem(request: Request) -> str | None:
+    fetchSite = request.headers.get("sec-fetch-site")
+    if fetchSite is not None and fetchSite.lower() not in {"same-origin", "none"}:
+        return "Cross-origin write request rejected"
+    origin = request.headers.get("origin")
+    if origin is None:
+        return None
+    try:
+        parts = urlsplit(origin)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return "Write request origin is not allowed"
+        host = request.headers.get("host", "")
+        target = urlsplit(f"//{host}")
+        if not target.hostname or parts.hostname.lower() != target.hostname.lower():
+            return "Cross-origin write request rejected"
+        if parts.scheme != request.url.scheme:
+            return "Cross-origin write request rejected"
+        requestDefaultPort = 443 if request.url.scheme == "https" else 80
+        originPort = parts.port if parts.port is not None else requestDefaultPort
+        requestPort = target.port if target.port is not None else requestDefaultPort
+    except ValueError:
+        return "Write request origin is not allowed"
+    if originPort != requestPort:
+        return "Cross-origin write request rejected"
+    return None
+
+
+async def _jsonBody(request: Request) -> dict:
+    contentType = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if contentType != "application/json":
+        raise ApiError(415, "Write requests require application/json")
+    payload = await request.body()
+    if len(payload) > _MAX_BODY_BYTES:
+        raise ApiError(413, "Request body is too large")
+    try:
+        value = json.loads(payload, parse_constant=_invalidConstant)
+    except (ValueError, TypeError, UnicodeError):
+        raise ApiError(400, "Request body is not valid JSON") from None
+    if not isinstance(value, dict):
+        raise ApiError(400, "Request body must be a JSON object")
+    return value
+
+
+def _invalidConstant(token: str):
+    raise ValueError(f"non-JSON numeric constant: {token}")
+
+
 def create_app(config_path: str | Path | None = None, frontend_dist: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="LibView", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     monitor = MonitorService(config_path)
+    admin = AdminService(monitor)
     app.state.monitor = monitor
+    app.state.admin = admin
     app.state.frontendDist = Path(frontend_dist).expanduser().resolve() if frontend_dist is not None else _defaultFrontendDist()
+
+    @app.middleware("http")
+    async def guardWrites(request: Request, callNext):
+        if request.method in _WRITE_METHODS:
+            problem = _originProblem(request)
+            if problem is not None:
+                return _errorResponse(403, problem)
+        return await callNext(request)
 
     @app.exception_handler(ApiError)
     def handleApiError(request: Request, error: ApiError):
@@ -108,6 +174,38 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
     @app.get("/api/network")
     def network():
         return monitor.readNetwork()
+
+    @app.get("/api/admin/settings")
+    def adminSettings():
+        return admin.settings()
+
+    @app.put("/api/admin/settings")
+    async def adminUpdateSettings(request: Request):
+        body = await _jsonBody(request)
+        return await run_in_threadpool(admin.updateSettings, body)
+
+    @app.post("/api/admin/config")
+    async def adminCreateConfig(request: Request):
+        body = await _jsonBody(request)
+        return await run_in_threadpool(admin.createConfig, body)
+
+    @app.get("/api/admin/checks")
+    def adminChecks():
+        return admin.checks()
+
+    @app.get("/api/admin/models")
+    def adminModels(harness: str | None = None):
+        return admin.models(harness)
+
+    @app.post("/api/admin/library/initialize")
+    async def adminInitializeLibrary(request: Request):
+        body = await _jsonBody(request)
+        return await run_in_threadpool(admin.initializeLibrary, body)
+
+    @app.post("/api/admin/library/reset")
+    async def adminResetLibrary(request: Request):
+        body = await _jsonBody(request)
+        return await run_in_threadpool(admin.resetLibrary, body)
 
     @app.get("/{path:path}")
     def staticFiles(path: str):
