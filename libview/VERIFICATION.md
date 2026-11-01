@@ -84,3 +84,33 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 跳过项为 `test_real_sandbox_cli_completes_ask_over_loopback`，当前环境没有 `bwrap`。该命令使用 fake model，不是真实模型实测，也不扩大为全量回归。
 
 交接记录中已有的后端首轮 43 项、管理 22 项加新增 2 项、读取 6／3 项、前端 30 项及单节点修复结果均为各自范围的定向结果；本次不重复执行，也不相加以声称独立总覆盖。管理页浏览器流程使用合成 fixture 和原生工具替身，未执行真实模型请求；用户配置、知识库和认证资源未被本次验收修改。
+
+## 设置页所有权分区与结构化表单重构（2026-11-01 补充）
+
+本轮最终范围同时包含 LibView 前端设置页和 LibView 管理后端；不改 OpenLibr 配置存储格式、管理 API 路径、认证方式或三份 JSONL 约定。
+
+后端能力调整：
+
+- `SettingsView.library` 增加 `writable: boolean` 和 `blockedReason: string|null`。顶层 `settings.writable`／`blockedReason` 只描述配置文件可写性与运行锁、未处理 checkpoint、配置目录权限等全局阻止；`library.writable`／`blockedReason` 描述知识库操作能力。坏库、库外条目、symlink 或未配置库路径不再阻止模型、执行环境、环境变量和应用路径修复的保存。
+- harness 写入校验按选中 descriptor 的可编辑 `options` 过滤：`configFile`、`database`、`alwaysOnFile`、`workDirectory`、`environment` 因已有独立 paths／environment 映射，不通过 `harnesses.<name>` 写入；未注册选项返回 400。`agent`／`promptMode`／`permissions` 仍作为已有底层值保留，但普通表单不再提交。
+- 仅当 patch 触及 `paths.library` 或 `paths.opencodeConfig` 时执行库路径校验。`paths.library=null` 时仍可保存 harness model、logging、environment 等通用设置；显式删除已有库路径返回 422；修复库路径不要求旧库是专用目录或非 symlink，库初始化／重置仍严格校验。
+
+前端页面把“Agent 执行系统”和“OpenLibr 应用”分成两个始终挂载、以 `hidden` 切换的 `tabpanel`，保留跨 tab 未提交输入；显式重读或保存成功后通过 epoch 重置局部表单状态。静态检查复用同一次 `checksQuery`：`path.library`／`path.logs`／`path.state` 归入应用区“应用资源检查”，执行系统区保留 Python、Git、harness、沙箱、原生配置和通用运行资源。
+
+主代理真实 Chromium 验收使用隔离 config、fake native version／models CLI、真实生产 FastAPI 和当前 `dist` 构建产物，不调用模型，不修改用户配置、知识库或认证数据：
+
+- 脚本：`/tmp/opencode/openlibr-settings-ownership.mjs`
+- 结果：`/tmp/opencode/openlibr-settings-ownership-bn3c6U/result.json`
+- 截图：同目录 `execution-mobile.png`、`application-mobile.png`
+
+实际通过的 7 项：
+
+1. harness 是执行系统第一个选项，OpenCode 字段随选中项渲染；应用区的日志／库字段不在执行页显示；页面无 JSON 编辑器和 native 内部字段编辑。
+2. 库路径为 `null` 时仍可保存模型修改，并保留已有 `agent`／`promptMode`／`permissions` 值。
+3. 跨 tab 后未点击“添加”的环境变量输入仍保留；无库时库初始化和重置按钮保持禁用。
+4. 结构化只读路径、路径绑定和继承变量 `TERM` 可保存；未知绑定目标被前端拦截。
+5. 应用区保存日志等级和库路径不会改动 runtime 配置。
+6. 执行页和应用页在 390px 视口下均为 `scrollWidth = 390`，无文档横向溢出。
+7. 页面运行期间 JavaScript 异常为空（`[]`）。
+
+此前前端定向单测与构建结果保留在各自验证范围；本节不把 7 项浏览器结果与单测数量相加，也不重复计算。静态检查归属调整后，仅新增 1 项定向组件断言并单独运行通过，随后执行一次生产构建通过；未重跑上述 7 项浏览器流程，主代理复用先前浏览器结果，仅核对分区 DOM。

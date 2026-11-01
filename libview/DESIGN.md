@@ -341,7 +341,7 @@ Git 历史复用 `history()` 与 `readVersion()`；提交消息、时间、分�
 3. **知识网络**：二分图、搜索、邻域展开、资源详情、当前／历史快照来源。
 4. **Git 历史**：提交列表、父提交、消息与时间、对象变更、选中提交的字段差异及文本 diff。
 5. **网络与进程**：关联进程树、TCP 连接、宿主机网卡及采样速率、观测能力说明。
-6. **设置与管理**：配置编辑与 revision 冲突、创建默认配置、harness／model 选项与静态环境检查；知识库位置、计数、Git 与 checkpoint 状态，以及显式初始化和重置。管理操作走独立写接口，成功后失效相关采样、图和历史缓存。
+6. **设置与管理**：先选择 harness，再编辑其专属 model、原生配置位置和高级程序定位；执行环境同区。OpenLibr 应用分区内再分日志等级等程序设置与知识库：知识库展示位置、计数、Git 与 checkpoint 状态及显式初始化／重置。配置编辑包含 revision 冲突、创建默认配置和静态环境检查。管理操作走独立写接口，成功后失效相关采样、图和历史缓存。
 
 顶栏始终保留当前监控配置、当前运行活性、最后采样时间、刷新／暂停。查看历史运行时加明显“历史”标识，历史状态图不覆盖顶栏的当前活性。服务断连时保留上次数据并标记过期，不继续展示为实时。
 
@@ -402,15 +402,34 @@ libview/
 
 2026-10-31 用户建议增加 Web GUI，用于选择 harness 和 model、修改 OpenLibr 配置与环境、初始化和重置知识库。本节保留该提案的定位，并记录已落到 OpenLibr 公开入口的核心契约：观测页面仍是只读，管理操作走显式写入口；配置保存与库初始化／重置由程序级设施承担，不在 Web handler 中重写生命周期。初始化和 reset 是库级生命周期操作，不是普通知识 CRUD。
 
+2026-11-01 按配置责任分区修订：先选择 harness，再展示该产品专属设置；OpenLibr 应用页内把日志等程序设置与知识库分区显示；普通表单不再把原生 `agent`／`promptMode`／`permissions` 当作常规字段。底层能力仍保留在 HTTP API 和通用 CLI。
+
 ### 11.1 页面与能力
 
-“设置与管理”入口按以下内容组织：
+“设置与管理”入口按所有权分为两个页内分区，不把产品专属设置混进应用配置或库管理：
+
+1. **Agent 执行系统**：先选择 harness，只列已实现、已注册的产品；选择后才显示该 harness 专属的 model、原生配置位置和高级程序定位。执行环境变量、沙箱网络与文件访问属于同一分区的环境设置。
+2. **OpenLibr 应用**：日志等级等程序级设置与知识库分开显示，不放在 harness 下面，也不随产品切换而改变。知识库区展示库位置、实际解析位置、资源数量、Git 与 checkpoint 状态，以及显式初始化和重置。
 
 | 分区 | 能力 | 与现有设施的关系 |
 | --- | --- | --- |
-| 配置 | 创建默认配置；选择默认 harness、model；设置原生配置位置、库位置及日志等级；查看修改并保存 | 使用现有 Config 构造、update、save 与路径解析；不复制一套默认值或校验规则 |
-| 执行环境 | 编辑配置中的环境变量、沙箱网络与文件访问设置；检查 Python、Git、harness、bwrap 及必要资源是否可用 | 修改 OpenLibr 的 environment／executionEnvironment，不把配置保存等同于宿主 shell 或已运行进程环境已改变 |
-| 知识库 | 查看解析后的实际位置、资源数量、Git 和 checkpoint 状态；显式初始化空库；提供语义清晰的重置操作 | 管理行为归 OpenLibr 的公开设施：`KnowledgeLibrary.initialize`／`reset` 负责 JSONL／Git 生命周期，LibView 只负责表单、展示和调用 |
+| Agent 执行系统 | 选择 harness；设置该 harness 的 model、原生配置位置和高级程序定位；编辑环境变量、沙箱网络与文件访问；检查 Python、Git、harness、bwrap 及必要资源 | 使用现有 Config 构造、update、save、路径解析及产品描述符；不复制默认值、产品选项或校验规则。切换 harness 后不把上一产品的专属字段当作当前产品的普通字段 |
+| OpenLibr 应用 · 程序设置 | 查看并设置日志等级；展示 state／日志等程序级资源位置 | 只修改 Config 中的应用设置；不把日志区嵌进 harness，也不因通用 Agent 调用自动创建运行资源 |
+| OpenLibr 应用 · 知识库 | 查看解析后的实际位置、资源数量、Git 和 checkpoint 状态；显式初始化空库；提供语义清晰的重置操作 | 管理行为归 OpenLibr 的公开设施：`KnowledgeLibrary.initialize`／`reset` 负责 JSONL／Git 生命周期，LibView 只负责表单、展示和调用 |
+
+普通表单的字段语义如下；底层原生选项保留在 API 和通用 CLI，不因表单收敛而删除：
+
+| 字段 | 普通表单 | 语义 |
+| --- | --- | --- |
+| `defaultHarness` | 是，第一项 | 执行产品选择，必须来自已注册 harness |
+| `model` | 选择 harness 后 | 该产品的原生模型覆盖，可保留“使用原生默认模型” |
+| 原生配置（OpenCode 用 `paths.opencodeConfig`，其他产品用各自独立映射） | 选择 harness 后 | 该产品的原生配置位置；provider、认证和插件仍由原生 harness 管理。`configFile` 等已有独立映射的选项不通过 `harnesses.<name>` 重复写入 |
+| `executable` | 高级项，选择 harness 后 | 程序定位，可指向另一安装路径；不是切换产品 |
+| `agent` | 否 | replace 模式的原生提示词槽位，不是 OpenLibr 业务 Agent |
+| `promptMode` | 否 | 提示词交付策略（append／replace），不是业务角色或权限 |
+| `permissions` | 否 | 原生工具权限，不是 workflow 阶段授权或派生可见性 |
+
+HTTP 与通用 CLI 仍接受 `agent`、`promptMode`、`permissions`（例如 `chat --harness-option`）；它们不是被删除的配置，只是不作为常规管理表单字段。表单收敛不改变 `harnesses.<selected>` 的保存格式、Config 校验或产品描述符能力。
 
 当前实际适配器只有 OpenCode。harness 选择应来自已实现、已注册的能力，不能只因 config 中存在一个名称就展示为可运行。未来新增适配器后再扩展选项。
 
@@ -421,6 +440,11 @@ libview/
 ### 11.2 配置保存与生效
 
 - 页面绑定服务当前监控的配置，不把浏览器传入的任意路径当成已授权管理目标。`paths` 中只允许编辑 `library` 和 `opencodeConfig`；库路径不得与配置、state、日志、临时目录、产物、工作目录、原生数据库或认证资源重叠，也不得与原生配置路径重叠。
+- 可写性是两个独立结论：顶层 `settings.writable`／`blockedReason` 只表示配置文件是否可写，并仍受运行锁和未处理 checkpoint 的全局保护；`library.writable`／`blockedReason` 只表示知识库初始化／重置等库操作是否可用。两者不互相冒充。
+- 库路径为 None、库已损坏、包含外来条目或 symlink 指向，只影响库操作和本次涉及库路径的变更，不阻止模型、执行环境、环境变量或其他无关应用设置的保存。知识库初始化／重置仍按库自身条件严格校验。
+- 只有本次补丁明确修改 `paths.library` 或 `paths.opencodeConfig` 时才验证对应路径范围；保存模型、执行环境或环境变量时不因当前库不可用而失败。新的安全库路径可以替换旧的坏库、外来条目或 symlink 指向，旧目录保持原样，不被删除、清理或迁移。
+- 用户显式把已配置的库路径改为 null 或空字符串仍拒绝；原本为 null 且本次未编辑库路径时，通用设置保存允许。未配置库只使库操作保持禁用，并提示先在应用分区填写并保存路径。
+- 普通表单只提交所选 harness 的常用字段（选择、model、原生配置、高级程序定位）；HTTP API 仍接受该 adapter 已注册的 transport 选项，其中 OpenCode 的 `agent`、`promptMode`、`permissions` 继续可保存。不能以表单收敛为由拒绝或删除这些底层能力；已有独立映射的选项仍走其专用路径／环境字段。
 - GET 稳定读取原始配置字节并绑定 `sourceRevision`；响应中的环境值全部为 null，并列出脱敏字段。PUT 基于该读取结果构造候选配置，只替换明确提交的字段：未编辑的环境值必须省略，不能回传 null 或脱敏占位符覆盖原值；候选配置仍经 Config 校验和 harness／环境检查。
 - 实际保存次序是：PUT 先比较 binding／请求 revision，验证候选 Config，再进入 `RunLog.maintenance` 取得 state 互斥并拒绝保留 checkpoint，最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核 revision。调用方不得在 `save` 外再嵌套 `Config.lockFile`，避免同一 flock 自冲突。
 - 配置保存影响后续调用，不在线更换当前 Agent 的 harness、model、权限或执行环境。锁竞争、revision 不符或文件被外部改写都明确失败并保留原文件。
@@ -444,7 +468,7 @@ libview/
 2. 显式创建配置和初始化空库，保存后刷新现有监控页面（`KnowledgeLibrary.initialize` 已提供）。
 3. 按已确认的“删库并重新初始化”语义实现库管理（`KnowledgeLibrary.reset` 已提供，共用锁与失败现场报告）。
 
-验证按边界选择：配置合并／脱敏／选项映射、revision 与锁冲突用单元测试；真实配置保存、外部改写冲突、CLI 互斥、checkpoint 保护、初始化／重置失败保留用隔离目录集成测试；最后通过浏览器验证编辑—保存—重新读取及监控刷新。模型静态列表与替身连通测试不作为真实模型就绪验收。
+验证按边界选择：配置合并／脱敏／选项映射、revision 与锁冲突、分区字段投影（先 harness 后显示专属字段，`agent`／`promptMode`／`permissions` 不出现在普通表单）用单元测试；真实配置保存、外部改写冲突、CLI 互斥、checkpoint 保护、库操作可写性分区、坏库／未配置库不阻断无关设置保存、路径变更范围校验及初始化／重置失败保留用隔离目录集成测试；最后通过浏览器验证编辑—保存—重新读取及监控刷新。还要验证 API／CLI 仍能保存底层原生选项，不能因表单收敛而回归成配置删除。模型静态列表与替身连通测试不作为真实模型就绪验收。页面字段分区已收敛并通过前端定向测试、构建及主代理浏览器验收，记录见 [VERIFICATION.md](VERIFICATION.md)。
 
 ### 11.5 已实现的公开管理契约
 

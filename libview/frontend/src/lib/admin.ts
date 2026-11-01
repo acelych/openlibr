@@ -13,11 +13,11 @@ export interface AdminDiffEntry {
 }
 
 const fieldLabels: Record<string, string> = {
-  defaultHarness: '默认 harness',
+  defaultHarness: '执行 harness',
   'paths.library': '知识库路径',
-  'paths.opencodeConfig': 'OpenCode 原生配置路径',
+  'paths.opencodeConfig': '服务器配置文件',
   'logging.level': '日志等级',
-  'executionEnvironment.mode': '执行环境模式',
+  'executionEnvironment.mode': '执行模式',
   'executionEnvironment.backendExecutable': '沙箱后端程序',
   'executionEnvironment.workspaceAccess': '工作区访问权限',
   'executionEnvironment.inheritEnvironment': '继承的环境变量',
@@ -25,9 +25,17 @@ const fieldLabels: Record<string, string> = {
   'executionEnvironment.writablePaths': '可写路径',
   'executionEnvironment.runtimePaths': '运行时系统路径',
   'executionEnvironment.bindings': '路径绑定',
-  'executionEnvironment.network': '允许沙箱网络',
+  'executionEnvironment.network': '允许沙箱网络访问',
   'executionEnvironment.persistSessions': '保留会话数据',
   'executionEnvironment.retainOnFailure': '失败时保留环境',
+};
+
+const harnessFieldLabels: Record<string, string> = {
+  model: '模型',
+  executable: 'OpenCode 程序定位',
+  agent: '底层 agent',
+  promptMode: '底层 promptMode',
+  permissions: '底层 permissions',
 };
 
 function pathSegments(path: AdminPath): readonly string[] {
@@ -208,7 +216,9 @@ export function adminFieldLabel(path: AdminPath): string {
     return `环境变量 ${segments[1] ?? ''} · ${segments.slice(2).join('.')}`;
   }
   if (segments[0] === 'harnesses') {
-    return `harness ${segments[1] ?? ''} · ${segments.slice(2).join('.')}`;
+    const field = segments.slice(2).join('.');
+    const label = harnessFieldLabels[field] ?? field;
+    return `harness ${segments[1] ?? ''} · ${label}`;
   }
   return key;
 }

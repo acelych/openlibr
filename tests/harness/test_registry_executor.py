@@ -6,10 +6,18 @@ import pytest
 import yaml
 
 from openlibr import Config
-from openlibr.agent.context import AlwaysOnContext, ContextAssembler, ContextManifest, ContextPlan, StartupMessage
+from openlibr.agent.context import (
+    AlwaysOnContext,
+    ContextAssembler,
+    ContextManifest,
+    ContextPlan,
+    ContextProfile,
+    ContextSource,
+    StartupMessage,
+)
 from openlibr.agent.executor import AgentExecutor, AgentInvocation
 from openlibr.agent.submission import submit
-from openlibr.bootstrap import createExecutor
+from openlibr.bootstrap import createExecutor, createWorkflowExecutor
 from openlibr.harness import HarnessRuntime
 from openlibr.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
 from openlibr.harness.exec.environment import EnvironmentPolicy, ExecutionEnvironment
@@ -35,8 +43,8 @@ class EchoRuntime(HarnessRuntime):
         self._emit("text", self._text)
 
 
-def context():
-    return ContextPlan("current", "ready", AlwaysOnContext(()), StartupMessage("hello"), ContextManifest((), (), ()))
+def context(invocationId="current"):
+    return ContextPlan(invocationId, "ready", AlwaysOnContext(()), StartupMessage("hello"), ContextManifest((), (), ()))
 
 
 def registry_for_echo(tmp_path, instances):
@@ -161,3 +169,108 @@ def test_executor_freezes_construction_settings_and_override_values(tmp_path):
     options["answer"] = "changed"
     result = executor.run(AgentInvocation("current", context(), requireSubmission=False))
     assert result.text == "original:hello"
+
+
+def test_generic_executor_runs_development_task_without_library(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "defaultHarness": "echo", "harnesses": {"echo": {}},
+        "paths": {"library": None},
+    })
+    policies = []
+    registry = HarnessRegistry()
+
+    def build(settings, project, options, policy):
+        policies.append(policy)
+        return EchoRuntime(host(tmp_path))
+
+    registry.register(HarnessDescriptor("echo", build))
+    executor = createExecutor(config, registry=registry)
+    result = executor.run(AgentInvocation("development", context("development"), requireSubmission=False))
+
+    assert result.complete and result.status == "succeeded"
+    assert policies == [None]
+    assert config.getPath("library") is None
+    assert not config.getPath("state").exists()
+    assert not config.getPath("logs").exists()
+
+
+def test_generic_executor_accepts_profile_without_creating_library(tmp_path):
+    system = tmp_path / "system.md"
+    system.write_text("development guidance", encoding="utf-8")
+    startup = tmp_path / "startup.md"
+    startup.write_text("task={{activity}}", encoding="utf-8")
+    profile = ContextProfile(
+        "developer",
+        ContextSource(str(system), "system", "full"),
+        (),
+        (ContextSource(str(startup), "startup", "full"),),
+    )
+    config = Config.load(tmp_path / "config.json")
+    missingLibrary = tmp_path / "missing-library"
+    config.update({
+        "defaultHarness": "echo", "harnesses": {"echo": {}},
+        "paths": {"library": str(missingLibrary)},
+    })
+    registry = HarnessRegistry()
+
+    def build(settings, project, options, policy):
+        return EchoRuntime(host(tmp_path))
+
+    registry.register(HarnessDescriptor("echo", build))
+    executor = createExecutor(config, registry=registry)
+    result = executor.run(AgentInvocation(
+        "development", profile=profile,
+        startupData={"activity": "build"}, requireSubmission=False,
+    ))
+
+    assert result.complete and result.text == "task=build"
+    assert not missingLibrary.exists()
+
+
+def test_workflow_executor_injects_knowledge_and_sandbox_protection(tmp_path, monkeypatch):
+    from openlibr.harness import entry
+
+    config = Config.load(tmp_path / "config.json")
+    config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
+    work = tmp_path / "work"
+    work.mkdir()
+    captured = []
+    registry = HarnessRegistry()
+
+    def build(settings, project, options, policy):
+        captured.append((project, policy))
+        return EchoRuntime(host(tmp_path))
+
+    registry.register(HarnessDescriptor("echo", build))
+    monkeypatch.setattr(entry, "registry", registry)
+    executor = createWorkflowExecutor(config, work)
+    result = executor.run(AgentInvocation("workflow", context("workflow"), requireSubmission=False))
+
+    assert result.complete
+    project, policy = captured[0]
+    assert project == work
+    assert policy.mode == "sandbox" and policy.workspaceAccess == "read-only"
+    for protected in (
+        config.getPath("library"), config.configFile,
+        config.getPath("state"), config.getPath("logs"),
+        config.getPath("opencodeDatabase"),
+    ):
+        assert protected in policy.protectedRoots
+
+
+def test_workflow_executor_requires_library_and_sandbox(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "defaultHarness": "echo", "harnesses": {"echo": {}},
+        "paths": {"library": None},
+    })
+    with pytest.raises(ValueError, match="knowledge library"):
+        createWorkflowExecutor(config, tmp_path / "work")
+
+    config.update({
+        "paths": {"library": "library"},
+        "executionEnvironment": {"mode": "host"},
+    })
+    with pytest.raises(ValueError, match="sandbox"):
+        createWorkflowExecutor(config, tmp_path / "work")

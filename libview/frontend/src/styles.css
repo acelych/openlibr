@@ -3371,6 +3371,202 @@ code {
   border-top: 1px solid var(--line);
 }
 
+.settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 18px 0;
+  padding: 5px;
+  background: var(--surface-sunk);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.settings-tabs__item {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  color: var(--muted);
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.settings-tabs__item:hover {
+  color: var(--text);
+}
+
+.settings-tabs__item--active {
+  color: var(--teal-strong);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: 0 2px 7px rgba(20, 35, 32, 0.06);
+}
+
+.settings-tabs__title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.settings-tabs__hint {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+.execution-paths {
+  margin-top: 14px;
+}
+
+.list-editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+}
+
+.list-editor__empty {
+  margin: 0;
+  font-size: 11px;
+}
+
+.list-editor__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.list-editor__add {
+  justify-self: start;
+}
+
+.inherit-add {
+  display: grid;
+  grid-template-columns: minmax(130px, 0.9fr) auto minmax(130px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.binding-editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+}
+
+.binding-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(160px, 1.5fr) minmax(110px, 0.7fr) auto;
+  gap: 10px;
+  align-items: end;
+  min-width: 0;
+  padding: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.binding-row__field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.binding-row__label {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.binding-row__remove {
+  justify-self: end;
+  margin-bottom: 1px;
+}
+
+.admin-details {
+  margin-top: 14px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.admin-details__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  padding: 10px 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.admin-details__title {
+  font-size: 11.8px;
+  font-weight: 650;
+}
+
+.admin-details__hint {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+.admin-details__body {
+  display: grid;
+  gap: 12px;
+  padding: 0 12px 14px;
+}
+
+.diagnostic-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.diagnostic-list > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.diagnostic-list dt {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.diagnostic-list dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.diagnostic-list code {
+  color: var(--text-soft);
+  font-size: 10.8px;
+  white-space: pre-wrap;
+}
+
+.plain-list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
 .panel-actions-row {
   display: flex;
   flex-wrap: wrap;
@@ -3706,6 +3902,15 @@ code {
   .env-row__actions {
     justify-content: flex-start;
   }
+
+  .binding-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .binding-row__remove {
+    justify-self: start;
+  }
 }
 
 @media (max-width: 720px) {
@@ -3719,6 +3924,17 @@ code {
 
   .env-add {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-tabs,
+  .inherit-add,
+  .list-editor__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .list-editor__row .button,
+  .inherit-add .button {
+    justify-self: start;
   }
 
   .library-action {

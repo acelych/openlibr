@@ -52,7 +52,7 @@ flowchart TB
     H[Harness 基类与 entry 原生对接]
     X[exec 执行环境与进程]
     C[Config]
-    B[bootstrap 装配函数]
+    B["bootstrap 装配函数<br/>createExecutor／createWorkflowExecutor"]
     L["CLI：命令解析、@ 分段执行与唯一终端出口"]
     R[logging.RunLog 全局运行记录]
     K[core 知识模型]
@@ -118,7 +118,7 @@ openlibr/harness/
 - **Agent 只拥有任务与提交协议。** ContextAssembler 按显式 profile 解析材料并生成计划；runner 只选择已授权来源与启动数据。AgentExecutor 管理 SubmissionChannel、调用 Runtime、核对本次调用并保存最终值快照。它不打开或关闭 RunEnvironment。
 - **Execution 独立，运行使用权由基类统一管理。** 执行设施负责进程和隔离机制，不认识 Agent 或 harness 协议；具体子类借用基类打开的作用域，不重复回收，也不跳过公共 run 流程。
 - **产品内部转换不自动成为抽象产品。** OpenCode 写 AGENTS.md、构造命令、解码事件都在具体子类及其内部函数中完成，不再创建 Adapter／ResultAdapter 类族。
-- **bootstrap 只是 composition root。** 保留 createExecutor 这样的装配函数即可，不为装配另造类或继承体系。Config 只提供资源设置，不创建运行对象。workflow 的执行策略装配也属于这一职责，不应成为 exec 的业务规则。
+- **bootstrap 只是 composition root。** 保留 `createExecutor` 和 `createWorkflowExecutor` 两个普通装配函数即可，不为装配另造类或继承体系。Config 只提供资源设置，不创建运行对象。`createExecutor` 绑定产品构造入口与 ContextAssembler，供 chat、联调和一般开发任务使用；`createWorkflowExecutor` 在其上执行 workflow 资源预检并注入 protectedRoots、只读工作区和 sandbox 限制。前者不读取知识库、不创建 workflow controller；后者不把业务状态放进 exec。
 - **workflow 是业务控制面。** 它可依赖 storage 与 core 的公开接口；runner 为每个业务状态启动一个 Agent，并以 Runtime status、controller.stateComplete 和 controller.stateEndConfirmed 共同决定跨状态，不使用通用 SubmissionChannel。
 - **提示词只有一个归属。** `openlibr/prompts/` 拥有全部提示词英文正文和组合入口。controller 保存任务、队列、权限、结构化 details、JSON 示例和校验，CLI 负责统一 YAML 呈现；controller／runner 只把状态、阶段、权限和启动数据交给 `prompts`，不在源码中保留正文。task instruction 呈现任务说明、当前 method 与 boundary；AlwaysOnContext 只放 system 与状态内稳定的辅助／工具文本，不重复 method／boundary，也不冻结当前权限。
 - **上下文计划由装配器生成。** runner 只选择已授权来源与启动数据；`ContextAssembler` 从显式 `ContextProfile` 经 `ReferenceResolver` 生成 `ContextPlan` 与 manifest，不能用 runner 自建 blocks／manifest 代替。来源解析只接受显式授权的 UTF-8 普通文件，不得隐式扫描知识库、越权加载或把必需正文换成摘要。
@@ -321,9 +321,30 @@ RunLog 与 Config 是分区外的全局设施。CLI 在 AgentExecutor 外层拥�
 
 workflow 使用同一 bootstrap 中的 validateWorkflowResources，在打开 RunLog、加载知识库和创建临时输入目录前预检资源位置，再通过 createWorkflowExecutor 装配受保护的执行策略和 executor；这些函数接收 Config 与普通路径，不接收业务状态，也不调用模型或读写知识。预检同时拒绝素材与可写资源冲突，绑定目标的绝对路径、占位符和父目录跳转规则与 exec 一致。最终实际挂载仍由 exec 再次检查。CLI 只保管本轮临时工作目录和输入文件的作用域，不持有 Runtime 的 RunEnvironment。
 
+装配入口按是否承担知识管理业务分开；二者都只是普通构造，不新增工厂或运行对象：
+
+| 入口 | 适用 | 边界 |
+| --- | --- | --- |
+| `createExecutor(config, name=None, *, projectDirectory, overrides, registry, assembler, environmentPolicy)` | 通用 `chat`、联调和非知识管理的开发任务 | 绑定所选产品的普通构造入口和 `ContextAssembler`；调用方提供显式 `ContextPlan` 或 `ContextProfile`。不读取 `paths.library`、不创建或加载 `KnowledgeLibrary`、不构造 `WorkflowController`／`WorkflowRunner`，也没有业务读取或写入权限。`paths.library` 可以为 None 或不可读；显式 profile 只授予其中声明的普通文件，不等于知识库访问 |
+| `createWorkflowExecutor(config, workDirectory, materialDirectories, taskDirectory, protectedRoot)` | 更新、整理和检索 workflow | 先经 `validateWorkflowResources` 预检，再注入知识库根、配置、state、日志、原生会话／配置等 protectedRoots，要求 sandbox 和只读 workspace，只投影运行包与本次素材；拒绝 host 模式及与受保护资源重叠的挂载 |
+
+通用入口可以运行非知识管理任务，但不能把 OpenLibr 的业务状态、知识读取或派生权限硬编码进通用 runtime。需要这些限制的调用应使用 workflow 装配；反之，不能因为 OpenLibr 目前只有一种业务 Agent，就把通用执行器固定成知识管理员。这种职责独立仍复用单一 Config 持久化入口和现有安装包，不新增第二套配置 schema／文件、独立 profile 或单独安装组件；`core.experience` 的 `JsonValue` 只是结构类型别名，通用执行器引用它不代表知识库读取，也不宣称业务层物理依赖已完全消除。
+
 产品配置消费的优先级为：本次显式调用覆盖；环境中 opencode 范围覆盖 common 范围；配置的特殊路径环境变量覆盖对应命名路径。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 中的路径也相对 OpenLibr 配置目录解析，`OPENCODE_DB=:memory:` 保留原生内存库含义。显式项目目录高于配置的工作目录。请求中的 always-on 文本和消息属于本次调用，不写入全局 JSON。Agent 调用不设总运行时长或状态墙钟 deadline；已移除的 `timeout` 不作为产品配置键、注册选项或 chat 参数，旧 `harnesses.opencode.timeout` 键和 `chat --timeout`／`--harness-option timeout=...` 均按未知项具体拒绝，不保留别名或静默忽略。
 
-CLI 入口：`python -m openlibr config` 初始化配置；`python -m openlibr chat --message "问题"` 通过通用执行器运行。产品选项统一用 `--harness-option NAME=JSON`，由描述符校验，例如 `--harness-option promptMode=replace`。通用 CLI 不再预设 OpenCode 的 prompt-mode、native-config、database 或 permission 参数。全局 `--config` 始终指 OpenLibr JSON；原生文件可在产品选项中以 `configFile` 指定。底层对话入口不代表知识维护活动图所定义的控制流已经实现。
+CLI 入口：`python -m openlibr config` 初始化配置；`python -m openlibr chat --message "问题"` 通过通用执行器运行。产品选项统一用 `--harness-option NAME=JSON`，由描述符校验，例如 `--harness-option promptMode=replace`。通用 CLI 不再预设 OpenCode 的 prompt-mode、native-config、database 或 permission 专用参数；这些底层能力仍经 `--harness-option` 交给产品描述符，不表示配置项被删除。全局 `--config` 始终指 OpenLibr JSON；原生文件可在产品选项中以 `configFile` 指定。底层对话入口不代表知识维护活动图所定义的控制流已经实现。
+
+OpenCode 产品选项按原生接线解释，不与 OpenLibr 业务概念混用：
+
+| 选项 | 含义 | 不是 |
+| --- | --- | --- |
+| `model` | 原生 provider/model 覆盖 | 执行产品选择 |
+| `executable` | OpenCode 程序定位，可指向另一安装路径 | 切换 harness／产品 |
+| `agent` | replace 模式写入的原生 agent 提示词槽位 | OpenLibr 业务 Agent、状态或权限 |
+| `promptMode` | always-on 文本的交付方式（append／replace） | 业务角色或阶段授权 |
+| `permissions` | 传给 OpenCode 的原生工具权限 | workflow 阶段授权或派生可见性 |
+
+这些底层选项继续由 descriptor、HTTP API 和通用 `chat --harness-option` 接受；普通管理表单只选择 harness 并编辑其 model、原生配置和高级程序定位，不编辑 `agent`、`promptMode`、`permissions`。保留底层能力不等于推荐在常规表单中暴露，也不表示 OpenLibr 删除这些配置。
 
 createExecutor 绑定所选产品的普通构造入口和 ContextAssembler；每次 AgentExecutor.run 使用该入口取得本次 Runtime。Agent 只依赖构造函数返回的基类类型，不依赖 OpenCodeRuntime 或 OpenCodeConfig。资源范围在装配时声明，Runtime.run 再负责打开并关闭自己的本次作用域。
 

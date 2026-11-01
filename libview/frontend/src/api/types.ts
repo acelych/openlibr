@@ -225,6 +225,8 @@ export interface AdminLibrary {
   counts: Counts | null;
   git: boolean;
   checkpointPresent: boolean;
+  writable?: boolean;
+  blockedReason?: string | null;
 }
 
 export interface SettingsView {

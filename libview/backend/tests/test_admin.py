@@ -357,6 +357,203 @@ def test_models_uses_native_output_and_hides_stderr(tmp_path):
     assert unknown.status_code == 404
 
 
+def test_other_registered_harness_accepts_only_its_own_transport_options(tmp_path, monkeypatch):
+    from openlibr.harness.entry import opencode
+    from openlibr.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
+
+    registry = HarnessRegistry()
+    registry.register(opencode.openCodeDescriptor())
+    registry.register(HarnessDescriptor(
+        "other",
+        lambda *_args, **_kwargs: None,
+        options=(
+            HarnessOption("endpoint", "Other transport endpoint", "string"),
+            HarnessOption("configFile", "Dedicated native file mapping", "path", nullable=True),
+        ),
+        description="Other adapter",
+    ))
+    monkeypatch.setattr("openlibr.harness.entry.registry", registry)
+
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["harnesses"]["other"] = {"endpoint": "https://example.test"}
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert {item["name"] for item in payload["harnesses"]} == {"opencode", "other"}
+
+    for field, value in (
+        ("model", "openai/gpt-5.4"),
+        ("executable", "other"),
+        ("agent", "openlibr"),
+        ("promptMode", "append"),
+        ("permissions", "allow"),
+        ("configFile", str(tmp_path / "native.json")),
+    ):
+        response = client.put("/api/admin/settings", json={
+            "revision": payload["revision"],
+            "patch": {"harnesses": {"other": {field: value}}},
+        })
+        assert response.status_code == 400, (field, response.text)
+        assert "unsupported" in response.text
+
+    accepted = client.put("/api/admin/settings", json={
+        "revision": payload["revision"],
+        "patch": {"harnesses": {"other": {"endpoint": "https://changed.test"}}},
+    })
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["values"]["harnesses"]["other"]["endpoint"] == "https://changed.test"
+
+    switched = client.put("/api/admin/settings", json={
+        "revision": accepted.json()["revision"],
+        "patch": {"defaultHarness": "other"},
+    })
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["values"]["defaultHarness"] == "other"
+
+    models = client.get("/api/admin/models", params={"harness": "other"})
+    assert models.status_code == 200
+    assert models.json()["available"] is False
+    assert models.json()["models"] == []
+
+
+def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_path):
+    values = Config.defaults()
+    values["paths"]["library"] = None
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert payload["writable"] is True
+    assert payload["blockedReason"] is None
+    assert payload["library"]["writable"] is False
+    assert "library" in payload["library"]["blockedReason"].lower()
+
+    native = tmp_path / "native.json"
+    for patch in (
+        {"harnesses": {"opencode": {"model": "openai/gpt-5.4"}}},
+        {"logging": {"level": "DEBUG"}},
+        {"environment": {"common": {"PLAIN": "value"}}},
+        {"paths": {"opencodeConfig": str(native)}},
+    ):
+        revision = _revision(client)
+        response = client.put("/api/admin/settings", json={"revision": revision, "patch": patch})
+        assert response.status_code == 200, (patch, response.text)
+        assert response.json()["library"]["writable"] is False
+    assert _settings(client)["values"]["paths"]["library"] is None
+    assert not (tmp_path / "library").exists()
+    assert not native.exists()
+
+    revision = _revision(client)
+    cleared = client.put("/api/admin/settings", json={
+        "revision": revision, "patch": {"paths": {"library": None}},
+    })
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["values"]["paths"]["library"] is None
+
+
+def test_unsafe_library_does_not_block_runtime_writes_or_safe_path_repair(tmp_path):
+    oldLibrary = tmp_path / "foreign" / "library"
+    oldLibrary.mkdir(parents=True)
+    (oldLibrary / "keep.txt").write_text("keep\n", encoding="utf-8")
+    config = writeConfig(tmp_path / "foreign", oldLibrary)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert payload["writable"] is True
+    assert payload["blockedReason"] is None
+    assert payload["library"]["writable"] is False
+    assert "outside" in payload["library"]["blockedReason"]
+
+    revision = _revision(client)
+    runtime = client.put("/api/admin/settings", json={
+        "revision": revision, "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert runtime.status_code == 200, runtime.text
+
+    newLibrary = tmp_path / "foreign" / "new-library"
+    revision = _revision(client)
+    switched = client.put("/api/admin/settings", json={
+        "revision": revision, "patch": {"paths": {"library": str(newLibrary)}},
+    })
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["library"]["path"] == str(newLibrary.resolve())
+    assert switched.json()["library"]["writable"] is True
+    assert (oldLibrary / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+    assert not newLibrary.exists()
+
+    real = tmp_path / "link-real" / "library"
+    real.mkdir(parents=True)
+    (real / "keep.txt").write_text("keep\n", encoding="utf-8")
+    link = tmp_path / "link-real" / "library-link"
+    link.symlink_to(real, target_is_directory=True)
+    linked = writeConfig(tmp_path / "link-real", link)
+    linkedClient = TestClient(create_app(linked.configFile))
+    linkedPayload = _settings(linkedClient)
+    assert linkedPayload["writable"] is True
+    assert linkedPayload["blockedReason"] is None
+    assert linkedPayload["library"]["writable"] is False
+    assert "symlink" in linkedPayload["library"]["blockedReason"].lower()
+
+    safe = tmp_path / "link-real" / "safe-library"
+    repaired = linkedClient.put("/api/admin/settings", json={
+        "revision": linkedPayload["revision"],
+        "patch": {"paths": {"library": str(safe)}},
+    })
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["library"]["writable"] is True
+    assert (real / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+    assert link.is_symlink()
+
+
+def test_library_operations_still_need_a_configured_library(tmp_path):
+    values = Config.defaults()
+    values["paths"]["library"] = None
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+    initialized = client.post(
+        "/api/admin/library/initialize", json={"revision": revision},
+    )
+    assert initialized.status_code == 422
+    reset = client.post("/api/admin/library/reset", json={
+        "revision": revision, "confirmation": "library",
+    })
+    assert reset.status_code == 422
+
+
+def test_existing_library_cannot_be_cleared_to_null(tmp_path):
+    library = tmp_path / "library"
+    writeLibrary(library, {})
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    cleared = client.put("/api/admin/settings", json={
+        "revision": payload["revision"], "patch": {"paths": {"library": None}},
+    })
+    assert cleared.status_code == 422
+    assert _settings(client)["values"]["paths"]["library"] == str(library)
+
+
+def test_symlink_alias_of_current_library_is_rejected_without_changing_config(tmp_path):
+    library = tmp_path / "library"
+    writeLibrary(library, {})
+    config = writeConfig(tmp_path, library)
+    alias = tmp_path / "library-alias"
+    alias.symlink_to(library, target_is_directory=True)
+    client = TestClient(create_app(config.configFile))
+    payload = _settings(client)
+    assert payload["values"]["paths"]["library"] == str(library)
+
+    response = client.put("/api/admin/settings", json={
+        "revision": payload["revision"],
+        "patch": {"paths": {"library": str(alias)}},
+    })
+    assert response.status_code == 400
+    assert "symlink" in response.json()["error"].lower()
+    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
+    assert saved["paths"]["library"] == str(library)
+    assert _settings(client)["values"]["paths"]["library"] == str(library)
+
+
 def test_writes_require_json_and_same_origin(tmp_path):
     client = TestClient(create_app(tmp_path / "config.json"))
     cross = client.post(

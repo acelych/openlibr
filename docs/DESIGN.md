@@ -792,6 +792,31 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 
 `protectedRoots` 不是用户配置项，默认 JSON 中没有该键；workflow 装配时把知识库根、config 文件、state、日志、原生会话数据库和原生配置路径注入 EnvironmentPolicy。RunEnvironment 在每次实际 `_bind` 时同时检查 source 与 target，拒绝任何与 protected root 重叠的用户投影、素材目录、workspace 或 task 元数据目录；checkpoint 含三份 JSONL 全文，不能通过素材或普通只读挂载泄露早期派生。原生执行明确需要的 session／config 文件可以由产品 requirements 在其精确声明路径上授权读取，这不等于允许普通用户挂载整个配置、日志或会话目录。workflow 只接受 sandbox 模式，只投影运行包和本次素材，不挂载整个仓库；host 模式在装配前直接拒绝。
 
+#### 8.1.1 Agent 执行系统配置与 OpenLibr 应用配置
+
+两类配置共用同一个 `config.json` 和 `Config` 持久化入口，但所有权、消费者和生效时机不同；不因此引入第二套配置文件、新 profile、schema 或 `AgentConfig` 类。
+
+| 分区 | 配置项 | 所有者与消费 |
+| --- | --- | --- |
+| Agent 执行系统 | `defaultHarness`、`harnesses.<selected>`、`executionEnvironment`、`environment.common`／`environment.<selected>`，以及该执行系统使用的 `workDirectory`、`alwaysOn`、`opencodeAlwaysOn`、`opencodeConfig`、`opencodeDatabase`、`temporary`、`artifacts` 等运行资源路径 | 由所选 harness 的普通 entry 和 Execution 消费；只影响后续调用，不在线更换正在运行的 Agent 或 workflow |
+| OpenLibr 应用 | `logging`，以及知识库、state、日志等业务设施路径（`paths.library`、`paths.state`、`paths.logs`） | 由 RunLog、KnowledgeLibrary、workflow 和 LibView 管理面消费；不随 harness 选择改变，也不因通用 Agent 调用自动创建 |
+
+`paths.library` 属于 OpenLibr 知识设施，不是 Agent 执行系统的必需资源。通用 `createExecutor`／`AgentInvocation` 可用于非知识管理的开发任务，此时 library 可以为 None 或不可读；它不加载知识库、不创建 controller、不启动 workflow，也没有业务读取或写入权限。需要业务保护的 workflow 使用 `createWorkflowExecutor`，由它额外注入 protectedRoots、只读工作区和 sandbox 限制。两者都是普通装配函数，不是新的执行分区，详见 [AGENT 2.3](AGENT.md#23-普通构造入口与实现选择)。
+
+同一执行系统内，`harnesses.<selected>` 是产品专属设置，不提升为跨产品共同语义：
+
+- `defaultHarness`／harness 名称才是执行产品选择；`executable` 只是该产品的程序定位，允许指向另一个安装路径，不表示切换产品。
+- `model` 是原生模型覆盖；`configFile`／原生配置仍由产品解释，OpenLibr 不复制 provider、认证或插件结构。
+- `agent` 是 replace 模式的原生提示词槽位名，不是 OpenLibr 的业务 Agent、业务状态或管理员身份。
+- `promptMode` 是提示词交付策略（append 的 AGENTS.md／instructions 或 replace 的原生槽位），不是业务角色或权限选择。
+- `permissions` 是原生工具权限，不是 workflow 阶段授权；它不能替代或扩大 controller 对 activity／action 和派生可见性的判定。
+
+普通管理界面先选择 harness，再只展示该 harness 的 model、原生配置位置和高级程序定位；日志与知识库作为 OpenLibr 应用分区独立展示。普通表单不编辑 `agent`、`promptMode`、`permissions`，但 HTTP API 和通用 CLI 的产品选项仍保留这些底层能力；它们没有被删除，也不作为常规产品选择项。
+
+管理写入按范围分区：配置文件是否可写及运行锁／未处理 checkpoint 的全局保护决定配置保存能力；知识库初始化／重置等库操作能力另行判断。库路径未配置、库损坏、含外来条目或 symlink 指向，不阻止模型、执行环境、环境变量和无关应用设置的保存；只有本次补丁修改 `paths.library` 或原生配置路径时才验证对应路径范围。新的安全库路径可以替换旧的坏库或外来库指向，旧目录保持原样。显式把已配置库改为 null 仍拒绝；原本为 null 且本次未编辑时，通用设置保存允许。字段细节和展示 DTO 由 LibView 第 11 节说明。
+
+上述职责独立仍共用单一 Config 持久化入口和现有安装包，不新增第二套配置 schema／文件、独立 profile 或单独安装组件。`core` 中的 `JsonValue` 只是经验接口的结构类型别名，通用执行器对它的引用不是知识库读取；这也不声称业务层物理依赖已完全消除。
+
 ### 8.2 日志文件与 Config 的关系
 
 运行记录的资源路径由 Config 管理，默认在用户配置目录下保存 `logs/<timestamp>.log`，同时维护 `state.json`。日志包含时间戳、等级、归属和内容，并记录程序状态转换；`state.json` 同时保存观测快照和完整 workflow checkpoint。

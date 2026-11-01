@@ -60,9 +60,9 @@ iteration 为 checkpoint.baseKnowledge → checkpoint.knowledge；working 为 HE
 
 `SettingsView` 为：
 
-`{configPath: string, exists: boolean, revision: string|null, values: object, redactedFields: string[], harnesses: [{name: string, description: string}], library: {path: string|null, exists: boolean, counts: {facts, derived, tags}|null, git: boolean, checkpointPresent: boolean}, writable: boolean, blockedReason: string|null}`。
+`{configPath: string, exists: boolean, revision: string|null, values: object, redactedFields: string[], harnesses: [{name: string, description: string}], library: {path: string|null, exists: boolean, counts: {facts, derived, tags}|null, git: boolean, checkpointPresent: boolean, writable: boolean, blockedReason: string|null}, writable: boolean, blockedReason: string|null}`。
 
-`values` 是经 `Config.defaults()` 合并和校验后的配置投影。所有 `environment.*.*` 值以及名称含 token、secret、password、credential、api/access/private key、authorization 的字段均返回 null，并在 `redactedFields` 列出点分路径；不返回原生认证或 provider 配置。`harnesses` 只来自实际注册的 descriptor。`library.exists` 表示已有至少一个知识 JSONL 文件或库自身 `.git`，不是“目录存在”：仅含 `.openlibr.lock` 或空目录为 false，可初始化；三份空 JSONL 为 true，不能覆盖；损坏 JSONL 仍为 true 且 `counts=null`，可安全 reset。非目录、含库外条目或 symlink 的非法资源不会被伪装成可初始化的不存在状态，此时 `writable=false` 并在 `blockedReason` 说明。`library.counts` 使用 OpenLibr 严格解析，库不存在或不可解析时为 null。`git` 表示库自身 Git 是否存在。`checkpointPresent` 表示保留的运行 checkpoint。`writable=false` 时 `blockedReason` 说明运行锁、checkpoint、无效状态、路径或目录权限原因。
+`values` 是经 `Config.defaults()` 合并和校验后的配置投影。所有 `environment.*.*` 值以及名称含 token、secret、password、credential、api/access/private key、authorization 的字段均返回 null，并在 `redactedFields` 列出点分路径；不返回原生认证或 provider 配置。`harnesses` 只来自实际注册的 descriptor。`library.exists` 表示已有至少一个知识 JSONL 文件或库自身 `.git`，不是“目录存在”：仅含 `.openlibr.lock` 或空目录为 false，可初始化；三份空 JSONL 为 true，不能覆盖；损坏 JSONL 仍为 true 且 `counts=null`，可安全 reset。非目录、含库外条目或 symlink 的非法资源不会被伪装成可初始化的不存在状态，此时 `library.writable=false` 并在 `library.blockedReason` 说明。`library.counts` 使用 OpenLibr 严格解析，库不存在或不可解析时为 null。`git` 表示库自身 Git 是否存在。`checkpointPresent` 表示保留的运行 checkpoint。顶层 `writable`／`blockedReason` 只描述配置文件是否可写及其全局阻止原因（无效运行状态、保留 checkpoint、运行锁、配置目录权限）；`library.writable`／`blockedReason` 描述库操作能力，继承全局阻止并叠加库自身问题，`path=null` 时为 false 并说明需要配置库路径。坏库不会阻止 runtime 配置修复或库路径修复。
 
 ### GET /api/admin/settings
 
@@ -70,7 +70,11 @@ iteration 为 checkpoint.baseKnowledge → checkpoint.knowledge；working 为 HE
 
 ### PUT /api/admin/settings
 
-body `{revision: string, patch: object}`，返回重新读取的 `SettingsView`。`revision` 必须绑定服务实际解析的那一份原始配置字节。只允许更新 `defaultHarness`、已注册 harness 的 `harnesses.<name>` 设置、`paths.library`、`paths.opencodeConfig`、`logging`、`environment`、`executionEnvironment`；其他 `paths.*`、未知字段和未注册 harness 返回 400。patch 与现有配置深度合并，未提交字段保留。脱敏字段必须省略而不是回传 null 或 `***` 占位。校验复用现有 `Config`、harness descriptor、`OpenCodeConfig` 和 `EnvironmentPolicy`；错误给出字段位置，不回显用户值。`defaultHarness` 必须指向已注册且已配置的 harness。请求 `revision` 与当前绑定不一致时直接 409，不会用旧内容生成新 revision 的表单。保存后配置影响后续 CLI／Agent 调用，不改变已运行进程的环境。
+body `{revision: string, patch: object}`，返回重新读取的 `SettingsView`。`revision` 必须绑定服务实际解析的那一份原始配置字节。只允许更新 `defaultHarness`、已注册 harness 的 `harnesses.<name>` 设置、`paths.library`、`paths.opencodeConfig`、`logging`、`environment`、`executionEnvironment`；其他 `paths.*`、未知字段和未注册 harness 返回 400。patch 与现有配置深度合并，未提交字段保留。脱敏字段必须省略而不是回传 null 或 `***` 占位。校验复用现有 `Config`、选中 harness descriptor 的 `options`、`OpenCodeConfig`（仅 opencode）和 `EnvironmentPolicy`；`harnesses.<name>` 只接受该 adapter 已注册的 transport 选项，`configFile`／`database`／`alwaysOnFile`／`workDirectory`／`environment` 因已有独立 paths／environment 映射而不通过 harness 设置写入，未注册选项一律返回 400。错误给出字段位置，不回显用户值。`defaultHarness` 必须指向已注册且已配置的 harness。请求 `revision` 与当前绑定不一致时直接 409，不会用旧内容生成新 revision 的表单。保存后配置影响后续 CLI／Agent 调用，不改变已运行进程的环境。
+
+仅当 patch 触及 `paths.library` 或 `paths.opencodeConfig` 时才校验库／原生配置的路径互斥与路径变更；未配置库（`paths.library=null`）时仍允许保存 harness model、`logging`、`environment` 等通用设置且不创建库。显式把已有库改为 null 返回 422；库已为 null 时只改 `paths.opencodeConfig` 可以保存。修复库路径只要求新目标安全且新旧路径不重叠，不要求旧库是专用目录或非 symlink，也不修改、清理或访问旧库原件；但修改 `paths.library` 原文时即使别名解析到同一库，也按新目标重新校验 symlink／专用目录，仅修改 nativeConfig 不触发该库路径校验。库初始化／重置等库操作仍严格要求已配置且安全的库。
+
+配置归属：`defaultHarness` 只表示产品选择；`harnesses.<name>` 是该产品为所选 adapter 私有的设置；`executionEnvironment` 与 `environment.common`／`environment.<harness>` 属于可复用的执行系统；`logging`、库路径（`paths.library`）和运行状态属于 OpenLibr 自身业务设置。`agent`／`promptMode`／`permissions` 是底层 native 接线与权限，不是应用角色选择；普通设置表单不再提交这些字段，但保存其他字段时已有值必须保留。`paths.opencodeConfig` 仅是 OpenCode 的原生配置映射，其他 harness 没有对应映射，不能套用到其他 adapter。
 
 库或原生配置路径变化时拒绝 symlink（包括已存在目录的 symlink 祖先）、非专用目录、与旧库重叠，以及与配置、state、logs、临时／产物目录、OpenCode 数据库、原生配置或认证资源的路径重叠。原生配置不能落在库内，库也不能落在原生配置路径内。保存成功后 monitor 立即切换到新配置和新库，并清除所有旧 snapshot、图、HEAD 和历史缓存；旧 snapshot id 返回 409，不能继续取用旧库正文。
 
@@ -84,7 +88,7 @@ body `{revision: null}`；仅当配置不存在时按 `Config.defaults()` 显式
 
 ### GET /api/admin/models?harness=opencode
 
-`{harness: string, available: boolean, models: string[], reason: string|null}`。对具备原生查询的 harness 用固定命令 `opencode models` 有界执行；使用当前配置的 environment overrides 与 `OPENCODE_CONFIG` 原生配置定位，但不读取认证正文。stdout 只提取合法 `provider/model` 标识，stderr 不原样返回。失败、超时、程序缺失或不支持原生查询时 `available=false`，`reason` 为具体非敏感原因。不硬编码 provider／模型清单。`model=null` 表示使用原生默认模型；沙箱模式下仍需显式模型或可读 `paths.opencodeConfig`，由 checks 报告。手工填写原生模型标识不受本接口结果限制。
+`{harness: string, available: boolean, models: string[], reason: string|null}`。仅 OpenCode 具备原生模型枚举，用固定命令 `opencode models` 有界执行；其他已注册 harness 不臆造原生能力，合法返回 `available=false` 与非敏感 `reason`。使用当前配置的 environment overrides 与 `OPENCODE_CONFIG` 原生配置定位，但不读取认证正文。stdout 只提取合法 `provider/model` 标识，stderr 不原样返回。失败、超时、程序缺失或不支持原生查询时 `available=false`，`reason` 为具体非敏感原因。不硬编码 provider／模型清单。`model=null` 表示使用原生默认模型；沙箱模式下仍需显式模型或可读 `paths.opencodeConfig`，由 checks 报告。手工填写原生模型标识不受本接口结果限制。
 
 ### POST /api/admin/library/initialize
 

@@ -43,7 +43,11 @@ _TOP_LEVEL_PATCH_KEYS = {
     "executionEnvironment",
 }
 _EDITABLE_PATHS = {"library", "opencodeConfig"}
-_HARNESS_SETTING_KEYS = {"executable", "model", "agent", "promptMode", "permissions"}
+# Descriptor options backed by dedicated paths/environment mappings. Exposing
+# them through harnesses.<name> would create a second storage source.
+_STRUCTURED_HARNESS_OPTIONS = {
+    "configFile", "database", "alwaysOnFile", "workDirectory", "environment",
+}
 _KNOWLEDGE_FILES = ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
 _LIBRARY_ENTRIES = {*_KNOWLEDGE_FILES, ".git", ".openlibr.lock"}
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:+-]*$")
@@ -233,8 +237,6 @@ class AdminService:
         library, libraryProblem = self._libraryView(binding, config)
         checkpointPresent = False
         blocked: list[str] = []
-        if libraryProblem is not None:
-            blocked.append(libraryProblem)
         if binding.config is not None:
             checkpointPresent, stateProblem, lockHeld = self._stateFacts(binding)
             library["checkpointPresent"] = checkpointPresent
@@ -246,8 +248,6 @@ class AdminService:
                 blocked.append("An OpenLibr run currently holds the state lock")
         writable = True
         if not binding.missing and not binding.available:
-            writable = False
-        if blocked:
             writable = False
         if binding.available:
             try:
@@ -264,9 +264,19 @@ class AdminService:
             if not parent.exists() or not os.access(parent, os.W_OK):
                 writable = False
                 blocked.append("The configuration parent directory is not writable")
-        if library["path"] is not None and Path(library["path"]).is_symlink():
+        if blocked:
             writable = False
-            blocked.append("The configured library path is a symlink")
+        libraryBlocked = [*blocked]
+        if binding.missing:
+            libraryBlocked.append("The configuration does not exist")
+        elif not binding.available:
+            libraryBlocked.append("The OpenLibr configuration is invalid")
+        if libraryProblem is not None:
+            libraryBlocked.append(libraryProblem)
+        if library["path"] is None:
+            libraryBlocked.append("paths.library is not configured")
+        library["writable"] = not libraryBlocked
+        library["blockedReason"] = "; ".join(libraryBlocked) if libraryBlocked else None
         return {
             "configPath": str(binding.path),
             "exists": binding.available,
@@ -296,6 +306,15 @@ class AdminService:
             if field.lower() in lowered:
                 return field
         return "configuration"
+
+    @staticmethod
+    def _editableHarnessOptions(descriptor) -> dict:
+        """Transport options this adapter accepts, excluding dedicated mappings."""
+        return {
+            option.name: option
+            for option in descriptor.options
+            if option.name not in _STRUCTURED_HARNESS_OPTIONS
+        }
 
     def _validatePatch(self, config: Config, patch: dict) -> Config:
         if not isinstance(patch, dict):
@@ -327,13 +346,16 @@ class AdminService:
                         )
         harnesses = patch.get("harnesses")
         if isinstance(harnesses, dict):
+            from openlibr.harness.entry import registry
+
             registered = {item["name"] for item in self._harnessViews()}
             for name, settings in harnesses.items():
                 if name not in registered:
                     raise ApiError(400, f"harnesses.{name} is not a registered harness")
                 if not isinstance(settings, dict):
                     raise ApiError(400, f"harnesses.{name} must be an object")
-                unknownSettings = set(settings) - _HARNESS_SETTING_KEYS
+                allowed = set(self._editableHarnessOptions(registry.get(name)))
+                unknownSettings = set(settings) - allowed
                 if unknownSettings:
                     raise ApiError(
                         400,
@@ -356,26 +378,35 @@ class AdminService:
             self._validateHarnessSettings(
                 candidate, {candidate.defaultHarness: candidate.getHarnessSettings(candidate.defaultHarness)},
             )
-        self._validateLibraryChange(config, candidate)
+        paths = patch.get("paths")
+        if isinstance(paths, dict) and {"library", "opencodeConfig"} & set(paths):
+            self._validateLibraryChange(config, candidate)
         return candidate
 
-    @staticmethod
-    def _validateHarnessSettings(candidate: Config, changed: dict) -> None:
+    @classmethod
+    def _validateHarnessSettings(cls, candidate: Config, changed: dict) -> None:
         from openlibr.harness.entry import registry
 
         for name in changed:
             try:
-                settings = candidate.getHarnessSettings(name)
                 descriptor = registry.get(name)
             except KeyError:
                 raise ApiError(400, f"harnesses.{name} is not configured") from None
-            options = {option.name: option for option in descriptor.options}
+            try:
+                settings = candidate.getHarnessSettings(name)
+            except KeyError:
+                raise ApiError(400, f"harnesses.{name} is not configured") from None
+            options = cls._editableHarnessOptions(descriptor)
+            unknown = set(settings) - set(options)
+            if unknown:
+                raise ApiError(
+                    400,
+                    f"harnesses.{name} contains unsupported fields: "
+                    + ", ".join(sorted(unknown)),
+                )
             for key, value in settings.items():
-                option = options.get(key)
-                if option is None:
-                    continue
                 try:
-                    option.validate(value)
+                    options[key].validate(value)
                 except ValueError as error:
                     raise ApiError(
                         422,
@@ -470,11 +501,14 @@ class AdminService:
                 )
 
     def _validateLibraryChange(self, current: Config, candidate: Config) -> None:
+        rawOld = current.toDict()["paths"]["library"]
+        rawValue = candidate.toDict()["paths"]["library"]
         oldPath = current.getPath("library")
         newPath = candidate.getPath("library")
         if newPath is None:
+            if oldPath is None:
+                return
             raise ApiError(422, "paths.library must not be null")
-        rawValue = candidate.toDict()["paths"]["library"]
         rawNew = self._configuredPath(candidate, rawValue)
         self._assertLibraryOverlap(candidate, newPath)
         rawNative = candidate.toDict()["paths"].get("opencodeConfig")
@@ -485,16 +519,12 @@ class AdminService:
                 400,
                 "The native configuration path and library path overlap",
             )
-        if oldPath == newPath:
+        if rawOld == rawValue:
             return
         self._assertNoSymlink(rawNew)
         self._assertDedicatedLibrary(newPath)
-        if oldPath is not None and oldPath != newPath:
-            rawOldValue = current.toDict()["paths"]["library"]
-            self._assertNoSymlink(self._configuredPath(current, rawOldValue))
-            self._assertDedicatedLibrary(oldPath)
-            if _overlaps(newPath, oldPath):
-                raise ApiError(400, "The new and old library paths overlap")
+        if oldPath is not None and _overlaps(newPath, oldPath):
+            raise ApiError(400, "The new and old library paths overlap")
 
     def updateSettings(self, body: dict) -> dict:
         self._rejectUnknown(body, {"revision", "patch"})

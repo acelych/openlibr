@@ -68,6 +68,25 @@ revision, or a busy lock. After a successful save or library lifecycle operation
 the monitor switches to the new source and drops old snapshot, graph, HEAD and
 history caches.
 
+Configuration ownership: `defaultHarness` is only the product selection and
+`harnesses.<name>` holds adapter-private settings, while `executionEnvironment`
+and `environment.*` describe the reusable execution system and `logging`, the
+library path and run state are OpenLibr business settings. `agent`,
+`promptMode` and `permissions` are native wiring and permissions, not
+application role selection; the normal form no longer sends them, but existing
+values are preserved. Harness writes accept only the selected registered
+descriptor's transport options; independently mapped options such as
+`configFile`, `database`, `alwaysOnFile`, `workDirectory` and `environment`
+remain on their dedicated paths/environment mappings, and
+`paths.opencodeConfig` is an OpenCode-only mapping. Native model enumeration is
+OpenCode-only; other registered harnesses return `available=false` instead of
+inventing native capabilities. Top-level `writable`/`blockedReason` describe
+only the configuration file (including active-run, checkpoint and directory
+permission blocks); `library.writable`/`blockedReason` describe library
+operations and inherit those global blocks. A missing or unsafe library does
+not block runtime settings or safe library-path repair, and path validation
+runs only when the patch touches `paths.library` or `paths.opencodeConfig`.
+
 Snapshot ids are held in a bounded cache. An expired or unknown id returns
 `409`; refresh `/api/overview` first. Errors use `{"error": "..."}`.
 
