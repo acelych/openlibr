@@ -1,10 +1,10 @@
 # OpenLibr：Workflow 控制面与 Agent 接入
 
-本文独立描述 OpenLibr workflow 模块：它怎样持有业务任务与进度、装配上游 Agent、在运行中消费判断并交付后续工作，以及恢复和收尾。CLI 是业务工具的交互载体，不是本模块的组织中心。系统业务原则及活动／状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行 package 的目标 UML 见 [AGENT.md](AGENT.md)，知识模型与存储见 [DATA.md](DATA.md)。
+本文独立描述 OpenLibr workflow 模块：它怎样持有业务任务与进度、装配上游 Agent、在运行中消费判断并交付后续工作，以及恢复和收尾。CLI 是业务工具的交互载体，不是本模块的组织中心。系统业务原则及活动／状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行 package 的 UML 见 [AGENT.md](AGENT.md)，知识模型与存储见 [DATA.md](DATA.md)。
 
-**实现状态：** 当前源码仍位于 `openlibr/agent/`、`openlibr/harness/`，装配仍消费应用 Config。AGENT 中的纯上游 package 尚未迁移；本文明确保留当前可运行接口和应用约束，不能用新 UML 推断导入路径或环境变量已变化。旧 AGENT 的完整接口、图源和实测原文见 [拆分前原稿](others/originals/AGENT-before-upstream-package.md)，逐章迁移表见 [AGENT 8](AGENT.md#8-原稿保留与逐节迁移)。
+**实现状态：** 顶层 `agent` package 已承载 Agent、上下文、提交、bootstrap、harness 与 exec；OpenLibr 通过 `openlibr.bootstrap` 转换 Config 和资源声明后调用公开入口。自研 harness 仍是下一阶段。本文保留当前可运行接口和应用约束。旧 AGENT 的完整接口、图源和实测原文见 [拆分前原稿](others/originals/AGENT-before-upstream-package.md)，逐章迁移表见 [AGENT 8](AGENT.md#8-原稿保留与逐节迁移)。
 
-阅读顺序：第 1 节看模块职责与 UML，第 2 节看执行装配，第 3 节看上下文和任务分发，第 4 节看运行期间的工具协议，第 5 节看恢复，第 6 节看接入证据。当前实现使用 AgentExecutor／AgentInvocation；目标使用上游真实 Agent 类型及其统一输入路径，差异见 2.4。两种名称不表示并存两套业务流程。
+阅读顺序：第 1 节看模块职责与 UML，第 2 节看执行装配，第 3 节看上下文和任务分发，第 4 节看运行期间的工具协议，第 5 节看恢复，第 6 节看接入证据。当前实现使用上游真实 `Agent` 与 `AgentInvocation`，应用通过 bootstrap 完成 Config 转换和资源声明。
 
 ## 1. 业务入口与责任
 
@@ -27,7 +27,7 @@
 
 Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr，不成为上游 package 的前置依赖。当前路径、默认 JSON、环境规则与日志生命周期见 DESIGN 8。
 
-顶层业务入口拥有 `RunLog`；chat 由 CLI 建立运行作用域，Python 调用方显式建立。一次 runId 可以包含多个 invocationId。Agent 与 Runtime 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Executor／Runtime／exec 内部事件尚未接入日志。
+顶层业务入口拥有 `RunLog`；chat 由 CLI 建立运行作用域，Python 调用方显式建立。一次 runId 可以包含多个 invocationId。Agent 与 Runtime 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Runtime／exec 内部事件尚未接入日志。
 
 配置 GET 的 sourceRevision 绑定读取的原始字节。PUT 先检查 binding／请求 revision、验证候选 Config，再进入 `RunLog.maintenance` 的真实 state 锁，拒绝保留 checkpoint；`Config.save(expectedRevision)` 自行取得配置锁并在锁内复核，调用方不重复嵌套配置锁。库初始化／重置在外层配置锁内复核 revision，再取 maintenance 与同一 `.openlibr.lock`。maintenance 不创建运行、日志或 state，只允许建立锁及其父目录；活性采样不能代替真实锁。
 
@@ -45,13 +45,15 @@ Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr�
 
 ### 1.3 控制面与上游 Agent 的类关系
 
-图中的 workflow 类型均为已有类型；外部 Agent 是目标接入类型，当前调用对象仍是 AgentExecutor。知识库与运行日志属于应用设施，均不进入上游 package。
+图中的 workflow 类型均为已有类型；Agent 是上游公开类型，由应用 bootstrap 构造后交给 runner。知识库与运行日志属于应用设施，均不进入上游 package。
 
 ```mermaid
 classDiagram
     direction TB
     namespace Workflow {
         class WorkflowController {
+            +library : KnowledgeLibrary
+            +request : WorkflowRequest
             +task() WorkflowTask
             +submit(payload, taskId) SubmissionResult
             +query(steps)
@@ -60,21 +62,57 @@ classDiagram
             +checkpoint()
         }
         class WorkflowRunner {
+            +controller : WorkflowController
+            +taskDirectory : Optional~Path~
+            +materialsFile : Optional~Path~
+            +materialDirectories : Tuple~Path~
+            +workDirectory : Optional~Path~
+            +pythonPath : Optional~Path~
             +run(agent, run) WorkflowResult
             -_invoke()
         }
         class WorkflowChannel {
             +invocationId : String
-            +environment() Mapping
+            +taskFile : Optional~Path~
             +fatalReason : Optional~String~
+            +environment() Mapping
         }
-        class WorkflowRequest
-        class WorkflowTask
-        class SubmissionResult
-        class WorkflowResult
+        class WorkflowRequest {
+            +operation : String
+            +text : Optional~String~
+            +materials : Tuple~Path~
+            +mergeIds : Tuple~String~
+            +question : Optional~String~
+        }
+        class WorkflowTask {
+            +taskId : String
+            +activity : String
+            +action : String
+            +itemId : Optional~String~
+            +instruction : String
+            +example : Optional~Mapping~
+            +details : Tuple~String~
+        }
+        class SubmissionResult {
+            +text : String
+            +stateComplete : bool
+            +finished : bool
+            +nextTask : Optional~WorkflowTask~
+            +nextTaskId : Optional~String~
+        }
+        class WorkflowResult {
+            +status : String
+            +activity : Optional~String~
+            +action : Optional~String~
+            +answer : Optional~Mapping~
+            +counts : Mapping
+            +reason : Optional~String~
+        }
     }
     class Agent {
         <<external>>
+        +profile : Optional~ContextProfile~
+        +assembler : ContextAssembler
         +run(message, controls) AgentResult
     }
     class KnowledgeLibrary {
@@ -92,27 +130,28 @@ classDiagram
     SubmissionResult --> WorkflowTask : 可选 nextTask 快照
 ```
 
-Agent 不反向持有 controller 或 WorkflowTask。业务任务经下游已提供的工具入口交付，Agent 仅执行任务并返回通用结果；业务工具的控制面、客户端资源、授权和状态都由 OpenLibr 拥有。图中的 controls 是显式调用参数的缩写，不是新协议类。
+Agent 不反向持有 controller 或 WorkflowTask。业务任务经下游已提供的工具入口交付，Agent 仅执行任务并返回通用结果；业务工具的控制面、客户端资源、授权和状态都由 OpenLibr 拥有。`run` 的 controls 是显式调用参数的缩写，不是新协议类。
 
 ## 2. 应用配置与执行装配
 
-### 2.1 当前构造入口与目标边界
+### 2.1 构造入口与所有权
 
-| 当前接口 | 用途 | 迁移后的所有权 |
+| 接口 | 用途 | 所有权 |
 | --- | --- | --- |
-| `createExecutor(config, name=None, *, projectDirectory, overrides, registry, assembler, environmentPolicy)` | 复制配置与覆盖项，绑定选中 descriptor 和 assembler；每次调用构造新 Runtime | 通用构造收进执行 package；读取应用 Config 与路径转换由 OpenLibr 保留 |
+| `agent.Agent(...)`／`agent.bootstrap.bindRuntime(...)` | 构造已配置 Agent，或只取得返回全新 `HarnessRuntime` 的无参 callable | 上游执行 package |
+| `openlibr.bootstrap.createExecutor(config, name=None, *, projectDirectory, overrides, registry, assembler, environmentPolicy) -> Agent` | 复制应用 Config，转换产品设置、路径和环境，绑定 descriptor 与 assembler | OpenLibr 应用包装；返回上游 `Agent` |
 | `validateWorkflowResources(config, materialDirectories, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检 | OpenLibr 业务装配 |
-| `createWorkflowExecutor(config, workDirectory, materialDirectories, taskDirectory, protectedRoot)` | 注入业务保护与只读工作区，要求 sandbox | OpenLibr 业务装配，调用上游公开入口 |
+| `createWorkflowExecutor(config, workDirectory, materialDirectories, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和 `composeStartup` 回调，要求 sandbox | OpenLibr 业务装配；调用上游公开入口 |
 
-通用 executor 不读取知识库、不创建 controller，library 为 None 或不可读也可运行非知识管理任务。workflow executor 要求已配置知识库，不接受 host；不能将这种业务要求写进通用 run。
+通用 `Agent` 不读取知识库、不创建 controller；`library` 为 None 或不可读也可运行非知识管理任务。workflow executor 要求已配置知识库，不接受 host；这些业务要求留在应用包装，不写进通用 run。
 
-应用负责从 Config 解析绝对路径、合并 common／产品环境，并将普通设置交给上游。上游不接收整个应用 Config、不反查其目录，也不为提交 CLI 自动挂载下游源码。现有代码尚未完成这些依赖迁移，缺口见 AGENT 7。
+应用负责从 Config 解析绝对路径、合并 common／产品环境，并将普通设置交给上游。上游不接收整个应用 Config、不反查其目录，也不为提交 CLI 自动挂载下游源码。`bindRuntime` 只返回 Runtime callable，不构造 Agent。
 
 ### 2.2 当前优先级与管理面
 
 当前优先级是：本次显式调用覆盖；环境中 opencode 范围覆盖 common；特殊路径环境变量覆盖对应命名路径。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 路径按 Config 目录解析；数据库 `:memory:` 保留原生含义。显式 projectDirectory 高于配置工作目录。单次消息和常驻文本不写全局 JSON。
 
-当前 descriptor 的 build 签名为 `build(config, projectDirectory, overrides, environmentPolicy=None)`；registry 提供 register／get／descriptors，descriptor 提供 validateOptions，HarnessOption 包含 name、description、kind、nullable、choices 并执行 validate。拒绝重名、未知产品或不支持选项。该 Config 签名是待移出的应用耦合，不是上游最终接口。
+descriptor 的 build 签名为 `build(settings, projectDirectory, overrides, environmentPolicy=None) -> HarnessRuntime`，不接收 Config。OpenLibr 的 `_openCodeSettings` 负责把 `harnesses.opencode`、环境、命名路径和工作目录转换为显式设置；registry 提供 register／get／descriptors，descriptor 提供 validateOptions，HarnessOption 包含 name、description、kind、nullable、choices 并执行 validate。拒绝重名、未知产品或不支持选项。
 
 管理面按所有权分为 Agent 执行系统与 OpenLibr 应用；先选择 harness，只展示对应产品设置。日志、知识库及应用资源检查不随 harness 改变。model 是模型覆盖，executable 是程序位置，agent 是 OpenCode replace 的原生槽位，promptMode 是提示词交付方式，permissions 是原生工具权限。后三者不在普通表单编辑，但原值与底层 API／CLI 能力保留。详见 LibView 设计第 11 节。
 
@@ -124,26 +163,26 @@ settings 的根 writable 判断配置能力及运行锁／checkpoint 保护，li
 
 预检拒绝素材与可写资源重叠，绑定目标遵循绝对路径及 HOME／WORKSPACE／RUN 占位规则。exec 在实际投影时再次检查源和目标，禁止用户挂载、素材、工作区或任务元数据暴露任何保护根或祖先。原生 requirements 只允许精确声明的必要资源例外，不开放其整个父目录。
 
-SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明文件及其旁文件，未知文件、子目录或 symlink 均拒绝。原生配置按文件挂载，不开放父目录。workflow 只投影运行包与本次素材，不挂载整个仓库。将来包分离后，业务客户端、Python 与依赖的声明仍由下游装配负责。
+SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明文件及其旁文件，未知文件、子目录或 symlink 均拒绝。原生配置按文件挂载，不开放父目录。workflow 只投影本次素材和显式声明的客户端资源，不挂载整个仓库。`clientReadOnlyPaths` 声明解释器、库以及 `agent`／`openlibr` 包目录，`clientPythonPath` 声明子进程所需的两个包父目录；exec 不再按源码位置自动推断。
 
 素材按 add 引用目录只读投影；纯文字写到同一素材根下。Agent 不直接挂载知识库，知识内容只经受控查询读取。事实依据应用后内嵌 fact.jsonl，派生自由正文在 deriv.jsonl，不另建经验材料文件树。
 
-### 2.4 对接简洁 Agent 接口的目标调整
+### 2.4 当前 Agent 接入
 
-目标不是让 OpenLibr 退回一句无约束的任务字符串，也不是把整份 Config 或 controller 塞进 Agent。应用装配和本次控制继续显式提供；通用调用不再强制所有用户都准备业务模板。
+应用装配和本次控制继续显式提供；通用调用不强制所有用户准备业务模板，也不把整份 Config 或 controller 塞进 Agent。
 
-| 当前模式 | 目标接入方式 | 保留的不变量 |
+| 当前行为 | 接入方式 | 不变量 |
 | --- | --- | --- |
-| bootstrap 用 Config 构造 executor | 在应用侧转换为明确的 harness 设置、环境策略与资源声明，再构造上游 Agent；原有应用构造函数可作为迁移入口 | 上游不认识库目录、日志、checkpoint 或业务配置协议 |
-| runner 每次构造 AgentInvocation | 经 Agent 的统一输入规范化提供本次消息／显式启动来源及控制值；旧调用信封只作迁移适配 | 一套装配与执行逻辑，不长期维护两套 workflow |
-| profile 的 alwaysOnSources 含 startup 模板 | profile 只声明本状态稳定来源；本次 startupSource 与 startupData 单独传入，`composeStartup(template, data)` 回调由应用显式绑定 | runner 只选择来源和数据，assembler 产生 blocks／manifest；业务正文不写进 runner |
+| bootstrap 用 Config 构造 Agent | 应用侧转换为明确 harness 设置、环境策略与资源声明，再构造上游 Agent；`createExecutor`／`createWorkflowExecutor` 是应用适配入口 | 上游不认识库目录、日志、checkpoint 或业务配置协议 |
+| runner 每次构造 AgentInvocation | 经 Agent 的统一输入规范化提供本次消息／显式启动来源及控制值 | 一套装配与执行逻辑，不维护两套 workflow |
+| profile 只声明稳定来源 | 本次 startupSource 与 startupData 单独传入，`composeStartup(template, data)` 回调由应用在构造 assembler 时绑定 | runner 只选择来源和数据，assembler 产生 blocks／manifest；业务正文不写进 runner |
 | 建通道前生成 invocationId | 原样交给 Agent 的显式调用身份入口 | channel、Runtime、观测与结果关联同一身份，不在上游再次生成 |
-| 每状态调用 executor，内部多次 task 往返 | 每状态一次独立 Agent 调用与新 Runtime，原会话内继续 task 交互；复用配置不默认跨状态续历史 | 一个业务状态由一个职责调用承担，当前对象／阶段切换不重启模型 |
+| 每状态一次 Agent 调用，内部多次 task 往返 | 原会话内继续 task 交互；复用配置不默认跨状态续历史 | 一个业务状态由一个职责调用承担，当前对象／阶段切换不重启模型 |
 | workflow requireSubmission=false | 继续使用本模块的任务消费通道，而非通用 SubmissionChannel | 业务成功仍要求运行正常、stateComplete 与 stateEndConfirmed，不靠最终文本判断 |
-| runner 构造 WorkflowChannel、CLI 入口与业务环境 | 这些仍由应用拥有；Agent 只接收已声明的入口数据、能力要求与环境 | 上游不认识 action、知识类型或业务授权；客户端与解释器由应用显式投影 |
-| 旧 AgentInvocation 作为公共入口 | 只作迁移适配输入，规范化进入同一 Agent 执行路径 | 不长期维护“简单／高级”两套 workflow 或两套校验 |
+| runner 构造 WorkflowChannel、CLI 入口与业务环境 | 这些由应用拥有；Agent 只接收已声明的入口数据、能力要求与环境 | 上游不认识 action、知识类型或业务授权；客户端与解释器由应用显式投影 |
+| AgentInvocation 作为高级入口 | 规范化进入同一 Agent 执行路径，不作为日常业务 API | 不长期维护“简单／高级”两套 workflow 或两套校验 |
 
-上游 Agent 的目标 API、输入冲突与会话语义见 AGENT 2.4—2.6。这里的迁移只改变调用和装配接口，不改变 DESIGN 中的活动顺序、taskId 绑定、授权或 checkpoint 协议。
+上游 Agent 的 API、输入冲突与会话语义见 AGENT 2.4—2.6。接入只改变调用和装配接口，不改变 DESIGN 中的活动顺序、taskId 绑定、授权或 checkpoint 协议。
 
 ## 3. OpenLibr 的上下文与任务投放
 
@@ -199,7 +238,7 @@ WorkflowTask.details／backend 数据：
 
 ### 3.5 装配职责及当前实现
 
-runner 只选择授权的 ContextSource／ContextProfile，并提供 startupData，不创建 blocks、manifest 或计划。当前 assembler 经 resolver 取得 startup／finish 模板，再调用应用 composeStartup；finishOnly 也是当前应用解释的字段。目标接入将启动模板从稳定 profile 中分出为本次 startupSource，并显式绑定 `composeStartup(template, data) -> str` 的业务适配回调；上游默认直接消息路径不调用业务组合器。详见 AGENT 2.6、4.3，不能把当前反向调用当作通用边界。
+runner 只选择授权的 `ContextProfile` 与本次 `startupSource`，并提供 `startupData`，不创建 blocks、manifest 或计划。`createWorkflowExecutor` 构造 `ContextAssembler(composeStartup=composeWorkflowStartup)`；assembler 经 resolver 取得 startup／finish 模板，再调用该业务适配回调。上游默认直接消息路径不调用业务组合器。详见 AGENT 2.6、4.3。
 
 profile 存在时必须装配，显式 profile 与 invocation.profile 不一致即拒绝；plan 不能替代或覆盖 profile，只作候选校验。只有无 profile 时才直接采用并校验现成 plan。必需来源、UTF-8 普通文件、symlink 拒绝、修订、摘录及 manifest 规则继续保留。ContextPlan 不包含 budgetAssessment。
 
@@ -259,7 +298,7 @@ ask 的输出为 abstract 和 reference 数组，每项引用含 id、title、cu
 
 ### 4.3 应用接入时序
 
-下面按目标上游 Agent 表达接入，当前对应对象是 AgentExecutor；controller／runner／channel 的业务责任与已实现协议保持不变。它与 AGENT 中的通用执行时序分别说明下游和上游，不在上游引入业务回调类型。WorkflowChannel 由 runner 在调用 Agent 前建立，是下游业务通道；它不同于 Agent 内部的通用 SubmissionChannel。Agent 内部顺序为装配、构造 Runtime、按需建立通用通道、公共 run；Runtime 构造不打开运行资源，见 AGENT 2.5.3、5.1、5.4。
+下面按当前上游 Agent 表达接入；controller／runner／channel 的业务责任与已实现协议保持不变。它与 AGENT 中的通用执行时序分别说明下游和上游，不在上游引入业务回调类型。WorkflowChannel 由 runner 在调用 Agent 前建立，是下游业务通道；它不同于 Agent 内部的通用 SubmissionChannel。Agent 内部顺序为装配、构造 Runtime、按需建立通用通道、公共 run；Runtime 构造不打开运行资源，见 AGENT 2.5.3、5.1、5.4。
 
 ```mermaid
 sequenceDiagram
@@ -281,7 +320,7 @@ sequenceDiagram
         R->>R: 选择常规或 finish-only 来源；生成 invocationId
         R->>W: 建立本次通道，绑定同一 invocationId 和 controller
         R->>A: 显式身份、稳定 profile、startupSource／data、环境和取消；关闭通用提交
-        A->>N: 装配并发起全新 Runtime
+        A->>N: 装配、buildRuntime 并进入公共 run
         loop 同一业务状态的工具往返
             N->>T: task 请求或只读查询链
             T->>W: 本次身份、凭据、答案及 taskId／查询参数
@@ -334,15 +373,15 @@ sequenceDiagram
 
 ### 4.4 本次调用的提交通道
 
-当前通用 SubmissionChannel 在 requireSubmission=true 时启动临时回环 HTTP，保存调用身份、随机凭据、确定性 validator 和最新有效回执，调用结束关闭。无独立成果日志；RunLog 不是回执存储。当前客户端使用以下应用命名环境值：
+当前通用 `SubmissionChannel` 在 `requireSubmission=true` 时启动临时回环 HTTP，保存调用身份、随机凭据、确定性 validator 和最新有效回执，调用结束关闭。无独立成果日志；RunLog 不是回执存储。上游使用以下中性环境值：
 
 ```text
-OPENLIBR_SUBMISSION_URL
-OPENLIBR_SUBMISSION_TOKEN
-OPENLIBR_INVOCATION_ID
+AGENT_SUBMISSION_URL
+AGENT_SUBMISSION_TOKEN
+AGENT_INVOCATION_ID
 ```
 
-这些是 **当前实现**，在上游中性协议确认前不改名，也不宣称是最终上游接口。当前调用示例：
+OpenLibr 的 `openlibr.cli.submit` 是下游适配器：优先使用 `AGENT_*`，缺失时从旧 `OPENLIBR_*` 业务变量补齐，再调用 `agent.submit`。workflow 的 WorkflowChannel 仍使用 `OPENLIBR_*`，但通用 `submit` 命令可兼容两类调用。当前调用示例：
 
 ```sh
 python -m openlibr submit --json '{"result":4}'
@@ -350,7 +389,7 @@ python -m openlibr submit --json '{"result":4}'
 
 也可使用 --file 或 stdin。客户端提交 invocationId／payload 与凭据，不经过环境 HTTP 代理；通道核对身份和 JSON，validator 读取副本，成功返回 None。失败 422 与具体错误即时返回原 Agent；成功为 SubmissionReceipt。HTTP 是 JSON，终端仍为 YAML／平实文本。接收 JSON 不自动授予知识写入权。
 
-chat 默认 requireSubmission=false；`--require-submission` 提供业务无关的提交指导，无回执则 incomplete。workflow 使用独立 WorkflowChannel，不能把通用“保留最新成果”扩展为队列消费协议。通用回执机制已实际验证，未来移除应用依赖时需保留其语义。
+chat 默认 requireSubmission=false；`--require-submission` 提供业务无关的提交指导，无回执则 incomplete。workflow 使用独立 WorkflowChannel，不能把通用“保留最新成果”扩展为队列消费协议。
 
 ### 4.5 完成状态判定
 
@@ -450,27 +489,27 @@ hist @ seek --exp example    # 类型错误，列表没有接收方
 
 每个 harness 分别核验版本、系统／项目指令和自动加载、实际材料范围、首条／继续消息、工具权限、成果提交、产物、取消／错误、压缩与恢复。业务核验还包括早期派生禁读与重组后首次开放；不能因公共 Runtime 存在就宣称某实现满足这些要求。
 
-当前基础来源装配、业务提示词投放、task 即时消费和 checkpoint 恢复已实现；原生会话复用策略、上下文上限估算与 manifest 持久化仍未全部验收。自研 harness 尚未实现，也未进行真实模型验证。既有历史实测不构成新的验收。
+当前基础来源装配、业务提示词投放、task 即时消费和 checkpoint 恢复已实现；原生会话复用策略、上下文上限估算与 manifest 持久化仍未全部验收。自研 harness 属于下一阶段，尚未实现，也未进行真实模型验证。既有历史实测不构成新的验收。
 
 ### 6.1 OpenCode 接入与既有验证
 
-原生通用语义见 AGENT 6.1。当前实现为 `openlibr/harness/entry/opencode.py`，验证版本 1.19.4。当前 Python 接入保持如下：
+原生通用语义见 AGENT 6.1。当前实现为 `agent/harness/entry/opencode.py`，验证版本 1.19.4。当前 Python 接入保持如下：
 
 ```python
 from pathlib import Path
+from agent import AgentInvocation
 from openlibr import Config
-from openlibr.agent.executor import AgentInvocation
 from openlibr.bootstrap import createExecutor
 
 config = Config.load()
-executor = createExecutor(config, projectDirectory=Path("project"))
-# contextPlan 由调用方显式准备，或以 profile + startupData 装配。
-result = executor.run(AgentInvocation("invocation-id", contextPlan))
+agent = createExecutor(config, projectDirectory=Path("project"))
+# contextPlan 由调用方显式准备；workflow 另行提供 profile、startupSource 与 startupData。
+result = agent.run(AgentInvocation(id="invocation-id", contextPlan=contextPlan))
 ```
 
-CLI 示例为 `python -m openlibr --config FILE chat --help`，examples.opencode_chat 复用该入口。--work-dir／--session 是共同调用输入；产品设置经 Config 或 `--harness-option NAME=JSON`，如 promptMode=replace、permissions=allow。config 初始化应用配置，--config 不指原生 OpenCode 文件；原生文件用 configFile。输出从 AgentResult 值快照获取，不访问 result.execution。
+CLI 示例为 `python -m openlibr --config FILE chat --help`，examples.opencode_chat 复用该入口。--work-dir／--session 是共同调用输入；产品设置经 Config 或 `--harness-option NAME=JSON`，如 promptMode=replace、permissions=allow。config 初始化应用配置，--config 不指原生 OpenCode 文件；原生文件用 configFile。输出从 AgentResult 值快照获取，不存在 `result.execution`。
 
-OpenCodeConfig 保留 model、executable、configFile、workDirectory、database、permissions、agent、promptMode、alwaysOnFile、environment；fromFile 把 JSON／JSONC 交原生加载，不提取 provider 或读 auth.json。当前 agent 默认 openlibr，是待移出的应用命名，不是上游新默认。当前 paths.opencodeAlwaysOn 映射为运行 state，否则 AGENTS.md 写在 context。写入用同目录临时替换，不修改用户原生文件。
+OpenCodeConfig 保留 model、executable、configFile、workDirectory、database、permissions、agent、promptMode、alwaysOnFile、environment；fromFile 把 JSON／JSONC 交原生加载，不提取 provider 或读 auth.json。`OpenCodeConfig.agent` 默认 `build`；OpenLibr 的默认配置仍可选择 `openlibr`，这是下游产品设置，不是上游默认。当前 paths.opencodeAlwaysOn 映射为运行 state，否则 AGENTS.md 写在 context。写入用同目录临时替换，不修改用户原生文件。
 
 append 保留已有 instructions 并追加本次文件，不创建自定义 agent；replace 经 OPENCODE_CONFIG_CONTENT 更新选中 agents.<agent>.mode/system，保留其他内联配置及显式权限。两者不能清除原会话历史；每轮需重投完整常驻指导，彻底去掉历史指导应新会话。
 
@@ -498,8 +537,8 @@ append 保留已有 instructions 并追加本次文件，不创建自定义 agen
 | 原 CLI 接入内容 | 本文去向 |
 | --- | --- |
 | 1 业务入口与全局设施 | 1—1.1 保留；1.2—1.3 增加模块责任与类关系 |
-| 2 配置、构造与隔离 | 2.1—2.3 保留当前接口；2.4 增加上游 Agent 目标接入 |
-| 3 上下文与任务投放 | 第 3 节保留业务约束；3.5 区分当前启动模板与目标 startupSource |
+| 2 配置、构造与隔离 | 2.1—2.3 当前接口与资源声明；2.4 记录上游 Agent 接入 |
+| 3 上下文与任务投放 | 第 3 节保留业务约束；3.5 记录 profile、startupSource 与 startupData 的分工 |
 | 4 CLI／提交／查询 | 第 4 节作为运行期间的交互协议保留；4.3 明确 runner／controller／channel 与上游 Agent 的时序 |
 | 5 恢复 | 第 5 节，继续区分业务 checkpoint 与原生会话 |
 | 6 验证与示例 | 第 6 节，既有实测不作为新验收 |

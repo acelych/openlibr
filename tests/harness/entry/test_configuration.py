@@ -1,76 +1,94 @@
-"""Shared configuration is the source of typed harness settings."""
+"""Explicit product settings replace application Config conversion."""
 
 from pathlib import Path
+import sys
 
 import pytest
 
-from openlibr import Config
-from openlibr.harness.entry.opencode import _configure
+from agent.exec import EnvironmentPolicy
+from agent.harness.entry import opencode
 
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.unit
 
 
-def test_resources_environment_and_settings_reach_factory(tmp_path):
-    native_file = tmp_path / "native.jsonc"
-    native_file.write_text("{}")
-    config = Config.load(tmp_path / "config.json")
-    config.update({
-        "paths": {"opencodeConfig": "native.jsonc", "workDirectory": "work", "opencodeDatabase": "state/native.db"},
-        "environment": {"opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}},
-        "harnesses": {"opencode": {"executable": "my-opencode"}},
-    })
-    native = _configure(config, None, {})
-    assert native.configFile == native_file
-    assert native.database == tmp_path / "state" / "native.db"
-    assert native.workDirectory == tmp_path / "work"
-    assert native.executable == "my-opencode"
-    assert not hasattr(native, "timeout")
-    assert native.promptMode == "append"
-    assert native.alwaysOnFile is None
-    assert native.environment["OPENCODE_DISABLE_PROJECT_CONFIG"] == "true"
-    assert not native.workDirectory.exists()
-    assert not native.database.parent.exists()
+def policy(tmp_path):
+    return EnvironmentPolicy(
+        mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
+    )
 
 
-def test_prompt_mode_and_agents_file_are_configurable(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    config.update({
-        "paths": {"opencodeAlwaysOn": "context/custom-AGENTS.md"},
-        "harnesses": {"opencode": {"promptMode": "replace"}},
-    })
-    native = _configure(config, None, {})
-    assert native.promptMode == "replace"
-    assert native.alwaysOnFile == tmp_path / "context" / "custom-AGENTS.md"
-    append = _configure(config, None, {"promptMode": "append"})
-    assert append.promptMode == "append"
-    assert append.alwaysOnFile == native.alwaysOnFile
-    with pytest.raises(ValueError, match="promptMode"):
-        _configure(config, None, {"promptMode": "invalid"})
+def test_settings_and_overrides_merge_without_application_config(tmp_path):
+    native = tmp_path / "native.jsonc"
+    native.write_text("{}")
+    work = tmp_path / "configured-work"
+    work.mkdir()
+    database = tmp_path / "state" / "native.db"
+    settings = {
+        "executable": sys.executable,
+        "configFile": str(native),
+        "database": str(database),
+        "workDirectory": str(work),
+        "environment": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"},
+    }
+    runtime = opencode.buildRuntime(
+        settings, None, {"model": "override/model"}, policy(tmp_path),
+    )
+    nativeSettings = runtime._config
+    assert nativeSettings.configFile == native.resolve()
+    assert nativeSettings.database == database.resolve()
+    assert nativeSettings.workDirectory == work.resolve()
+    assert nativeSettings.executable == sys.executable
+    assert nativeSettings.model == "override/model"
+    assert nativeSettings.promptMode == "append"
+    assert nativeSettings.agent == "build"
+    assert nativeSettings.alwaysOnFile is None
+    assert nativeSettings.environment["OPENCODE_DISABLE_PROJECT_CONFIG"] == "true"
+    assert not database.parent.exists()
 
 
-def test_explicit_native_environment_paths_override_named_defaults(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    config.update({"environment": {"common": {"OPENCODE_DB": "shared.db"}, "opencode": {"OPENCODE_DB": "specific.db", "PWD": "configured-work"}}})
-    native = _configure(config, None, {})
-    assert native.database == tmp_path / "specific.db"
-    assert native.workDirectory == tmp_path / "configured-work"
-    memory = _configure(Config(tmp_path / "memory.json", {"environment": {"opencode": {"OPENCODE_DB": ":memory:"}}}), None, {})
-    assert memory.database is None
-    assert memory.environment["OPENCODE_DB"] == ":memory:"
+def test_project_directory_and_nested_environment_override_settings(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    settings = {
+        "workDirectory": tmp_path / "configured",
+        "environment": {"A": "one", "B": "base"},
+    }
+    runtime = opencode.buildRuntime(
+        settings, project, {"environment": {"B": "override"}},
+        policy(tmp_path),
+    )
+    assert runtime._config.workDirectory == project
+    assert runtime._config.environment == {"A": "one", "B": "override"}
 
 
-def test_call_overrides_do_not_change_persistent_configuration(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    native = _configure(config, tmp_path / "project", {"model": "override/model"})
-    assert native.model == "override/model"
-    assert native.workDirectory == tmp_path / "project"
-    assert config.getHarnessSettings()["model"] is None
+@pytest.mark.parametrize(
+    "settings,overrides,message",
+    [
+        ({"unexpected": 1}, {}, "Unknown opencode settings"),
+        ({}, {"timeout": 45}, "Unknown opencode settings"),
+        ({"workDirectory": 3}, {}, "workDirectory must be a nonempty path"),
+        ({"environment": {"OPENCODE_DB": ""}}, {}, "OPENCODE_DB must not be empty"),
+        ({"agent": ""}, {}, "agent must be a nonempty string"),
+        ({"agent": None, "promptMode": "replace"}, {}, "explicit native agent"),
+    ],
+)
+def test_invalid_explicit_settings_are_not_silently_ignored(tmp_path, settings, overrides, message):
+    with pytest.raises(ValueError, match=message):
+        opencode.buildRuntime(settings, None, overrides, policy(tmp_path))
 
 
-@pytest.mark.parametrize("settings", [{"timeout": 45}, {"unexpected": 1}, {"agent": None}])
-def test_invalid_harness_options_are_not_silently_ignored(tmp_path, settings):
-    config = Config.load(tmp_path / "config.json")
-    with pytest.raises(ValueError, match="opencode"):
-        config.update({"harnesses": {"opencode": settings}})
-        _configure(config, None, {})
+def test_default_sandbox_policy_still_requires_an_explicit_native_source(tmp_path):
+    with pytest.raises(ValueError, match="explicit model or native config"):
+        opencode.buildRuntime({}, None, {})
+    runtime = opencode.buildRuntime(
+        {"executable": sys.executable, "model": "provider/model"},
+        None, {}, policy(tmp_path),
+    )
+    assert runtime.status == "created"
+
+
+def test_no_application_config_conversion_remains():
+    assert not hasattr(opencode, "_configure")
+    assert not hasattr(EnvironmentPolicy, "fromConfig")
+    assert not hasattr(opencode, "Config")

@@ -10,11 +10,9 @@ import sys
 import pytest
 import yaml
 
+from agent import AgentResult, ProcessExecution, ProcessRunner, SubmissionChannel, SubmissionReceipt
 from openlibr import Config
-from openlibr.agent.executor import AgentResult
-from openlibr.agent.submission import SubmissionChannel
 from openlibr.cli.main import main
-from openlibr.harness.exec.process import ProcessExecution, ProcessRunner
 from openlibr.logging import RunLog
 
 
@@ -197,8 +195,69 @@ def test_submit_can_use_channel_while_parent_owns_run_state(tmp_path, monkeypatc
         assert yaml.safe_load(capsys.readouterr().out)["invocationId"] == "current"
         assert run.stateFile.read_bytes() == before
         assert len(list(config.getPath("logs").glob("*.log"))) == 1
-        assert channel.environment()["OPENLIBR_SUBMISSION_TOKEN"] not in run.logFile.read_text()
+        assert channel.environment()["AGENT_SUBMISSION_TOKEN"] not in run.logFile.read_text()
         run.finish("succeeded")
+
+
+@pytest.mark.unit
+def test_submit_adapter_prefers_neutral_and_maps_legacy_workflow_variables():
+    from openlibr.cli.submit import clientEnvironment
+
+    neutral = {
+        "AGENT_SUBMISSION_URL": "http://neutral/submit",
+        "AGENT_SUBMISSION_TOKEN": "neutral-token",
+        "AGENT_INVOCATION_ID": "neutral-id",
+    }
+    assert clientEnvironment(neutral) == neutral
+
+    legacy = {
+        "OPENLIBR_SUBMISSION_URL": "http://legacy/submit",
+        "OPENLIBR_SUBMISSION_TOKEN": "legacy-token",
+        "OPENLIBR_INVOCATION_ID": "legacy-id",
+        "OPENLIBR_TASK_FILE": "/tmp/task",
+    }
+    mapped = clientEnvironment(legacy)
+    assert mapped["AGENT_SUBMISSION_URL"] == legacy["OPENLIBR_SUBMISSION_URL"]
+    assert mapped["AGENT_SUBMISSION_TOKEN"] == legacy["OPENLIBR_SUBMISSION_TOKEN"]
+    assert mapped["AGENT_INVOCATION_ID"] == legacy["OPENLIBR_INVOCATION_ID"]
+    assert mapped["OPENLIBR_TASK_FILE"] == "/tmp/task"
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_chat_only_declares_client_resources_when_submission_is_required(
+    tmp_path, monkeypatch, capsys, required,
+):
+    config = Config.load(tmp_path / "config.json")
+    captured = {}
+
+    def fakeCreate(configArg, name=None, *, environmentPolicy=None, **kwargs):
+        captured["policy"] = environmentPolicy
+
+        def run(invocation):
+            receipt = (
+                SubmissionReceipt(invocation.id, "receipt", {"result": 1})
+                if required else None
+            )
+            return AgentResult(
+                invocation.id, "succeeded", text="ok",
+                submission=receipt, requireSubmission=required,
+            )
+
+        return SimpleNamespace(run=run)
+
+    monkeypatch.setattr("openlibr.cli.main.createExecutor", fakeCreate)
+    args = ["--config", str(config.configFile), "chat", "--message", "hi"]
+    if required:
+        args.append("--require-submission")
+    assert main(args) == 0
+    capsys.readouterr()
+    if not required:
+        assert captured["policy"] is None
+        return
+    declared = set(captured["policy"].readOnlyPaths)
+    for moduleName in ("openlibr", "agent"):
+        module = __import__(moduleName)
+        assert Path(module.__file__).resolve().parent in declared
 
 
 def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys):

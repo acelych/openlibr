@@ -358,8 +358,8 @@ def test_models_uses_native_output_and_hides_stderr(tmp_path):
 
 
 def test_other_registered_harness_accepts_only_its_own_transport_options(tmp_path, monkeypatch):
-    from openlibr.harness.entry import opencode
-    from openlibr.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
+    from agent.harness.entry import opencode
+    from agent.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
 
     registry = HarnessRegistry()
     registry.register(opencode.openCodeDescriptor())
@@ -372,7 +372,7 @@ def test_other_registered_harness_accepts_only_its_own_transport_options(tmp_pat
         ),
         description="Other adapter",
     ))
-    monkeypatch.setattr("openlibr.harness.entry.registry", registry)
+    monkeypatch.setattr("agent.harness.entry.registry", registry)
 
     values = Config.defaults()
     values["paths"]["library"] = str(tmp_path / "library")

@@ -177,18 +177,6 @@ def startupSource(*, finishOnly: bool = False) -> tuple[str, str, str]:
     return _source("finish.md" if finishOnly else "startup.md")
 
 
-def referenceLocation(sourceReference: str, loadedRange: str = "none") -> str:
-    """Render the location notice for a reference-only context source."""
-    if not isinstance(sourceReference, str) or not sourceReference:
-        raise PromptError("Reference source must be nonempty text")
-    if not isinstance(loadedRange, str) or not loadedRange:
-        raise PromptError("Reference range must be nonempty text")
-    return renderStartup(
-        _readSource("auxiliary/reference-location.md"),
-        {"sourceReference": sourceReference, "loadedRange": loadedRange},
-    ).strip()
-
-
 def _materialSections(data: Mapping[str, object]) -> str:
     parts: list[str] = []
     if data.get("text"):

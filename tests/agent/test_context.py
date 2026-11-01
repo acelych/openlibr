@@ -1,4 +1,4 @@
-"""Context resolution and assembly behavior."""
+"""Context declarations, strict source resolution and input-mode assembly."""
 
 import hashlib
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from openlibr.agent.context import (
+from agent.context import (
     AlwaysOnContext,
     ContextAssembler,
     ContextManifest,
@@ -16,7 +16,7 @@ from openlibr.agent.context import (
     ReferenceResolver,
     StartupMessage,
 )
-from openlibr.agent.executor import AgentInvocation
+from agent.executor import AgentInvocation
 
 
 pytestmark = pytest.mark.unit
@@ -27,23 +27,32 @@ def text(path: Path, content: str) -> Path:
     return path
 
 
-def source(path: Path, mode, *, purpose="test", required=True, revision=None):
+def source(path: Path, mode="full", *, purpose="auxiliary", required=True, revision=None):
     return ContextSource(str(path), purpose, mode, required, revision)
 
 
-def startupProfile(tmp_path: Path, template: str = "activity={{activity}}"):
+def profile(tmp_path: Path, *, withStartup: bool = False) -> ContextProfile:
     tmp_path.mkdir(parents=True, exist_ok=True)
     system = text(tmp_path / "system.md", "system")
     tools = text(tmp_path / "tools.md", "tools")
-    startup = text(tmp_path / "startup.md", template)
+    sources = [source(tools, purpose="auxiliary")]
+    if withStartup:
+        sources.append(source(text(tmp_path / "startup.md", "go"), purpose="startup"))
     return ContextProfile(
         "librarian",
-        source(system, "full", purpose="system"),
+        source(system, purpose="system"),
         (),
-        (
-            source(tools, "full", purpose="tools"),
-            source(startup, "full", purpose="startup"),
-        ),
+        tuple(sources),
+    )
+
+
+def readyPlan(*, message="go", blocks=(), manifest=None) -> ContextPlan:
+    return ContextPlan(
+        "work",
+        "ready",
+        AlwaysOnContext(tuple(blocks)),
+        StartupMessage(message),
+        manifest if manifest is not None else ContextManifest((), (), ()),
     )
 
 
@@ -52,11 +61,11 @@ def test_reference_resolver_supports_declared_load_modes(tmp_path):
     resolver = ReferenceResolver()
     revision = hashlib.sha256(path.read_bytes()).hexdigest()
 
-    full = resolver.resolve(source(path, "full"))
+    full = resolver.resolve(source(path))
     assert full.content == "alpha\nbeta\ngamma\n"
     assert full.loadedRange == "full" and full.resolvedRevision == revision
 
-    reference = resolver.resolve(source(path, "reference"))
+    reference = resolver.resolve(source(path, "reference", purpose="background"))
     assert reference.content == ""
     assert reference.loadedRange == "none" and reference.resolvedRevision == revision
 
@@ -74,14 +83,12 @@ def test_reference_resolver_rejects_invalid_or_out_of_range_excerpt(tmp_path, mo
 def test_reference_resolver_rejects_revision_mismatch_and_non_utf8(tmp_path):
     path = text(tmp_path / "source.txt", "text")
     with pytest.raises(ValueError, match="revision"):
-        ReferenceResolver().resolve(
-            source(path, "full", required=False, revision="0" * 64)
-        )
+        ReferenceResolver().resolve(source(path, required=False, revision="0" * 64))
 
     binary = tmp_path / "binary.txt"
     binary.write_bytes(b"\xff\xfe")
     with pytest.raises(ValueError, match="UTF-8"):
-        ReferenceResolver().resolve(source(binary, "full", required=False))
+        ReferenceResolver().resolve(source(binary, required=False))
 
 
 def test_reference_resolver_rejects_symlinks_and_non_regular_files(tmp_path):
@@ -91,14 +98,14 @@ def test_reference_resolver_rejects_symlinks_and_non_regular_files(tmp_path):
     resolver = ReferenceResolver()
 
     with pytest.raises(ValueError, match="symlink"):
-        resolver.resolve(source(link, "full"))
+        resolver.resolve(source(link))
     with pytest.raises(ValueError, match="symlink"):
-        resolver.resolve(source(link, "full", required=False))
+        resolver.resolve(source(link, required=False))
 
     directory = tmp_path / "directory"
     directory.mkdir()
     with pytest.raises(ValueError, match="regular file"):
-        resolver.resolve(source(directory, "full", required=False))
+        resolver.resolve(source(directory, required=False))
 
     realDirectory = tmp_path / "real-directory"
     realDirectory.mkdir()
@@ -106,29 +113,167 @@ def test_reference_resolver_rejects_symlinks_and_non_regular_files(tmp_path):
     directoryLink = tmp_path / "directory-link"
     os.symlink(realDirectory, directoryLink)
     with pytest.raises(ValueError, match="symlink"):
-        resolver.resolve(source(directoryLink / "file.txt", "full", required=False))
+        resolver.resolve(source(directoryLink / "file.txt", required=False))
 
 
-def test_optional_missing_source_is_recorded_without_failing_the_plan(tmp_path):
-    profile = startupProfile(tmp_path)
-    missing = tmp_path / "missing.md"
-    profile = ContextProfile(
-        profile.role,
-        profile.systemPromptReference,
-        (),
-        (*profile.alwaysOnSources, source(missing, "full", purpose="background", required=False)),
-    )
-    invocation = AgentInvocation(
-        "work", profile=profile, startupData={"activity": "tagging"},
-    )
-    plan = ContextAssembler().assemble(invocation)
+def test_optional_source_with_file_ancestor_is_not_treated_as_missing(tmp_path):
+    parent = text(tmp_path / "parent", "file")
+    with pytest.raises(ValueError, match="ancestor is not a directory"):
+        ReferenceResolver().resolve(source(parent / "child", required=False))
+
+
+def test_direct_message_needs_no_profile_or_template(tmp_path):
+    plan = ContextAssembler().assemble(AgentInvocation("work", message="hello"))
 
     assert plan.assemblyStatus == "ready"
+    assert plan.startupMessage.content == "hello"
+    assert plan.alwaysOnContext.blocks == ()
+    assert plan.manifest.unresolvedReferences == ()
+
+
+def test_direct_message_uses_stable_profile_sources_without_a_template(tmp_path):
+    declared = profile(tmp_path)
+    plan = ContextAssembler().assemble(
+        AgentInvocation("work", message="hello", profile=declared)
+    )
+
+    assert plan.startupMessage.content == "hello"
+    assert [block.content for block in plan.alwaysOnContext.blocks] == ["system", "tools"]
+    assert plan.manifest.unresolvedReferences == ()
+    assert plan.manifest.sourceStates[-1]["source"] == declared.alwaysOnSources[0].reference
+
+
+def test_startup_sources_are_rejected_when_mixed_into_always_on(tmp_path):
+    with pytest.raises(ValueError, match="Startup templates must not be mixed"):
+        profile(tmp_path, withStartup=True)
+
+
+def test_explicit_template_calls_the_generic_callback_and_records_the_source(tmp_path):
+    declared = profile(tmp_path)
+    template = text(tmp_path / "startup.md", "activity={{activity}}")
+    calls = []
+
+    def compose(body, data):
+        calls.append((body, dict(data)))
+        return body.replace("{{activity}}", data["activity"])
+
+    invocation = AgentInvocation(
+        "work",
+        profile=declared,
+        startupSource=source(template, purpose="startup"),
+        startupData={"activity": "tagging"},
+    )
+    plan = ContextAssembler(compose).assemble(invocation)
+
+    assert calls == [("activity={{activity}}", {"activity": "tagging"})]
     assert plan.startupMessage.content == "activity=tagging"
-    assert [block.sourceReference for block in plan.alwaysOnContext.blocks] == [
-        profile.systemPromptReference.reference,
-        profile.alwaysOnSources[0].reference,
-    ]
+    assert [block.content for block in plan.alwaysOnContext.blocks] == ["system", "tools"]
+    states = {state["source"]: state for state in plan.manifest.sourceStates}
+    assert states[str(template)]["state"] == "loaded"
+    assert states[str(template)]["revision"] == hashlib.sha256(
+        template.read_bytes()
+    ).hexdigest()
+
+
+def test_explicit_template_requires_a_callback_and_a_nonempty_body(tmp_path):
+    declared = profile(tmp_path)
+    template = text(tmp_path / "startup.md", "go")
+    invocation = AgentInvocation(
+        "work", profile=declared, startupSource=source(template, purpose="startup"),
+    )
+    with pytest.raises(ValueError, match="composeStartup callback"):
+        ContextAssembler().assemble(invocation)
+
+    with pytest.raises(ValueError, match="empty text"):
+        ContextAssembler(lambda body, data: "  ").assemble(invocation)
+
+    referenceOnly = AgentInvocation(
+        "work",
+        profile=declared,
+        startupSource=source(
+            text(tmp_path / "reference.md", "body"), "reference", purpose="startup",
+        ),
+    )
+    with pytest.raises(ValueError, match="no text body"):
+        ContextAssembler(lambda body, data: body).assemble(referenceOnly)
+
+
+def test_mixed_or_unused_explicit_inputs_fail_before_execution(tmp_path):
+    declared = profile(tmp_path)
+    template = text(tmp_path / "startup.md", "go")
+    with pytest.raises(ValueError, match="cannot be combined with a direct message"):
+        ContextAssembler(lambda body, data: body).assemble(AgentInvocation(
+            "work", message="hello", profile=declared,
+            startupSource=source(template, purpose="startup"),
+        ))
+    with pytest.raises(ValueError, match="Startup data is unused"):
+        ContextAssembler().assemble(AgentInvocation(
+            "work", message="hello", profile=declared, startupData={"x": 1},
+        ))
+    with pytest.raises(ValueError, match="message, startup source, or context plan"):
+        ContextAssembler().assemble(AgentInvocation("work", profile=declared))
+
+
+def test_explicit_plan_is_adopted_without_a_profile(tmp_path):
+    plan = readyPlan()
+    assert ContextAssembler().assemble(AgentInvocation("work", contextPlan=plan)) is plan
+    assert ContextAssembler().assemble(
+        AgentInvocation("work", message="go", contextPlan=plan)
+    ) is plan
+
+    with pytest.raises(ValueError, match="does not match"):
+        ContextAssembler().assemble(
+            AgentInvocation("work", message="different", contextPlan=plan)
+        )
+    with pytest.raises(ValueError, match="cannot be combined with startupSource"):
+        ContextAssembler(lambda body, data: body).assemble(AgentInvocation(
+            "work", contextPlan=plan,
+            startupSource=source(tmp_path / "template.md", purpose="startup"),
+        ))
+    with pytest.raises(ValueError, match="does not use startupData"):
+        ContextAssembler().assemble(AgentInvocation(
+            "work", contextPlan=plan, startupData={"x": 1},
+        ))
+
+
+def test_profile_assembly_wins_and_the_candidate_plan_is_compared_in_full(tmp_path):
+    declared = profile(tmp_path)
+    candidate = readyPlan()
+    with pytest.raises(ValueError, match="does not match the profile assembly"):
+        ContextAssembler().assemble(AgentInvocation(
+            "work", contextPlan=candidate, profile=declared,
+        ))
+
+    plan = ContextAssembler().assemble(
+        AgentInvocation("work", message="go", profile=declared)
+    )
+    matched = ContextAssembler().assemble(AgentInvocation(
+        "work", message="go", contextPlan=plan, profile=declared,
+    ))
+    assert matched == plan
+    assert [block.content for block in matched.alwaysOnContext.blocks] == ["system", "tools"]
+
+    replacement = profile(tmp_path / "other")
+    with pytest.raises(ValueError, match="profiles differ"):
+        ContextAssembler().assemble(
+            AgentInvocation("work", message="go", profile=declared), replacement,
+        )
+
+
+def test_optional_missing_stable_source_is_recorded_without_failing(tmp_path):
+    declared = profile(tmp_path)
+    missing = tmp_path / "missing.md"
+    declared = ContextProfile(
+        declared.role,
+        declared.systemPromptReference,
+        (),
+        (*declared.alwaysOnSources, source(missing, purpose="background", required=False)),
+    )
+    plan = ContextAssembler().assemble(
+        AgentInvocation("work", message="hello", profile=declared)
+    )
+
+    assert plan.assemblyStatus == "ready"
     assert plan.manifest.unresolvedReferences == (str(missing),)
     assert any(
         state["source"] == str(missing) and state["state"] == "unresolved"
@@ -138,113 +283,10 @@ def test_optional_missing_source_is_recorded_without_failing_the_plan(tmp_path):
         decision["source"] == str(missing) and decision["decision"] == "skip"
         for decision in plan.manifest.loadDecisions
     )
-    assert ContextAssembler().assemble(
-        AgentInvocation("work", contextPlan=plan)
-    ) is plan
 
 
-def test_manifest_records_actual_sources_including_startup_template(tmp_path):
-    profile = startupProfile(tmp_path)
-    startup = profile.alwaysOnSources[-1]
-    invocation = AgentInvocation(
-        "work", profile=profile, startupData={"activity": "checking"},
-    )
-    plan = ContextAssembler().assemble(invocation)
-
-    states = {state["source"]: state for state in plan.manifest.sourceStates}
-    assert states[profile.systemPromptReference.reference]["state"] == "loaded"
-    assert states[profile.alwaysOnSources[0].reference]["state"] == "loaded"
-    assert states[startup.reference]["state"] == "loaded"
-    assert states[startup.reference]["revision"] == hashlib.sha256(
-        Path(startup.reference).read_bytes()
-    ).hexdigest()
-    decisions = {decision["source"]: decision for decision in plan.manifest.loadDecisions}
-    assert decisions[startup.reference]["decision"] == "include"
-    assert plan.manifest.unresolvedReferences == ()
-
-
-def test_startup_data_is_rendered_once_from_the_resolved_template(tmp_path):
-    profile = startupProfile(tmp_path, "value={{value}}\n{{materials}}")
-    invocation = AgentInvocation(
-        "work", profile=profile,
-        startupData={"value": "{{value}}", "text": "hello"},
-    )
-    plan = ContextAssembler().assemble(invocation)
-
-    assert "value={{value}}" in plan.startupMessage.content
-    assert "hello" in plan.startupMessage.content
-    assert all(
-        "{{value}}" not in block.content
-        for block in plan.alwaysOnContext.blocks
-    )
-    assert profile.alwaysOnSources[-1].reference not in {
-        block.sourceReference for block in plan.alwaysOnContext.blocks
-    }
-
-
-def test_finish_only_renders_the_finish_template_without_materials(tmp_path):
-    profile = startupProfile(tmp_path, "finish: {{note}}")
-    invocation = AgentInvocation(
-        "work", profile=profile,
-        startupData={"finishOnly": True, "note": "{{note}}", "text": "ignored"},
-    )
-    plan = ContextAssembler().assemble(invocation)
-
-    assert plan.startupMessage.content == "finish: {{note}}"
-
-
-def test_profile_drives_assembly_even_when_a_resolved_plan_is_present(tmp_path):
-    first = startupProfile(tmp_path / "first", "first={{activity}}")
-    second = startupProfile(tmp_path / "second", "second={{activity}}")
-    old = ContextPlan(
-        "work", "ready", AlwaysOnContext(()), StartupMessage("old"),
-        ContextManifest((), (), ()),
-    )
-    invocation = AgentInvocation(
-        "work", contextPlan=old, profile=first,
-        startupData={"activity": "tagging"},
-    )
-
-    plan = ContextAssembler().assemble(invocation, first)
-    assert plan is not old
-    assert plan.startupMessage.content == "first=tagging"
-    assert [block.content for block in plan.alwaysOnContext.blocks] == ["system", "tools"]
-
-    plan = ContextAssembler().assemble(invocation)
-    assert plan.startupMessage.content == "first=tagging"
-
-    with pytest.raises(ValueError, match="profiles differ"):
-        ContextAssembler().assemble(invocation, second)
-
-
-def test_plan_without_profile_is_validated_but_profile_is_never_ignored(tmp_path):
-    old = ContextPlan(
-        "work", "ready", AlwaysOnContext(()), StartupMessage("old"),
-        ContextManifest((), (), ()),
-    )
-    plan = ContextAssembler().assemble(AgentInvocation("work", contextPlan=old))
-    assert plan is old
-
-    profile = startupProfile(tmp_path, "new={{activity}}")
-    invocation = AgentInvocation(
-        "work", contextPlan=old, profile=profile,
-        startupData={"activity": "tagging"},
-    )
-    assert ContextAssembler().assemble(invocation).startupMessage.content == "new=tagging"
-
-    with pytest.raises(ValueError, match="context plan or context profile"):
-        AgentInvocation("work")
-
-
-def readyPlan(manifest=None):
-    return ContextPlan(
-        "work", "ready", AlwaysOnContext(()), StartupMessage("go"),
-        manifest if manifest is not None else ContextManifest((), (), ()),
-    )
-
-
-def test_explicit_plan_allows_only_recorded_optional_skip():
-    valid = readyPlan(ContextManifest(
+def test_explicit_plan_allows_only_a_recorded_optional_skip():
+    valid = readyPlan(manifest=ContextManifest(
         ({"source": "missing", "state": "unresolved", "required": "false"},),
         ({"source": "missing", "decision": "skip", "reason": "not found"},),
         ("missing",),
@@ -253,10 +295,10 @@ def test_explicit_plan_allows_only_recorded_optional_skip():
 
     with pytest.raises(ValueError, match="optional skip"):
         ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=readyPlan(ContextManifest((), (), ("required",))),
+            "work", contextPlan=readyPlan(manifest=ContextManifest((), (), ("required",))),
         ))
 
-    incomplete = readyPlan(ContextManifest(
+    incomplete = readyPlan(manifest=ContextManifest(
         ({"source": "missing", "state": "unresolved", "required": "true"},),
         ({"source": "missing", "decision": "skip", "reason": "not found"},),
         ("missing",),
@@ -293,84 +335,48 @@ def test_ready_plan_rejects_invalid_context_types():
         ))
 
 
-def test_optional_source_with_file_ancestor_is_not_treated_as_missing(tmp_path):
-    parent = text(tmp_path / "parent", "file")
-    with pytest.raises(ValueError, match="ancestor is not a directory"):
-        ReferenceResolver().resolve(source(parent / "child", "full", required=False))
-
-    profile = startupProfile(tmp_path)
-    profile = ContextProfile(
-        profile.role, profile.systemPromptReference, (),
-        (*profile.alwaysOnSources, source(
-            parent / "child", "full", purpose="background", required=False,
-        )),
-    )
-    with pytest.raises(ValueError, match="ancestor is not a directory"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", profile=profile, startupData={"activity": "tagging"},
-        ))
-
-
 def test_required_system_and_auxiliary_sources_reject_empty_text(tmp_path):
     system = text(tmp_path / "system.md", "")
     tools = text(tmp_path / "tools.md", "tools")
-    startup = text(tmp_path / "startup.md", "go {{activity}}")
     emptySystem = ContextProfile(
         "role",
-        source(system, "full", purpose="system"),
+        source(system, purpose="system"),
         (),
-        (source(tools, "full", purpose="auxiliary"), source(startup, "full", purpose="startup")),
+        (source(tools, purpose="auxiliary"),),
     )
     with pytest.raises(ValueError, match="Required context source is empty"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", profile=emptySystem, startupData={"activity": "tagging"},
-        ))
+        ContextAssembler().assemble(
+            AgentInvocation("work", message="hello", profile=emptySystem)
+        )
 
     system = text(tmp_path / "system-ok.md", "system")
     emptyTools = text(tmp_path / "tools-empty.md", "   \n")
     emptyAuxiliary = ContextProfile(
         "role",
-        source(system, "full", purpose="system"),
+        source(system, purpose="system"),
         (),
-        (source(emptyTools, "full", purpose="auxiliary"), source(startup, "full", purpose="startup")),
+        (source(emptyTools, purpose="auxiliary"),),
     )
     with pytest.raises(ValueError, match="Required context source is empty"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", profile=emptyAuxiliary, startupData={"activity": "tagging"},
-        ))
+        ContextAssembler().assemble(
+            AgentInvocation("work", message="hello", profile=emptyAuxiliary)
+        )
 
+
+def test_reference_only_background_block_is_not_required_to_have_text(tmp_path):
+    declared = profile(tmp_path)
     background = text(tmp_path / "background.md", "")
-    profile = ContextProfile(
-        "role",
-        source(system, "full", purpose="system"),
+    declared = ContextProfile(
+        declared.role,
+        declared.systemPromptReference,
         (),
-        (
-            source(tools, "full", purpose="auxiliary"),
-            source(background, "reference", purpose="background"),
-            source(startup, "full", purpose="startup"),
-        ),
+        (*declared.alwaysOnSources, source(background, "reference", purpose="background")),
     )
-    plan = ContextAssembler().assemble(AgentInvocation(
-        "work", profile=profile, startupData={"activity": "tagging"},
-    ))
+    plan = ContextAssembler().assemble(
+        AgentInvocation("work", message="hello", profile=declared)
+    )
     referenceBlock = next(
         block for block in plan.alwaysOnContext.blocks
         if block.sourceReference == str(background)
     )
     assert referenceBlock.content == "" and referenceBlock.loadedRange == "none"
-
-
-@pytest.mark.parametrize("value", [
-    object(), [object()], {1: "value"}, float("nan"), ("tuple",),
-])
-def test_invocation_rejects_non_json_startup_data(value):
-    with pytest.raises(ValueError, match="JSON|keys|finite"):
-        AgentInvocation(
-            "work", contextPlan=readyPlan(), startupData={"value": value},
-        )
-
-
-def test_invocation_accepts_nested_json_startup_data():
-    data = {"a": [1, True, None, {"b": "c"}]}
-    invocation = AgentInvocation("work", contextPlan=readyPlan(), startupData=data)
-    assert invocation.startupData == data

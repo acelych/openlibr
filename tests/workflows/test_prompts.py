@@ -15,7 +15,8 @@ import tomllib
 
 import pytest
 
-from openlibr.agent.context import ContextAssembler
+from agent import ContextAssembler
+from openlibr.bootstrap import composeWorkflowStartup
 from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.prompts import (
@@ -92,7 +93,7 @@ def captureInvocation(runner):
 def assembleInvocation(invocation):
     assert invocation.contextPlan is None
     assert invocation.profile is not None
-    return ContextAssembler().assemble(invocation)
+    return ContextAssembler(composeStartup=composeWorkflowStartup).assemble(invocation)
 
 
 def completion(controller):
@@ -349,7 +350,7 @@ def test_runner_leaves_plan_generation_to_the_assembler(tmp_path):
     assert invocation.profile is not None
     assert invocation.startupData["finishOnly"] is False
 
-    plan = ContextAssembler().assemble(invocation)
+    plan = ContextAssembler(composeStartup=composeWorkflowStartup).assemble(invocation)
     assert plan.id == invocation.id
     assert plan.manifest.sourceStates
     assert sourceReferences(plan) == [

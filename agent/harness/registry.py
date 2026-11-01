@@ -1,12 +1,12 @@
 """Explicit product descriptors. Bootstrap and CLI contain no vendor branches."""
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Callable
 
 from .runtime import HarnessRuntime
-from .exec.environment import EnvironmentPolicy
-from ..config import Config
+from ..exec.environment import EnvironmentPolicy
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class HarnessOption:
             "json": True,
             "string": isinstance(value, str),
             "path": isinstance(value, (str, Path)),
-            "number": isinstance(value, (float, int)) and not isinstance(value, bool),
+            "number": isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value),
             "boolean": isinstance(value, bool),
         }
         if self.kind not in valid or not valid[self.kind]:
@@ -36,7 +36,7 @@ class HarnessOption:
 @dataclass(frozen=True)
 class HarnessDescriptor:
     name: str
-    build: Callable[["Config", Path | None, dict, EnvironmentPolicy | None], HarnessRuntime]
+    build: Callable[[dict, Path | None, dict, EnvironmentPolicy | None], HarnessRuntime]
     options: tuple[HarnessOption, ...] = ()
     description: str = ""
 

@@ -5,10 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from openlibr.harness.entry.opencode import OpenCodeConfig, OpenCodeRuntime, buildRuntime
-from openlibr.harness.exec.environment import EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment
-from openlibr.harness.exec.process import ProcessExecution, ProcessRunner
-from openlibr import Config
+from agent.exec import EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment
+from agent.exec.process import ProcessExecution, ProcessRunner
+from agent.harness.entry.opencode import OpenCodeConfig, OpenCodeRuntime, buildRuntime
 
 
 pytestmark = pytest.mark.integration
@@ -71,7 +70,7 @@ def test_replace_selects_native_prompt_slot(native, tmp_path):
     instance.run("current", "Context", "message")
     assert instance.succeeded
     assert json.loads(native[0]["environment"]["OPENCODE_CONFIG_CONTENT"]) == {
-        "agents": {"openlibr": {"mode": "primary", "system": "Context"}},
+        "agents": {"build": {"mode": "primary", "system": "Context"}},
     }
     assert "--agent" in native[0]["command"]
 
@@ -164,13 +163,29 @@ def test_configuration_errors_are_explicit(tmp_path):
         OpenCodeConfig.fromFile(tmp_path / "missing.jsonc")
     with pytest.raises(ValueError, match="promptMode"):
         OpenCodeConfig(promptMode="invalid")
+    with pytest.raises(ValueError, match="agent must be"):
+        OpenCodeConfig(agent="")
+    with pytest.raises(ValueError, match="explicit native agent"):
+        OpenCodeConfig(agent=None, promptMode="replace")
+    with pytest.raises(ValueError, match="workDirectory"):
+        OpenCodeConfig(workDirectory="relative")
+    with pytest.raises(ValueError, match="environment"):
+        OpenCodeConfig(environment={"EMPTY_VALUE": 1})
+
+
+@pytest.mark.unit
+def test_neutral_native_agent_default_is_valid():
+    assert OpenCodeConfig().agent == "build"
+    assert OpenCodeConfig(agent=None).agent is None
 
 
 def test_ordinary_entry_returns_distinct_runtimes(tmp_path):
     import sys
-    config = Config.load(tmp_path / "config.json")
-    config.update({"harnesses": {"opencode": {"executable": sys.executable}}, "executionEnvironment": {"mode": "host"}})
-    first = buildRuntime(config, tmp_path, {})
-    second = buildRuntime(config, tmp_path, {})
+    settings = {"executable": sys.executable}
+    policy = EnvironmentPolicy(
+        mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
+    )
+    first = buildRuntime(settings, tmp_path, {}, policy)
+    second = buildRuntime(settings, tmp_path, {}, policy)
     assert isinstance(first, OpenCodeRuntime) and first is not second
     assert first.status == second.status == "created"

@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Event, Lock
 from typing import final
 
-from .exec.environment import ExecutionEnvironment
+from ..exec.environment import ExecutionEnvironment
 
 
 class HarnessRuntime(ABC):

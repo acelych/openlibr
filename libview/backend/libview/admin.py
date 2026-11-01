@@ -16,9 +16,10 @@ import stat
 import subprocess
 import sys
 
+from agent.harness.entry.opencode import OpenCodeConfig
+
+from openlibr.bootstrap import environmentPolicyFromConfig, openCodeNativePaths
 from openlibr.config import Config, ConfigBusyError
-from openlibr.harness.exec.environment import EnvironmentPolicy
-from openlibr.harness.entry.opencode import OpenCodeConfig
 from openlibr.logging import (
     RunAlreadyActive,
     RunCheckpointConflict,
@@ -149,7 +150,7 @@ class AdminService:
 
     @staticmethod
     def _harnessViews() -> list[dict]:
-        from openlibr.harness.entry import registry
+        from agent.harness.entry import registry
 
         return sorted(
             (
@@ -346,7 +347,7 @@ class AdminService:
                         )
         harnesses = patch.get("harnesses")
         if isinstance(harnesses, dict):
-            from openlibr.harness.entry import registry
+            from agent.harness.entry import registry
 
             registered = {item["name"] for item in self._harnessViews()}
             for name, settings in harnesses.items():
@@ -369,7 +370,7 @@ class AdminService:
             field = self._patchProblem(str(error))
             raise ApiError(422, f"Invalid {field}: {_sanitizedMessage(error)}") from None
         try:
-            EnvironmentPolicy.fromConfig(candidate)
+            environmentPolicyFromConfig(candidate)
         except (ValueError, TypeError, KeyError, OSError):
             raise ApiError(422, "Invalid executionEnvironment settings") from None
         if isinstance(harnesses, dict):
@@ -385,7 +386,7 @@ class AdminService:
 
     @classmethod
     def _validateHarnessSettings(cls, candidate: Config, changed: dict) -> None:
-        from openlibr.harness.entry import registry
+        from agent.harness.entry import registry
 
         for name in changed:
             try:
@@ -433,7 +434,7 @@ class AdminService:
             home / ".local" / "share" / "opencode",
             home / ".local" / "share" / "opencode" / "auth.json",
         ]
-        native = config.getPath("opencodeConfig")
+        native, _database = openCodeNativePaths(config)
         if native is not None:
             resources.append(native)
         return resources
@@ -477,6 +478,7 @@ class AdminService:
 
     @staticmethod
     def _protectedResources(config: Config) -> list[Path | None]:
+        _native, database = openCodeNativePaths(config)
         return [
             config.configFile,
             config.getPath("state"),
@@ -484,7 +486,7 @@ class AdminService:
             config.getPath("temporary"),
             config.getPath("artifacts"),
             config.getPath("workDirectory"),
-            config.getPath("opencodeDatabase"),
+            database,
             *AdminService._authResources(config),
         ]
 
@@ -511,10 +513,8 @@ class AdminService:
             raise ApiError(422, "paths.library must not be null")
         rawNew = self._configuredPath(candidate, rawValue)
         self._assertLibraryOverlap(candidate, newPath)
-        rawNative = candidate.toDict()["paths"].get("opencodeConfig")
-        if rawNative is not None and _overlaps(
-            rawNew, self._configuredPath(candidate, rawNative),
-        ):
+        native, _database = openCodeNativePaths(candidate, resolve=False)
+        if native is not None and _overlaps(rawNew, native):
             raise ApiError(
                 400,
                 "The native configuration path and library path overlap",
@@ -662,22 +662,16 @@ class AdminService:
 
     @staticmethod
     def _nativeConfigCheck(config: Config) -> dict:
-        rawValue = config.toDict()["paths"].get("opencodeConfig")
-        if rawValue is None:
-            return AdminService._check(
-                "sandbox.nativeConfig", "unsupported",
-                "No native OpenCode configuration is configured",
-            )
-        if AdminService._configuredPath(config, rawValue).is_symlink():
-            return AdminService._check(
-                "sandbox.nativeConfig", "unavailable",
-                "The native OpenCode configuration is a symlink",
-            )
-        path = config.getPath("opencodeConfig")
+        path, _database = openCodeNativePaths(config, resolve=False)
         if path is None:
             return AdminService._check(
                 "sandbox.nativeConfig", "unsupported",
                 "No native OpenCode configuration is configured",
+            )
+        if path.is_symlink():
+            return AdminService._check(
+                "sandbox.nativeConfig", "unavailable",
+                "The native OpenCode configuration is a symlink",
             )
         try:
             if not path.exists():
@@ -740,7 +734,7 @@ class AdminService:
                 result["detail"] += "; version check only, no model request was made"
             checks.append(result)
         try:
-            policy = EnvironmentPolicy.fromConfig(config)
+            policy = environmentPolicyFromConfig(config)
         except (ValueError, TypeError, KeyError, OSError):
             policy = None
             checks.append(self._check(
@@ -817,10 +811,7 @@ class AdminService:
     def _modelsEnvironment(config: Config, harness: str) -> dict[str, str]:
         environment = dict(os.environ)
         environment.update(config.getEnvironment(harness))
-        native = config.getPath("opencodeConfig")
-        override = environment.get("OPENCODE_CONFIG")
-        if override:
-            native = config.resolvePath(override)
+        native, _database = openCodeNativePaths(config, environment, harness)
         if native is not None:
             environment["OPENCODE_CONFIG"] = str(native)
         return environment

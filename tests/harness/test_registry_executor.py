@@ -1,276 +1,203 @@
-"""A second runtime proves that Agent uses just one harness type."""
+"""Explicit registry binding proves one fresh Runtime callable per construction."""
 
-import json
+from pathlib import Path
 
 import pytest
-import yaml
 
-from openlibr import Config
-from openlibr.agent.context import (
-    AlwaysOnContext,
-    ContextAssembler,
-    ContextManifest,
-    ContextPlan,
-    ContextProfile,
-    ContextSource,
-    StartupMessage,
-)
-from openlibr.agent.executor import AgentExecutor, AgentInvocation
-from openlibr.agent.submission import submit
-from openlibr.bootstrap import createExecutor, createWorkflowExecutor
-from openlibr.harness import HarnessRuntime
-from openlibr.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
-from openlibr.harness.exec.environment import EnvironmentPolicy, ExecutionEnvironment
+from agent.bootstrap import bindRuntime
+from agent.exec import EnvironmentPolicy, ExecutionEnvironment
+from agent.harness import HarnessRuntime
+from agent.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
 
 
-pytestmark = pytest.mark.integration
-
-
-def host(tmp_path):
-    return ExecutionEnvironment(EnvironmentPolicy(mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts"))
+pytestmark = pytest.mark.unit
 
 
 class EchoRuntime(HarnessRuntime):
-    def __init__(self, environment, action=None, features=None, prefix=""):
-        super().__init__(environment, features=features if features is not None else {"alwaysOn", "sessionResume", "streaming"})
-        self.action, self.prefix, self.calls = action, prefix, 0
+    def __init__(self, environment, prefix=""):
+        super().__init__(environment, features={"alwaysOn"})
+        self.prefix = prefix
 
     def _executeNative(self):
-        self.calls += 1
-        if self.action:
-            self.action(self)
         self._text = self.prefix + self._message
-        self._emit("text", self._text)
 
 
-def context(invocationId="current"):
-    return ContextPlan(invocationId, "ready", AlwaysOnContext(()), StartupMessage("hello"), ContextManifest((), (), ()))
-
-
-def registry_for_echo(tmp_path, instances):
-    def build(config, project, options, policy):
-        instance = EchoRuntime(host(tmp_path), prefix=options.get("answer", "") + ":" if options.get("answer") else "")
-        instances.append(instance)
-        return instance
-    registry = HarnessRegistry()
-    registry.register(HarnessDescriptor("echo", build, options=(HarnessOption("answer", "Example option", "string"),)))
-    return registry
-
-
-@pytest.mark.unit
-def test_invocation_no_longer_accepts_timeout():
-    with pytest.raises(TypeError):
-        AgentInvocation("current", context(), timeout=5)
-
-
-def test_registry_assembles_one_new_runtime_per_call_without_native_branch(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
-    instances = []
-    registry = registry_for_echo(tmp_path, instances)
-    with pytest.raises(ValueError, match="registered"):
-        registry.register(registry.get("echo"))
-    executor = createExecutor(config, registry=registry, overrides={"answer": "value"})
-    events = []
-    result = executor.run(AgentInvocation("current", context(), requireSubmission=False), onEvent=lambda *event: events.append(event))
-    assert result.complete and not result.submitted and result.text == "value:hello"
-    assert events == [("text", "value:hello")]
-    executor.run(AgentInvocation("current", context(), requireSubmission=False))
-    assert len(instances) == 2 and instances[0] is not instances[1]
-    assert not hasattr(result, "execution")
-    with pytest.raises(ValueError, match="Unknown echo option"):
-        createExecutor(config, registry=registry, overrides={"promptMode": "replace"})
-
-
-def test_generic_cli_runs_registered_product(tmp_path, monkeypatch, capsys):
-    from openlibr.harness import entry
-    from openlibr.cli.main import main
-    monkeypatch.setattr(entry, "registry", registry_for_echo(tmp_path, []))
-    config = Config.load(tmp_path / "config.json")
-    config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
-    config.save()
-    assert main(["--config", str(config.configFile), "chat", "--harness-option", "answer=custom", "--message", "hello"]) == 0
-    result = yaml.safe_load(capsys.readouterr().out)
-    assert result["text"] == "custom:hello" and result["complete"] and not result["submitted"]
-
-
-def test_missing_feature_stops_before_native_execution(tmp_path):
-    instance = EchoRuntime(host(tmp_path), features=set())
-    executor = AgentExecutor(ContextAssembler(), lambda: instance)
-    result = executor.run(AgentInvocation("current", context(), sessionID="session"))
-    assert result.status == "unsupported" and not result.complete and instance.calls == 0
-
-
-def test_no_submission_is_incomplete_and_live_retry_completes(tmp_path):
-    executor = AgentExecutor(ContextAssembler(), lambda: EchoRuntime(host(tmp_path)))
-    assert not executor.run(AgentInvocation("current", context())).complete
-
-    def validate(payload):
-        if not isinstance(payload, dict) or set(payload) != {"result"}:
-            raise ValueError("Expected result")
-
-    def accepted(instance):
-        with pytest.raises(ValueError, match="Expected result"):
-            submit(instance._variables, {"wrong": True})
-        submit(instance._variables, {"result": "accepted"})
-
-    executor = AgentExecutor(ContextAssembler(), lambda: EchoRuntime(host(tmp_path), accepted))
-    result = executor.run(AgentInvocation("current", context(), validateSubmission=validate))
-    assert result.complete and result.submitted and result.submission.payload == {"result": "accepted"}
-
-
-def test_execution_id_mismatch_is_not_consumed(tmp_path):
-    def change_id(instance):
-        instance._invocationId = "other"
-    executor = AgentExecutor(ContextAssembler(), lambda: EchoRuntime(host(tmp_path), change_id))
-    with pytest.raises(ValueError, match="different invocation"):
-        executor.run(AgentInvocation("current", context(), requireSubmission=False))
-
-
-def test_native_failure_preserves_accepted_receipt_and_closes_both_resources(tmp_path):
-    roots, variables = [], {}
-
-    def accepted_then_crashed(instance):
-        roots.append(instance._runEnvironment.root)
-        variables.update(instance._variables)
-        submit(variables, {"result": 1})
-        raise OSError("native failure")
-
-    executor = AgentExecutor(ContextAssembler(), lambda: EchoRuntime(host(tmp_path), accepted_then_crashed))
-    result = executor.run(AgentInvocation("current", context()))
-    assert result.status == "failed" and result.submitted and not result.complete
-    assert result.error == "OSError: native failure" and not roots[0].exists()
-    with pytest.raises(OSError):
-        submit(variables, {"result": "too late"})
-
-
-def test_non_ready_context_does_not_construct_or_run_native_product(tmp_path):
-    calls = []
-    plan = ContextPlan(
-        "current", "failed", AlwaysOnContext(()), StartupMessage("hello"),
-        ContextManifest((), (), ()),
+def hostEnvironment(tmp_path):
+    return ExecutionEnvironment(
+        EnvironmentPolicy(
+            mode="host",
+            tempRoot=tmp_path / "runtime-tmp",
+            artifactDirectory=tmp_path / "runtime-artifacts",
+        ),
     )
-    executor = AgentExecutor(ContextAssembler(), lambda: calls.append(True))
-    with pytest.raises(ValueError, match="executable"):
-        executor.run(AgentInvocation("current", plan))
+
+
+def descriptor(buildCalls, environment):
+    def build(settings, projectDirectory, overrides, environmentPolicy):
+        buildCalls.append((settings, projectDirectory, overrides, environmentPolicy))
+        return EchoRuntime(environment, prefix=overrides.get("prefix", ""))
+
+    return HarnessDescriptor(
+        "echo", build,
+        options=(
+            HarnessOption("model", "Model override", "string", nullable=True),
+            HarnessOption("workDirectory", "Workspace", "path", nullable=True),
+            HarnessOption("prefix", "Answer prefix", "string"),
+        ),
+    )
+
+
+def registry(buildCalls, environment=None):
+    value = HarnessRegistry()
+    value.register(descriptor(buildCalls, environment))
+    return value
+
+
+def test_bind_runtime_freezes_settings_and_returns_new_runtimes(tmp_path):
+    calls = []
+    registryInstance = registry(calls, hostEnvironment(tmp_path))
+    options = {"prefix": "frozen:"}
+    policy = EnvironmentPolicy(
+        mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
+    )
+    build = bindRuntime(
+        harness="echo", workspace=tmp_path / "work", model="provider/model",
+        harnessOptions=options, environmentPolicy=policy, registry=registryInstance,
+    )
+    options["prefix"] = "changed:"
+    first = build()
+    second = build()
+    assert first is not second and isinstance(first, EchoRuntime)
+    assert len(calls) == 2
+    for settings, projectDirectory, overrides, capturedPolicy in calls:
+        assert settings == {}
+        assert projectDirectory == (tmp_path / "work").resolve()
+        assert overrides == {"prefix": "frozen:", "model": "provider/model"}
+        assert capturedPolicy == policy and capturedPolicy is not policy
+
+
+def test_workspace_defaults_to_construction_cwd_and_is_frozen(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    calls = []
+    monkeypatch.chdir(first)
+    build = bindRuntime(harness="echo", registry=registry(calls, hostEnvironment(tmp_path)))
+    monkeypatch.chdir(second)
+    build()
+    assert calls[0][1] == first.resolve()
+    assert calls[0][1] != Path.cwd()
+
+
+def test_explicit_workdirectory_is_respected_and_frozen_without_workspace(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    calls = []
+    monkeypatch.chdir(first)
+    build = bindRuntime(
+        harness="echo", harnessOptions={"workDirectory": "work", "prefix": "option:"},
+        registry=registry(calls, hostEnvironment(tmp_path)),
+    )
+    monkeypatch.chdir(second)
+    build()
+    expected = (first / "work").resolve()
+    assert calls[0][1] == expected
+    assert calls[0][2]["workDirectory"] == expected
+
+
+def test_relative_and_absolute_workspace_shortcuts_compare_equivalently(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.chdir(tmp_path)
+    environment = hostEnvironment(tmp_path)
+    registryInstance = registry(calls, environment)
+    build = bindRuntime(
+        harness="echo", workspace="./work",
+        harnessOptions={"workDirectory": str((tmp_path / "work").resolve())},
+        registry=registryInstance,
+    )
+    build()
+    build = bindRuntime(
+        harness="echo", workspace=str((tmp_path / "work").resolve()),
+        harnessOptions={"workDirectory": "./work"}, registry=registryInstance,
+    )
+    build()
+    expected = (tmp_path / "work").resolve()
+    assert [call[1] for call in calls] == [expected, expected]
+
+
+def test_bind_runtime_rejects_conflicting_shortcuts_before_building(tmp_path):
+    calls = []
+    registryInstance = registry(calls, hostEnvironment(tmp_path))
+    with pytest.raises(ValueError, match="workspace conflicts"):
+        bindRuntime(
+            harness="echo", workspace=tmp_path / "one",
+            harnessOptions={"workDirectory": tmp_path / "two"}, registry=registryInstance,
+        )
+    with pytest.raises(ValueError, match="model conflicts"):
+        bindRuntime(
+            harness="echo", model="provider/one",
+            harnessOptions={"model": "provider/two"}, registry=registryInstance,
+        )
     assert calls == []
 
 
-def test_executor_freezes_construction_settings_and_override_values(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}, "environment": {"common": {"PREFIX": "original"}}})
-    def build(settings, project, options, policy):
-        return EchoRuntime(host(tmp_path), prefix=settings.getEnvironment()["PREFIX"] + options["answer"])
-    registry = HarnessRegistry()
-    registry.register(HarnessDescriptor("echo", build, options=(HarnessOption("answer", "answer", "string"),)))
-    options = {"answer": ":"}
-    executor = createExecutor(config, registry=registry, overrides=options)
-    config.update({"environment": {"common": {"PREFIX": "changed"}}})
-    options["answer"] = "changed"
-    result = executor.run(AgentInvocation("current", context(), requireSubmission=False))
-    assert result.text == "original:hello"
-
-
-def test_generic_executor_runs_development_task_without_library(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    config.update({
-        "defaultHarness": "echo", "harnesses": {"echo": {}},
-        "paths": {"library": None},
-    })
-    policies = []
-    registry = HarnessRegistry()
-
-    def build(settings, project, options, policy):
-        policies.append(policy)
-        return EchoRuntime(host(tmp_path))
-
-    registry.register(HarnessDescriptor("echo", build))
-    executor = createExecutor(config, registry=registry)
-    result = executor.run(AgentInvocation("development", context("development"), requireSubmission=False))
-
-    assert result.complete and result.status == "succeeded"
-    assert policies == [None]
-    assert config.getPath("library") is None
-    assert not config.getPath("state").exists()
-    assert not config.getPath("logs").exists()
-
-
-def test_generic_executor_accepts_profile_without_creating_library(tmp_path):
-    system = tmp_path / "system.md"
-    system.write_text("development guidance", encoding="utf-8")
-    startup = tmp_path / "startup.md"
-    startup.write_text("task={{activity}}", encoding="utf-8")
-    profile = ContextProfile(
-        "developer",
-        ContextSource(str(system), "system", "full"),
-        (),
-        (ContextSource(str(startup), "startup", "full"),),
+def test_policy_mutable_inputs_are_snapshotted(tmp_path):
+    readOnly = [tmp_path]
+    policy = EnvironmentPolicy(
+        mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
+        inheritEnvironment=["PATH"], readOnlyPaths=readOnly,
     )
-    config = Config.load(tmp_path / "config.json")
-    missingLibrary = tmp_path / "missing-library"
-    config.update({
-        "defaultHarness": "echo", "harnesses": {"echo": {}},
-        "paths": {"library": str(missingLibrary)},
-    })
-    registry = HarnessRegistry()
-
-    def build(settings, project, options, policy):
-        return EchoRuntime(host(tmp_path))
-
-    registry.register(HarnessDescriptor("echo", build))
-    executor = createExecutor(config, registry=registry)
-    result = executor.run(AgentInvocation(
-        "development", profile=profile,
-        startupData={"activity": "build"}, requireSubmission=False,
-    ))
-
-    assert result.complete and result.text == "task=build"
-    assert not missingLibrary.exists()
+    assert isinstance(policy.readOnlyPaths, tuple)
+    assert isinstance(policy.inheritEnvironment, tuple)
+    calls = []
+    build = bindRuntime(
+        harness="echo", environmentPolicy=policy,
+        registry=registry(calls, hostEnvironment(tmp_path)),
+    )
+    readOnly.append(tmp_path / "later")
+    build()
+    captured = calls[0][3]
+    assert captured is not policy
+    assert captured.readOnlyPaths == (tmp_path,)
+    assert captured.inheritEnvironment == ("PATH",)
 
 
-def test_workflow_executor_injects_knowledge_and_sandbox_protection(tmp_path, monkeypatch):
-    from openlibr.harness import entry
-
-    config = Config.load(tmp_path / "config.json")
-    config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
-    work = tmp_path / "work"
-    work.mkdir()
-    captured = []
-    registry = HarnessRegistry()
-
-    def build(settings, project, options, policy):
-        captured.append((project, policy))
-        return EchoRuntime(host(tmp_path))
-
-    registry.register(HarnessDescriptor("echo", build))
-    monkeypatch.setattr(entry, "registry", registry)
-    executor = createWorkflowExecutor(config, work)
-    result = executor.run(AgentInvocation("workflow", context("workflow"), requireSubmission=False))
-
-    assert result.complete
-    project, policy = captured[0]
-    assert project == work
-    assert policy.mode == "sandbox" and policy.workspaceAccess == "read-only"
-    for protected in (
-        config.getPath("library"), config.configFile,
-        config.getPath("state"), config.getPath("logs"),
-        config.getPath("opencodeDatabase"),
-    ):
-        assert protected in policy.protectedRoots
+def test_default_policy_is_snapshotted_at_bind_time(tmp_path):
+    calls = []
+    build = bindRuntime(harness="echo", registry=registry(calls, hostEnvironment(tmp_path)))
+    build()
+    build()
+    first, second = calls[0][3], calls[1][3]
+    assert first is second
+    assert first.mode == "sandbox"
+    assert first.tempRoot == Path.home() / ".cache" / "agent" / "tmp"
+    assert first.artifactDirectory == Path.home() / ".cache" / "agent" / "artifacts"
 
 
-def test_workflow_executor_requires_library_and_sandbox(tmp_path):
-    config = Config.load(tmp_path / "config.json")
-    config.update({
-        "defaultHarness": "echo", "harnesses": {"echo": {}},
-        "paths": {"library": None},
-    })
-    with pytest.raises(ValueError, match="knowledge library"):
-        createWorkflowExecutor(config, tmp_path / "work")
+def test_descriptor_validates_options_before_building_a_runtime(tmp_path):
+    calls = []
+    registryInstance = registry(calls, hostEnvironment(tmp_path))
+    with pytest.raises(ValueError, match="Unknown echo option"):
+        bindRuntime(
+            harness="echo", harnessOptions={"promptMode": "replace"},
+            registry=registryInstance,
+        )
+    with pytest.raises(KeyError, match="not registered"):
+        bindRuntime(harness="missing", registry=registryInstance)
+    assert calls == []
 
-    config.update({
-        "paths": {"library": "library"},
-        "executionEnvironment": {"mode": "host"},
-    })
-    with pytest.raises(ValueError, match="sandbox"):
-        createWorkflowExecutor(config, tmp_path / "work")
+
+def test_numeric_product_option_requires_a_finite_value():
+    option = HarnessOption("amount", "Amount", "number")
+    option.validate(1)
+    option.validate(1.5)
+    for value in (float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="amount must be number"):
+            option.validate(value)
+
+
+def test_bind_runtime_lazily_uses_the_product_entry_registry():
+    build = bindRuntime(harness="opencode", model="provider/model")
+    assert callable(build)
+    assert "agent.harness.entry" in __import__("sys").modules

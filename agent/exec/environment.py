@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from typing import Mapping
 from uuid import uuid4
@@ -13,6 +12,18 @@ from uuid import uuid4
 
 class EnvironmentUnavailable(RuntimeError):
     pass
+
+
+def _userCacheRoot() -> Path:
+    return Path.home() / ".cache" / "agent"
+
+
+def _defaultTempRoot() -> Path:
+    return _userCacheRoot() / "tmp"
+
+
+def _defaultArtifactDirectory() -> Path:
+    return _userCacheRoot() / "artifacts"
 
 
 @dataclass(frozen=True)
@@ -37,8 +48,8 @@ class EnvironmentRequirements:
 class EnvironmentPolicy:
     mode: str = "sandbox"
     backendExecutable: str = "bwrap"
-    tempRoot: Path = field(default_factory=lambda: Path.home() / ".config/openlibr/tmp")
-    artifactDirectory: Path = field(default_factory=lambda: Path.home() / ".config/openlibr/artifacts")
+    tempRoot: Path = field(default_factory=_defaultTempRoot)
+    artifactDirectory: Path = field(default_factory=_defaultArtifactDirectory)
     workspaceAccess: str = "read-only"
     inheritEnvironment: tuple[str, ...] = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
     readOnlyPaths: tuple[Path, ...] = ()
@@ -54,6 +65,11 @@ class EnvironmentPolicy:
     retainOnFailure: bool = False
 
     def __post_init__(self):
+        for name in (
+            "inheritEnvironment", "readOnlyPaths", "writablePaths",
+            "bindings", "protectedRoots", "runtimePaths",
+        ):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
         if self.mode not in {"sandbox", "host"}:
             raise ValueError("Environment mode must be sandbox or host")
         if self.workspaceAccess not in {"none", "read-only", "read-write"}:
@@ -73,30 +89,6 @@ class EnvironmentPolicy:
                       self.protectedRoots):
             if not all(isinstance(path, Path) for path in paths):
                 raise ValueError("environment paths must be Path values")
-
-    @classmethod
-    def fromConfig(cls, config):
-        values = config.getExecutionEnvironment()
-        allowed = {"mode", "backendExecutable", "workspaceAccess", "inheritEnvironment", "readOnlyPaths", "writablePaths", "bindings", "runtimePaths", "network", "persistSessions", "retainOnFailure"}
-        if set(values) - allowed:
-            raise ValueError(f"Unknown executionEnvironment settings: {set(values) - allowed}")
-        for key in ("readOnlyPaths", "writablePaths"):
-            values[key] = tuple(config.resolvePath(path) for path in values[key])
-        # Preserve lexical system aliases (/bin, /lib) as guest destinations.
-        values["runtimePaths"] = tuple(
-            Path(path).expanduser() if Path(path).expanduser().is_absolute()
-            else config.configDirectory / path for path in values["runtimePaths"]
-        )
-        values["inheritEnvironment"] = tuple(values["inheritEnvironment"])
-        mounts = []
-        for binding in values["bindings"]:
-            if not isinstance(binding, dict) or not {"source"} <= set(binding) or set(binding) - {"source", "target", "writable"}:
-                raise ValueError("Bindings require source, optional target and writable")
-            if not isinstance(binding.get("writable", False), bool):
-                raise ValueError("Binding writable must be boolean")
-            mounts.append(PathBinding(config.resolvePath(binding["source"]), binding.get("target"), binding.get("writable", False)))
-        values["bindings"] = tuple(mounts)
-        return cls(tempRoot=config.getPath("temporary"), artifactDirectory=config.getPath("artifacts"), **values)
 
 
 class ExecutionEnvironment:
@@ -136,10 +128,15 @@ class ExecutionEnvironment:
                 raise EnvironmentUnavailable(f"Sandbox backend not found: {policy.backendExecutable}")
             # This harmless probe tests namespace availability, not the task's
             # filesystem policy. Actual commands start with an empty root.
-            probe = subprocess.run(
-                [self._backend, "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "/bin/true"],
-                capture_output=True, text=True, timeout=5,
-            )
+            try:
+                probe = subprocess.run(
+                    [self._backend, "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "/bin/true"],
+                    capture_output=True, text=True, timeout=5,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise EnvironmentUnavailable(
+                    "Sandbox namespace probe timed out after 5 seconds"
+                ) from error
             if probe.returncode != 0:
                 raise EnvironmentUnavailable("Sandbox namespaces unavailable: " + probe.stderr.strip())
 
@@ -187,18 +184,16 @@ class RunEnvironment:
             for path in self.policy.runtimePaths:
                 if path.exists():
                     self._bind(path.resolve(), path.absolute(), False)
-            # Python and this package are needed by the generic submission CLI.
-            for path in (Path(sys.base_prefix) / "lib", Path(sys.executable), Path(sys.executable).resolve(), Path(__file__).resolve().parents[2]):
-                if path.exists():
-                    self._bind(path.resolve(), path.absolute(), False)
             if self.owner._executable is not None:
                 self._bind(self.owner._executable, self.owner._executable, False)
             for path in self.requirements.readOnlyPaths:
                 resolved = path.resolve()
                 self._assertDeclaredResource(resolved)
-                self._bind(resolved, resolved, False, allowedProtected={resolved})
+                self._bind(
+                    resolved, path.absolute(), False, allowedProtected={resolved},
+                )
             for path in self.policy.readOnlyPaths:
-                self._bind(path.resolve(), path.resolve(), False)
+                self._bind(path.resolve(), path.absolute(), False)
             for path in self.policy.writablePaths:
                 self._assertOutsideProtected(path, target=False)
                 if not path.exists():

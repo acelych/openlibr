@@ -2,7 +2,7 @@
 
 **从这份文档开始阅读。** 当前设计按以下职责组织：
 
-第一次先看第 1 节原则、3.3 更新与整理活动图及其转换条件，状态拓扑见 3.5；检索流程见第 5 节。数据约定查 DATA，纯上游执行 package 的目标 UML 查 AGENT；业务控制面、下游 Agent 接入和运行期间的工具协议见 WORKFLOW，CLI 是其中的交互载体，不另立设计文档。第 8 节统一说明全局配置、资源、运行记录与 checkpoint，区分已实现设施、已接入业务和仍未完成的跨文件事务与并发承诺；第 9 节是合并核对记录。
+第一次先看第 1 节原则、3.3 更新与整理活动图及其转换条件，状态拓扑见 3.5；检索流程见第 5 节。数据约定查 DATA，纯上游执行 package 的 UML 查 AGENT；业务控制面、下游 Agent 接入和运行期间的工具协议见 WORKFLOW，CLI 是其中的交互载体，不另立设计文档。第 8 节统一说明全局配置、资源、运行记录与 checkpoint，区分已实现设施、已接入业务和仍未完成的跨文件事务与并发承诺；第 9 节是合并核对记录。
 
 | 文档 | 回答的问题 |
 | --- | --- |
@@ -200,7 +200,7 @@ flowchart TB
 
 每个业务状态启动承担该状态的 Agent，同一状态内的阶段和对象循环保持原会话。程序先非阻塞取得知识库写锁，再重新读取知识并确定基线；锁被占用立即报错，不等待。程序提供任务和对象定位，知识通过 CLI 查询；CLI 负责格式说明、校验和向业务状态处理转交提交，并在响应中返回后续工作。资源不足或记录失败直接停止并保留现场。图中省略重复查询与逐次 checkpoint 写入，不在结束后追加 LLM 自检。
 
-同一 Agent 换阶段时，提交响应返回的新 WorkflowTask.instruction 携带该 action 已授权的完整方法与边界，以及该阶段的任务说明；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变 checkpoint 保留原文。AlwaysOnContext 只保留 system 与状态内稳定的辅助／工具文本，不重复方法与边界，也不冻结随任务返回的当前权限值。runner 只把已授权来源与结构化 `AgentInvocation.startupData` 交给装配器；startup 模板取自 `prompts/startup.md`／`finish.md`，正文由 prompts 组合入口渲染，不由 runner 拼接。阶段提示随任务交付，不重启模型；会话结束后只核对执行结果与状态完成记录，不追加 LLM 自检或评估。
+同一 Agent 换阶段时，提交响应返回的新 WorkflowTask.instruction 携带该 action 已授权的完整方法与边界，以及该阶段的任务说明；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变 checkpoint 保留原文。AlwaysOnContext 只保留 system 与状态内稳定的辅助／工具文本，不重复方法与边界，也不冻结随任务返回的当前权限值。runner 只把已授权 `ContextProfile`、本次 `startupSource` 与 `startupData` 交给装配器；startup 模板取自 `prompts/startup.md`／`finish.md`，正文由应用绑定的 `composeStartup` 回调渲染，不由 runner 拼接。阶段提示随任务交付，不重启模型；会话结束后只核对执行结果与状态完成记录，不追加 LLM 自检或评估。
 
 控制面是本次运行的唯一状态持有者，保存当前 activity／action、工作项、队列与已查记录、阶段权限和状态完成记录；知识正文与关联仍由存储层持有。Agent 不保存或自行推进这些状态，只通过 CLI 取任务、读取允许的数据并提交当前结果。控制面在可响应的请求路径内完成校验、消费和下一步选择，不等待会话退出；职责、命令与回执契约见 3.7。
 
@@ -373,7 +373,7 @@ question_experiences 的循环是同一 Agent 内部的 CLI 往返，不是业�
 
 action 表达同一状态中的任务阶段；current 可另记 preparing、waiting_agent、consuming_result、updating_queue 等当前处理情况。提交格式修正留在原会话和当前工作项，不因无效提交推进阶段、计数或队列。
 
-`openlibr/prompts/` 是 OpenLibr 业务提示词英文正文和组合入口的唯一归属，controller、runner、CLI 只传状态、阶段、权限和任务数据，不保存正文。上游 package 的通用系统／工具提示词由上游自有资源提供，不反向读取本目录。业务正文以资源文件提供，例如 `prompts/tasks/<action>.md`、`prompts/methods/<file>.md`、`prompts/boundaries/<action>.md`、`prompts/auxiliary/<file>.md`、`startup.md`／`finish.md`；`prompts` 的 Python 只读取、映射和组合，不硬编码正文，也不新增任务类或权限类。任务说明、当前 action 的 method 与 boundary 通过 CLI `task --get` 的 `WorkflowTask.instruction` 呈现；AlwaysOnContext 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。当前 activity／action、scope 和派生读取等权限值随 `WorkflowTask.details` 或 backend 结构化任务数据返回，由 CLI 统一呈现；details 仍是现有字符串元组，CLI 以“范围”键列出，目标权限行继续放入同一元组。startup 中 activity 可保留，但 action／item／权限只是启动时快照，以最新 task 为准；辅助文本不冻结旧权限，同一状态内换 action 不因旧文本阻碍后段。controller 是合法 activity／action 与派生读取权限的唯一来源；提示词模块不得反向依赖 controller／storage／harness，也不授予权限。缺失必需来源或权限不一致在消费和启动前失败关闭，不裁剪或回退。finish-only 只保留系统文本、完成说明与状态内稳定辅助，不重发方法、任务或材料。当前实现已把任务说明、startup／辅助正文和 method／boundary 投放归位到 `prompts` 资源，runner 只提供 ContextProfile 与 startupData；下游投放清单见 WORKFLOW 3.4—3.6。目标将本次 startupSource 从稳定 profile 分开，由 assembler 经 resolver 和显式组合回调处理；上游普通直接消息不再要求业务模板。该接口调整及消除业务组合依赖的模型见 AGENT 2.5—2.6、4.3、7，尚未完成代码迁移。
+`openlibr/prompts/` 是 OpenLibr 业务提示词英文正文和组合入口的唯一归属，controller、runner、CLI 只传状态、阶段、权限和任务数据，不保存正文。上游 package 的通用系统／工具提示词由上游自有资源提供，不反向读取本目录。业务正文以资源文件提供，例如 `prompts/tasks/<action>.md`、`prompts/methods/<file>.md`、`prompts/boundaries/<action>.md`、`prompts/auxiliary/<file>.md`、`startup.md`／`finish.md`；`prompts` 的 Python 只读取、映射和组合，不硬编码正文，也不新增任务类或权限类。任务说明、当前 action 的 method 与 boundary 通过 CLI `task --get` 的 `WorkflowTask.instruction` 呈现；AlwaysOnContext 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。当前 activity／action、scope 和派生读取等权限值随 `WorkflowTask.details` 或 backend 结构化任务数据返回，由 CLI 统一呈现；details 仍是现有字符串元组，CLI 以“范围”键列出，权限行与 scope 行共用同一元组。startup 中 activity 可保留，但 action／item／权限只是启动时快照，以最新 task 为准；辅助文本不冻结旧权限，同一状态内换 action 不因旧文本阻碍后段。controller 是合法 activity／action 与派生读取权限的唯一来源；提示词模块不得反向依赖 controller／storage／harness，也不授予权限。缺失必需来源或权限不一致在消费和启动前失败关闭，不裁剪或回退。finish-only 只保留系统文本、完成说明与状态内稳定辅助，不重发方法、任务或材料。当前实现已把任务说明、startup／辅助正文和 method／boundary 投放归位到 `prompts` 资源；runner 提供 `ContextProfile`、本次 `startupSource` 与 `startupData`，`createWorkflowExecutor` 绑定 `composeStartup` 回调。上游普通直接消息不要求业务模板；接口见 AGENT 2.5—2.6、4.3。
 
 状态、阶段和对象的耗时分别统计。同一 Agent 内换阶段只更新阶段开始时间，换经验只更新对象开始时间及循环计数；仅跨业务状态启动新 Agent 时更新调用 ID 和状态进入时间。CLI 消费当前判断与选择下一对象时，先写 journal 再安装知识、保存 checkpoint 并返回下一工作项，避免重复提交造成重复入队或连续弹出多项。重复提交按 taskId 返回原回执；同一请求的重试从 checkpoint 恢复，不重做已消费判断。运行中只把最近确认持久化的原始知识当作 `knownKnowledge`，不会把运行期间被外部改写的 JSONL 当成下一次提交的 before 基线；submit、确认结束、推进和 finalize 都先核对当前原文仍等于该已知值，不等即拒绝。安装失败或安装后的 checkpoint 发布失败后，本进程标记为 faulted，task、seek、重复回执和后续成功提交都失败，只有新进程按 checkpoint 重试恢复后才可继续；安装前 journal 写入失败则回滚当前提交，不进入 faulted。
 
@@ -383,9 +383,9 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 
 所有纯 checkpoint 变更——`confirmStateEnd`、`advanceState`、`prepareFinalize`、`recordCommit` 及其他只更新 controller／finalize／commit 元数据的写点——都不安装任何 JSONL。若 checkpoint 持久化失败，必须把这些内存字段恢复到写入前状态并报错，不能保留“内存已推进、磁盘未持久化”的半成功状态；此类失败不进入 faulted。只有提交事务才涉及知识安装：安装前 journal 失败回滚本次提交且不进入 faulted；知识安装失败或安装后的 checkpoint 发布失败，本进程进入 faulted，知识可能处于“已安装但未确认”状态，只能由同一请求的 checkpoint 恢复继续，不能假报成功。checkpoint 写入以同目录临时文件刷新后原子替换 `state.json`，发布只在替换成功后视为成功；上层不得先写成功结果再以发布失败为由假报失败。该原子性只针对单个 `state.json`，不扩大为三份 JSONL 的跨文件事务，也不承诺崩溃后恰好一次。
 
-### 3.7 控制面与命令行契约（业务控制流已接入；字段与部分能力仍为目标）
+### 3.7 控制面与命令行契约（业务控制流已接入）
 
-控制面是 `workflows/` 中的业务编排，不是第二个知识库，也不是 harness。它由主程序持有，保存本次业务运行的状态和进度，经 storage 读写知识。Agent 由主程序启动，通过本机 CLI 读取主程序中的数据、领取任务和提交答案；CLI 不自行保存业务状态，也不推进队列。控制面类关系、上游 Agent 目标接入和完整模块协作见 [WORKFLOW](WORKFLOW.md)，本节保留业务状态与任务协议的基线。
+控制面是 `workflows/` 中的业务编排，不是第二个知识库，也不是 harness。它由主程序持有，保存本次业务运行的状态和进度，经 storage 读写知识。Agent 由主程序启动，通过本机 CLI 读取主程序中的数据、领取任务和提交答案；CLI 不自行保存业务状态，也不推进队列。控制面类关系、上游 Agent 接入和完整模块协作见 [WORKFLOW](WORKFLOW.md)，本节保留业务状态与任务协议的基线。
 
 | 职责 | 控制面（主程序）负责 | 不负责 |
 | --- | --- | --- |
@@ -394,26 +394,26 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 | 知识读取 | `seek` 只读，按请求时的阶段过滤后交给 storage | 不改状态、不预拼材料包、不接受放宽范围的参数 |
 | 提交处理 | 核对当前任务与格式，应用修改，消费并选择下一任务 | 不把业务修改放进纯 validator，不等会话结束后才消费 |
 
-控制面使用以下既有类型，不新增平行类族；下表是**目标字段—操作—关系映射，不表示当前实现已全部实现**。DATA 的 core 接口表和 AGENT 的 harness 接口表继续保留，代码与字段逐项对应仍按此表核对，不以实现现状反向修改本表。
+控制面使用以下既有类型，不新增平行类族。下表是当前字段—操作—关系映射；DATA 的 core 接口表和 AGENT 的 harness 接口表继续保留，代码与字段逐项对应按此表核对。
 
 | 类型 | 字段 | 操作 | 关系与职责 |
 | --- | --- | --- | --- |
 | WorkflowRequest | operation、text、materials、mergeIds、question | `__post_init__` 校验、`toDict`；请求 key 由模块函数 `requestKey(request)`（内部 `_materialManifest`）计算，不是成员方法 | 一次 add／merge／ask 的不可变请求；controller 持有。材料清单的 path／size／sha256 参与请求 key，同路径内容变化即拒绝重试 |
-| WorkflowTask | taskId、activity、action、itemId、instruction、example、details | `toDict`／`fromDict` | controller 创建并冻结当前任务；`instruction` 只放 prompts 组合的任务说明、method 与 boundary。`details` 当前是 `tuple[str, ...]`，CLI 以“范围”键列出；目标是继续在该 tuple 内增加权限行，不新增详情对象或平行协议。`example` 是明确标注的提交 JSON 示例，CLI 只呈现，不自行拼任务 |
+| WorkflowTask | taskId、activity、action、itemId、instruction、example、details | `toDict`／`fromDict` | controller 创建并冻结当前任务；`instruction` 只放 prompts 组合的任务说明、method 与 boundary。`details` 是 `tuple[str, ...]`，首项为当前阶段权限行，后续可带 scope 行；CLI 以“范围”键列出，不新增详情对象或平行协议。`example` 是明确标注的提交 JSON 示例，CLI 只呈现，不自行拼任务 |
 | SubmissionResult | text、stateComplete、finished、nextTask；派生 nextTaskId | `toDict`／`fromDict` | controller 消费提交后返回并缓存；`stateComplete` 只表示本业务状态完成，`finished` 只表示已跨最后状态边界；channel 只序列化，terminal 不把回执改写成完成 |
 | WorkflowController | library、request、当前 task、entry／pending 队列、checked／marked 及理由、completed 与回执缓存、checkpoint 状态、faulted | 构造时调用私有 `_start`（没有公开 `start`）、`task`、`submit`、`confirmStateEnd`、`advanceState`、`checkpoint`、`recover`、`prepareFinalize`、`recordCommit`、`query`、`validateStagePermissions`、`validateTaskPrompt` | 唯一业务状态持有者；只经 KnowledgeLibrary 公开接口读写，scope 校验使用 `parseContents` 返回图的公开方法，不自行解析 JSONL；负责队列、权限、校验、消费和 checkpoint，不打印、不保存终端文本 |
-| WorkflowRunner | controller、taskDirectory、materialsFile、materialDirectories、workDirectory、pythonPath | `run`、`_invoke`；选择 ContextProfile 与 startupData | 为每个业务状态启动一个 Agent 和一个 WorkflowChannel；只选择已授权来源与启动数据，不创建 ContextPlan 的 blocks／manifest；跨状态只认 Runtime status、stateComplete 与 stateEndConfirmed |
+| WorkflowRunner | controller、taskDirectory、materialsFile、materialDirectories、workDirectory、pythonPath | `run(agent, run)`、`_invoke`；选择 ContextProfile、startupSource 与 startupData | 为每个业务状态启动一个 Agent 和一个 WorkflowChannel；只选择已授权来源与启动数据，不创建 ContextPlan 的 blocks／manifest；跨状态只认 Runtime status、stateComplete 与 stateEndConfirmed |
 | WorkflowChannel | invocationId、controller、cancellation、私有 `_token`／`_lock`；只读属性 `taskFile`、`fatalReason` | `environment`、GET／POST task、POST query、fatal 处理 | 单次 invocation 的本机回环路由；转发 controller 并只编码 HTTP JSON，不持有业务状态、不缓存终端排版、不写 checkpoint；token 私有，不成为公开字段 |
 | WorkflowResult | status、activity、action、answer、counts、reason | 无持久化操作 | runner 返回给 CLI；只汇总实际运行结果，不写 graph／checkpoint，也不替代 AgentResult |
 
-`add` 入口只负责装配和启动本轮；当前任务、队列、阶段权限、提交 JSON 示例和校验由 controller 持有，CLI 只通过统一终端出口渲染 YAML，不保存这些业务数据。命令行分为两类：查询命令不改变状态；任务命令通过传输 taskId 定位主程序内存中的任务。新提交必须匹配当前任务，旧任务的相同提交只重放缓存回执，不消费当前任务。二者都通过本次调用的本机回环通道访问主程序，并使用现有调用凭据。查询的“静态”指不改状态，不是绕过阶段权限；实现上 `seek` 是只读路由，`task` 是状态路由。workflow 使用独立的 WorkflowChannel 提供这些路由，复用 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 的环境变量命名；它不是通用 SubmissionChannel，也不保存通用提交回执。runner 设置 AgentInvocation.requireSubmission=false 只关闭通用 submit 回执要求，不表示业务不需要提交；跨状态成功由 Runtime status 为 succeeded、`stateComplete` 和 `stateEndConfirmed` 共同检查。
+`add` 入口只负责装配和启动本轮；当前任务、队列、阶段权限、提交 JSON 示例和校验由 controller 持有，CLI 只通过统一终端出口渲染 YAML，不保存这些业务数据。命令行分为两类：查询命令不改变状态；任务命令通过传输 taskId 定位主程序内存中的任务。新提交必须匹配当前任务，旧任务的相同提交只重放缓存回执，不消费当前任务。二者都通过本次调用的本机回环通道访问主程序，并使用现有调用凭据。查询的“静态”指不改状态，不是绕过阶段权限；实现上 `seek` 是只读路由，`task` 是状态路由。workflow 使用独立的 WorkflowChannel 提供这些路由，复用 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 的环境变量命名；它不是通用 SubmissionChannel，也不保存通用提交回执。runner 设置 AgentInvocation.requireSubmission=false 只关闭通用 submit 回执要求，不表示业务不需要提交；WorkflowChannel 继续使用 `OPENLIBR_*`，通用 `submit` 由 `openlibr.cli.submit` 从旧变量适配到 `AGENT_*`。跨状态成功由 Runtime status 为 succeeded、`stateComplete` 和 `stateEndConfirmed` 共同检查。
 
 | 命令 | 性质 | 用途 | 返回 |
 | --- | --- | --- | --- |
 | `python -m openlibr seek --tag` | 只读 | 全部 tag | YAML 标签列表 `[{id, name}]`；链规则见 5.5 |
 | `python -m openlibr seek --tag TAG` | 只读 | 按名称查找指定 tag 及其关联经验 | 末端由统一终端出口渲染 YAML `{id, name}` 与经验视图，后接 @ 传 Tag 实例；禁读阶段过滤派生 |
 | `python -m openlibr seek --exp EXP-ID` | 只读 | 单个 exp | 该经验的末端视图，关联项显示 `{tag: id, name, relation, reason}`；禁读阶段拒绝派生 |
-| `python -m openlibr task --get` | 只读 | 当前任务 | 结构化任务；统一终端投影为任务、对象、说明、范围（当前 `details` 行；目标在同一元组内增加权限行）和 JSON 字符串示例；无任务时告知完成或错误 |
+| `python -m openlibr task --get` | 只读 | 当前任务 | 结构化任务；统一终端投影为任务、对象、说明、范围（`details` 的权限与 scope 行）和 JSON 字符串示例；无任务时告知完成或错误 |
 | `python -m openlibr task --set "<json>"` | 写 | 提交当前任务答案 | 结构化回执；有效则附下一任务或完成 |
 
 `seek` 不提供解除派生禁读或扩大范围的参数。禁读阶段由主程序裁掉派生正文、标题、cue、摘要和转述；拒绝信息也不能回显。`seek --tag TAG` 返回 title、cue 时同样按阶段过滤，不能先返回再让 Agent 忽略。经验的内容与引用保留 DATA 的 toText 契约，管道查询的末端 YAML 和参数解析见 5.5。
@@ -435,7 +435,7 @@ CLI 的终端输出只由一个统一出口负责：handler 返回现有的 Work
 提交格式（task --set 使用 JSON 字符串）: '{"questionTags": [{"tag": "packing", "reason": "该事实涉及打包条件"}]}'
 ```
 
-当前 `details` 是字符串元组，CLI 使用“范围”键；目标中的派生权限行也进入同一元组，而不是另造“详情”键、详情对象或平行协议。
+当前 `details` 是字符串元组，首项为阶段权限行，后续可带 scope 行；CLI 使用“范围”键，不另造“详情”键、详情对象或平行协议。
 
 `提交格式` 的值是提交时使用的 JSON 字符串，不是嵌套的 YAML 对象；该字段只是在解释提交结构，命令业务输出本身仍不是 JSON。只有需要说明提交结构时才在文本中附此示例；没有额外格式要求时不重复 schema。`task --set` 只发送答案本身，不重复携带 activity／action／item：
 
@@ -789,9 +789,9 @@ paths 支持额外的命名资源路径，值为非空路径字符串或 null；
 
 environment 按使用范围保存字符串变量。getEnvironment(scope) 先取 common，再用对应 scope 覆盖，不修改宿主 os.environ；环境层只从 executionEnvironment.inheritEnvironment 白名单继承宿主变量，再应用配置和本次调用覆盖。特殊环境变量如 `OPENCODE_DISABLE_PROJECT_CONFIG`、`OPENCODE_PURE`、`OPENCODE_CONFIG_CONTENT` 可以直接配置，没有隐藏的固定开关。变量值按原文传递，不做通用字符串模板替换。
 
-executionEnvironment 是构建时绑定的运行边界，不是每次请求的自由参数：它声明后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。ExecutionEnvironment／RunEnvironment 当前位于 `harness/exec/`，由 HarnessRuntime 基类管理本次使用；目标将 agent、harness、exec 集中为同一纯上游 package 的三个并列分区，依赖为 agent → harness → exec，尚未移动源码。实际文件投影、临时 HOME／TMP 和回收机制见 [AGENT 5.3](AGENT.md#53-exec-的独立接口)。应用配置转换、覆盖优先级与业务装配见 WORKFLOW 第 2 节，不进入上游。
+executionEnvironment 是构建时绑定的运行边界，不是每次请求的自由参数：它声明后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。ExecutionEnvironment／RunEnvironment 位于顶层 `agent/exec/`，由 HarnessRuntime 基类管理本次使用；agent、harness、exec 已集中在同一纯上游 package，依赖为 agent → harness → exec。上游默认临时根与产物根为 `~/.cache/agent`；实际文件投影、临时 HOME／TMP 和回收机制见 [AGENT 5.3](AGENT.md#53-exec-的独立接口)。应用配置转换、覆盖优先级与业务装配见 WORKFLOW 第 2 节，不进入上游。
 
-`protectedRoots` 不是用户配置项，默认 JSON 中没有该键；workflow 装配时把知识库根、config 文件、state、日志、原生会话数据库和原生配置路径注入 EnvironmentPolicy。RunEnvironment 在每次实际 `_bind` 时同时检查 source 与 target，拒绝任何与 protected root 重叠的用户投影、素材目录、workspace 或 task 元数据目录；checkpoint 含三份 JSONL 全文，不能通过素材或普通只读挂载泄露早期派生。原生执行明确需要的 session／config 文件可以由产品 requirements 在其精确声明路径上授权读取，这不等于允许普通用户挂载整个配置、日志或会话目录。workflow 只接受 sandbox 模式，只投影运行包和本次素材，不挂载整个仓库；host 模式在装配前直接拒绝。
+`protectedRoots` 不是用户配置项，默认 JSON 中没有该键；workflow 装配时把知识库根、config 文件、state、日志、原生会话数据库和原生配置路径注入 EnvironmentPolicy。RunEnvironment 在每次实际 `_bind` 时同时检查 source 与 target，拒绝任何与 protected root 重叠的用户投影、素材目录、workspace 或 task 元数据目录；checkpoint 含三份 JSONL 全文，不能通过素材或普通只读挂载泄露早期派生。原生执行明确需要的 session／config 文件可以由产品 requirements 在其精确声明路径上授权读取，这不等于允许普通用户挂载整个配置、日志或会话目录。workflow 只接受 sandbox 模式，只投影本次素材和显式声明的客户端资源，不挂载整个仓库；host 模式在装配前直接拒绝。
 
 #### 8.1.1 Agent 执行系统配置与 OpenLibr 应用配置
 
@@ -802,7 +802,7 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 | Agent 执行系统 | `defaultHarness`、`harnesses.<selected>`、`executionEnvironment`、`environment.common`／`environment.<selected>`，以及该执行系统使用的 `workDirectory`、`alwaysOn`、`opencodeAlwaysOn`、`opencodeConfig`、`opencodeDatabase`、`temporary`、`artifacts` 等运行资源路径 | 由所选 harness 的普通 entry 和 Execution 消费；只影响后续调用，不在线更换正在运行的 Agent 或 workflow |
 | OpenLibr 应用 | `logging`，以及知识库、state、日志等业务设施路径（`paths.library`、`paths.state`、`paths.logs`） | 由 RunLog、KnowledgeLibrary、workflow 和 LibView 管理面消费；不随 harness 选择改变，也不因通用 Agent 调用自动创建 |
 
-`paths.library` 属于 OpenLibr 知识设施，不是 Agent 执行系统的必需资源。当前通用 `createExecutor`／`AgentInvocation` 可用于非知识管理的开发任务，此时 library 可以为 None 或不可读；它不加载知识库、不创建 controller、不启动 workflow，也没有业务读取或写入权限。需要业务保护的 workflow 使用 `createWorkflowExecutor`，由它额外注入 protectedRoots、只读工作区和 sandbox 限制。当前接口及拆分后的归属见 [WORKFLOW 2.1](WORKFLOW.md#21-当前构造入口与目标边界)。目标外部入口为真实 Agent 类型，读取 Config 的转换仍留在应用，通用构造不以应用配置为前提；目标调整及接入映射见 AGENT 2.5 和 WORKFLOW 2.4。
+`paths.library` 属于 OpenLibr 知识设施，不是 Agent 执行系统的必需资源。当前通用 `createExecutor`／`AgentInvocation` 可用于非知识管理的开发任务，此时 library 可以为 None 或不可读；它不加载知识库、不创建 controller、不启动 workflow，也没有业务读取或写入权限。需要业务保护的 workflow 使用 `createWorkflowExecutor`，由它额外注入 protectedRoots、只读工作区和 sandbox 限制。当前接口及归属见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。`createExecutor` 返回上游 `Agent`，读取 Config 的转换和业务保护仍留在应用；通用构造不以应用配置为前提。接入映射见 AGENT 2.5 和 WORKFLOW 2.4。
 
 同一执行系统内，`harnesses.<selected>` 是产品专属设置，不提升为跨产品共同语义：
 
@@ -816,7 +816,7 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 
 管理写入按范围分区：配置文件是否可写及运行锁／未处理 checkpoint 的全局保护决定配置保存能力；知识库初始化／重置等库操作能力另行判断。库路径未配置、库损坏、含外来条目或 symlink 指向，不阻止模型、执行环境、环境变量和无关应用设置的保存；只有本次补丁修改 `paths.library` 或原生配置路径时才验证对应路径范围。新的安全库路径可以替换旧的坏库或外来库指向，旧目录保持原样。显式把已配置库改为 null 仍拒绝；原本为 null 且本次未编辑时，通用设置保存允许。字段细节和展示 DTO 由 LibView 第 11 节说明。
 
-当前应用仍共用单一 Config 持久化入口和现有安装包，不因执行 package 独立而新增第二套应用配置 schema／文件、独立 profile 或单独安装组件。目标上游不消费本应用 Config，配置转换、默认路径和业务资源声明留在下游。当前通用执行器仍从 `core` 引用 JsonValue；虽然只是类型别名，也必须移除该不必要的下游依赖。上下文组合、默认值、环境命名、隐式投影及初始化链的完整缺口见 AGENT 第 7 节，建模不代表迁移已经完成。
+当前应用仍共用单一 Config 持久化入口和现有安装包，不因执行 package 独立而新增第二套应用配置 schema／文件、独立 profile 或单独安装组件。上游不消费本应用 Config，配置转换、默认路径和业务资源声明留在下游。执行 package 已在 `agent.submission` 定义 `JsonValue`，不再从 `core` 引用；领域类型别名仍只属于经验接口。上下文组合、默认值、环境命名、隐式投影及初始化链的边界见 AGENT 第 7 节。
 
 ### 8.2 日志文件与 Config 的关系
 
@@ -857,14 +857,14 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 `.log` 使用每行一个 JSON 对象的结构化格式，便于 CLI、测试和后续界面使用同一份记录，不靠拆分自然语言恢复字段。例如：
 
 ```json
-{"timestamp":"2026-10-28T10:20:32.100Z","level":"INFO","owner":"openlibr.workflow","message":"同一 Agent 开始判断下一经验","event":"work_item_started","runId":"run-example","invocationId":"invoke-example","seq":12,"data":{"activity":"question_experiences","factId":"E-123","revision":4}}
+{"timestamp":"2026-10-28T10:20:32.100Z","level":"INFO","owner":"openlibr.workflows.runner","message":"同一 Agent 开始判断下一经验","event":"work_item_started","runId":"run-example","invocationId":"invoke-example","seq":12,"data":{"activity":"question_experiences","factId":"E-123","revision":4}}
 ```
 
 | 字段 | 契约 |
 | --- | --- |
 | timestamp | UTC ISO 8601 时间，带毫秒及 Z；耗时使用单调时钟计算，不能用墙上时间差判断耗时或底层有界操作超时 |
 | level | DEBUG、INFO、WARNING、ERROR、CRITICAL，沿用 Python logging 语义 |
-| owner | 稳定的模块／职责名称，例如 openlibr.workflow、openlibr.agent.executor、openlibr.harness.runtime、openlibr.harness.entry.opencode、openlibr.harness.exec.process |
+| owner | 稳定的模块／职责名称，例如 openlibr.workflows.runner、agent.executor、agent.harness.runtime、agent.harness.entry.opencode、agent.exec.process |
 | message | 面向人的简短事件说明，不靠它作为业务协议 |
 | event | 运行设施使用 run_started、state_changed、previous_state_found、run_finished；调用方可用 extra 指定自己的事件名 |
 | runId、invocationId | 顶层运行标识和可空的本次 Agent 调用标识；原生 sessionID 不代替二者 |
@@ -985,7 +985,7 @@ state.json 的发布是单文件原子替换：先在同目录写临时文件、
 | 顶层 CLI／Python 业务入口 | chat 由 CLI 在 Config.load 后建立 RunLog，记录调用前后的元数据并根据 AgentResult 请求结束及相应结果；Python 调用方显式建立作用域。配置加载前的错误输出 stderr |
 | 业务控制流 | 已由 `workflows/runner.py` 依据活动图发布 activity、action、当前工作项与进度；在 CLI 请求路径消费任务后实时记录，确认实际应用后才推进，不用读取日志来调度。controller 的 checkpoint 经 `run.setCheckpoint` 写入 state.json |
 | 知识库存储与收尾 | `storage/library.py` 用非阻塞仓库内锁串行写入，竞争时立即 LibraryBusyError；取得锁后重新读取再确定基线。阶段 save 只改工作区，未变文件保留原始字节；整轮成功由 `finalizeIteration` 核对基线和自身仓库根后提交一次 Git 版本。失败不提交、不 reset；已有匹配提交时在有限祖先中按 message、parent 和 Git clean／filter blob oid 只验证不重建。工作区外变检测仍比较原始文本；提交验证使用 Git clean／filter 结果，支持 autocrlf 和 gitattributes。Git 尊重用户 hooks／GPG／全局配置，身份只在单次命令参数中提供 |
-| AgentExecutor／SubmissionChannel | 内部事件尚未接入；接入时只记录调用与有效提交的元数据，不记录提交正文、不替代回执。workflow 的任务消费由 runner 观察 WorkflowChannel 的提交并写日志 |
+| Agent／SubmissionChannel | 内部事件尚未接入；接入时只记录调用与有效提交的元数据，不记录提交正文、不替代回执。workflow 的任务消费由 runner 观察 WorkflowChannel 的提交并写日志 |
 | HarnessRuntime／entry／exec | 内部事件尚未接入；后续使用运行绑定的命名 logger，不认识业务活动转换、不读写 state.json |
 | core／Config | core 保持无 I/O；Config 只管理资源设置，不因 load／getPath 自动启动日志运行 |
 
@@ -1046,4 +1046,4 @@ run.logger 返回的适配器显式绑定 runId／invocationId，可以传入服
 
 ### 执行 package 文档拆分
 
-拆分前 AGENT 原稿完整保存在 [others/originals/AGENT-before-upstream-package.md](others/originals/AGENT-before-upstream-package.md)；上游执行 package 的目标模型归 AGENT，下游控制面与接入归 WORKFLOW，逐章节去向分别在 AGENT 第 8 节和 WORKFLOW 第 7 节。拆分未改变业务活动、状态、权限或提交格式；上游接口与当前代码的差距以 AGENT 第 7 节为准。
+拆分前 AGENT 原稿完整保存在 [others/originals/AGENT-before-upstream-package.md](others/originals/AGENT-before-upstream-package.md)；上游执行 package 的模型归 AGENT，下游控制面与接入归 WORKFLOW，逐章节去向分别在 AGENT 第 8 节和 WORKFLOW 第 7 节。拆分未改变业务活动、状态、权限或提交格式；上游接口已迁移，剩余工作以 AGENT 第 7 节的下一阶段为准。

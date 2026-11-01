@@ -6,11 +6,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
 from threading import Lock, Thread
-from typing import Callable
+from typing import Callable, TypeAlias
 from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 from uuid import uuid4
-from ..core.experience import JsonValue
+
+
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
 
 
 def _invalid_number(value: str):
@@ -104,9 +108,9 @@ class SubmissionChannel:
 
     def environment(self) -> dict[str, str]:
         return {
-            "OPENLIBR_SUBMISSION_URL": f"http://127.0.0.1:{self._server.server_port}/submit",
-            "OPENLIBR_SUBMISSION_TOKEN": self._token,
-            "OPENLIBR_INVOCATION_ID": self.invocationId,
+            "AGENT_SUBMISSION_URL": f"http://127.0.0.1:{self._server.server_port}/submit",
+            "AGENT_SUBMISSION_TOKEN": self._token,
+            "AGENT_INVOCATION_ID": self.invocationId,
         }
 
     def __exit__(self, *args):
@@ -118,9 +122,9 @@ class SubmissionChannel:
 def submit(environment: dict[str, str], payload: JsonValue) -> SubmissionReceipt:
     """CLI client; errors are returned to the current Agent, never deferred."""
     request = Request(
-        environment["OPENLIBR_SUBMISSION_URL"],
-        data=json.dumps({"invocationId": environment["OPENLIBR_INVOCATION_ID"], "payload": payload}, allow_nan=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + environment["OPENLIBR_SUBMISSION_TOKEN"]},
+        environment["AGENT_SUBMISSION_URL"],
+        data=json.dumps({"invocationId": environment["AGENT_INVOCATION_ID"], "payload": payload}, allow_nan=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + environment["AGENT_SUBMISSION_TOKEN"]},
         method="POST",
     )
     try:

@@ -142,7 +142,6 @@ def _runController(
         return WorkflowRunner(
             controller, taskDirectory=taskDirectory, materialsFile=materialsFile,
             materialDirectories=tuple(resolvedMaterials), workDirectory=work,
-            pythonPath=Path(__file__).resolve().parents[2],
         ).run(executor, run)
 
 

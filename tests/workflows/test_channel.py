@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import pytest
 
 from openlibr.core import RelationType, Tag, TagAssociation
-from openlibr.harness.exec.process import ProcessRunner
+from agent import ProcessRunner
 from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.channel import WorkflowChannel
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest

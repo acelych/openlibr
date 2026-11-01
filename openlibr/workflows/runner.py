@@ -9,8 +9,8 @@ from threading import Event
 from time import monotonic
 from uuid import uuid4
 
-from ..agent.context import ContextProfile, ContextSource
-from ..agent.executor import AgentInvocation, AgentExecutor
+from agent import Agent, AgentInvocation, ContextProfile, ContextSource
+from ..bootstrap import clientPythonPath
 from ..logging import RunLog
 from ..prompts import PromptError, sourcePath
 from .channel import WorkflowChannel
@@ -45,7 +45,7 @@ class WorkflowRunner:
         self.workDirectory = workDirectory
         self.pythonPath = pythonPath
 
-    def run(self, executor: AgentExecutor, run: RunLog | None = None) -> WorkflowResult:
+    def run(self, executor: Agent, run: RunLog | None = None) -> WorkflowResult:
         if self.taskDirectory is not None:
             self.taskDirectory.mkdir(parents=True, exist_ok=True)
         observer = _RunObserver(run, self.controller) if run is not None else None
@@ -116,10 +116,12 @@ class WorkflowRunner:
                 )
             try:
                 profile = self._profile(finishOnly=finishOnly)
+                startupSource = self._startupSource(finishOnly=finishOnly)
                 startupData = self._startupData(finishOnly=finishOnly)
                 result = executor.run(AgentInvocation(
                     invocationId,
                     profile=profile,
+                    startupSource=startupSource,
                     startupData=startupData,
                     requireSubmission=False,
                     requiredCapabilities=frozenset({"loopback"}),
@@ -142,7 +144,7 @@ class WorkflowRunner:
     def _pythonPath(self) -> str:
         if self.pythonPath is not None:
             return str(self.pythonPath)
-        return str(Path(__file__).resolve().parents[2])
+        return clientPythonPath()
 
     def _taskFile(self, invocationId: str) -> Path | None:
         if self.taskDirectory is None:
@@ -175,17 +177,22 @@ class WorkflowRunner:
                 reference=sourcePath("auxiliary/tools.md"),
                 purpose="auxiliary", loadMode="full",
             )
-            startup = ContextSource(
-                reference=sourcePath("finish.md" if finishOnly else "startup.md"),
-                purpose="startup", loadMode="full",
-            )
         except PromptError as error:
             raise WorkflowError(f"Prompt composition failed: {error}") from error
         return ContextProfile(
             role="workflow",
             systemPromptReference=system,
-            alwaysOnSources=(auxiliary, startup),
+            alwaysOnSources=(auxiliary,),
         )
+
+    def _startupSource(self, *, finishOnly: bool) -> ContextSource:
+        try:
+            return ContextSource(
+                reference=sourcePath("finish.md" if finishOnly else "startup.md"),
+                purpose="startup", loadMode="full",
+            )
+        except PromptError as error:
+            raise WorkflowError(f"Prompt composition failed: {error}") from error
 
     def _startupData(self, *, finishOnly: bool) -> dict:
         data: dict = {

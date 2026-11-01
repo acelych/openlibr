@@ -1,16 +1,12 @@
-"""Shared lifecycle with real processes, sandboxed submission and failure paths."""
+"""Shared lifecycle with real processes and failure paths."""
 
-import os
-from pathlib import Path
 import sys
 from threading import Event, Thread
 
 import pytest
 
-from openlibr.agent.context import AlwaysOnContext, ContextAssembler, ContextManifest, ContextPlan, StartupMessage
-from openlibr.agent.executor import AgentExecutor, AgentInvocation
-from openlibr.harness import HarnessRuntime
-from openlibr.harness.exec import EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment, ProcessRunner
+from agent.harness import HarnessRuntime
+from agent.exec import EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment, ProcessRunner
 
 
 pytestmark = pytest.mark.integration
@@ -155,36 +151,6 @@ def test_ephemeral_sessions_cannot_resume(tmp_path):
     instance = ActionRuntime(manager(tmp_path, persistSessions=False), lambda _: pytest.fail("Must not run"))
     instance.run("current", "", "message", sessionID="old-session")
     assert instance.status == "unsupported" and instance.roots == []
-
-
-def test_real_sandbox_submission_uses_new_runtime_and_single_agent_boundary(tmp_path):
-    try:
-        scope_manager = manager(tmp_path, mode="sandbox")
-    except EnvironmentUnavailable as error:
-        pytest.skip(str(error))
-    instances = []
-    def build():
-        instance = ActionRuntime(scope_manager, python_step)
-        instances.append(instance)
-        return instance
-    code = '''import subprocess, sys
-wrong = subprocess.run([sys.executable, "-m", "openlibr", "submit", "--json", '{"wrong":1}'], capture_output=True, text=True)
-assert wrong.returncode == 1, wrong.stderr
-good = subprocess.run([sys.executable, "-m", "openlibr", "submit", "--json", '{"result":4}'], capture_output=True, text=True)
-assert good.returncode == 0, good.stderr
-print("4")
-'''
-    plan = ContextPlan("sandbox", "ready", AlwaysOnContext(()), StartupMessage(code), ContextManifest((), (), ()))
-    def validate(value):
-        if value != {"result": 4}:
-            raise ValueError("Expected result=4")
-    result = AgentExecutor(ContextAssembler(), build).run(AgentInvocation(
-        "sandbox", plan, validateSubmission=validate,
-        environment={"PYTHONPATH": str(Path(__file__).resolve().parents[2])},
-    ))
-    assert result.status == "succeeded", (result.error, result.stderr)
-    assert result.text == "4" and result.complete and result.submission.payload == {"result": 4}
-    assert not instances[0].roots[0].exists()
 
 
 def test_isolated_network_rejects_loopback_before_starting_child(tmp_path):

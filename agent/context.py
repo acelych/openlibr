@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import hashlib
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ from typing import Literal
 
 from dataclasses import dataclass, field
 
-from ..prompts import PromptError, composeStartup
+from .submission import JsonValue
 
 
 LoadMode = Literal["full", "reference"] | tuple[Literal["excerpt"], int, int]
@@ -69,6 +69,11 @@ class ContextProfile:
             self._sources(self.projectBackgroundReferences),
         )
         object.__setattr__(self, "alwaysOnSources", self._sources(self.alwaysOnSources))
+        if any(source.purpose == "startup" for source in self.alwaysOnSources):
+            raise ValueError(
+                "Startup templates must not be mixed into alwaysOnSources; "
+                "pass startupSource separately"
+            )
 
     @staticmethod
     def _sources(values) -> tuple[ContextSource, ...]:
@@ -125,7 +130,20 @@ class ContextPlan:
 
 
 class ContextAssembler:
-    """Build a plan from a profile, or validate an already resolved plan."""
+    """Build a plan from declared sources, message or explicit plan.
+
+    The optional ``composeStartup`` callback receives a resolved template body
+    and invocation data. The assembler never interprets business data keys and
+    never reads a downstream prompt directory.
+    """
+
+    def __init__(
+        self,
+        composeStartup: Callable[[str, Mapping[str, JsonValue]], str] | None = None,
+    ) -> None:
+        if composeStartup is not None and not callable(composeStartup):
+            raise TypeError("composeStartup must be callable or None")
+        self.composeStartup = composeStartup
 
     def assemble(self, invocation, profile: ContextProfile | None = None) -> ContextPlan:
         if not isinstance(getattr(invocation, "id", None), str):
@@ -145,102 +163,200 @@ class ContextAssembler:
 
         effectiveProfile = explicit if explicit is not None else invocationProfile
         candidate = getattr(invocation, "contextPlan", None)
-        if effectiveProfile is not None:
-            if candidate is not None:
-                self._validatePlan(candidate, invocation.id)
-            return self._assembleProfile(invocation, effectiveProfile)
-        if candidate is None:
-            raise ValueError("An invocation needs a context plan or context profile")
-        return self._validatePlan(candidate, invocation.id)
+        message = getattr(invocation, "message", None)
+        startupSource = getattr(invocation, "startupSource", None)
+        startupData = getattr(invocation, "startupData", None)
+        if not isinstance(startupData, Mapping):
+            raise ValueError("Invocation startup data must be a mapping")
 
-    def _assembleProfile(self, invocation, profile: ContextProfile) -> ContextPlan:
+        if effectiveProfile is not None:
+            candidatePlan = None
+            if candidate is not None:
+                candidatePlan = self._validatePlan(candidate, invocation.id)
+                if message is None and startupSource is None:
+                    message = candidatePlan.startupMessage.content
+            plan = self._assembleProfile(
+                invocation, effectiveProfile, message, startupSource, startupData,
+            )
+            if candidatePlan is not None and candidatePlan != plan:
+                raise ValueError(
+                    "Explicit context plan does not match the profile assembly"
+                )
+            return plan
+
+        if candidate is not None:
+            plan = self._validatePlan(candidate, invocation.id)
+            if startupSource is not None:
+                raise ValueError(
+                    "An explicit context plan cannot be combined with startupSource"
+                )
+            if startupData:
+                raise ValueError("An explicit context plan does not use startupData")
+            if message is not None:
+                if not isinstance(message, str) or not message.strip():
+                    raise ValueError("A nonempty message is required")
+                if message != plan.startupMessage.content:
+                    raise ValueError(
+                        "Message does not match the explicit context plan"
+                    )
+            return plan
+
+        return self._assembleMessage(invocation, message, startupSource, startupData)
+
+    def _assembleMessage(
+        self, invocation, message, startupSource, startupData: Mapping,
+    ) -> ContextPlan:
+        resolver = ReferenceResolver()
+        sourceStates: list[Mapping[str, str]] = []
+        loadDecisions: list[Mapping[str, str]] = []
+        unresolved: list[str] = []
+        content = self._startupContent(
+            message, startupSource, startupData,
+            resolver, sourceStates, loadDecisions, unresolved,
+        )
+        return self._plan(
+            invocation, (), content, sourceStates, loadDecisions, unresolved,
+        )
+
+    def _assembleProfile(
+        self, invocation, profile: ContextProfile, message, startupSource, startupData: Mapping,
+    ) -> ContextPlan:
         blocks: list[ContextBlock] = []
         sourceStates: list[Mapping[str, str]] = []
         loadDecisions: list[Mapping[str, str]] = []
         unresolved: list[str] = []
-        startupTemplate: ContextBlock | None = None
         resolver = ReferenceResolver()
 
-        def resolve(source: ContextSource) -> ContextBlock | None:
-            try:
-                block = resolver.resolve(source)
-            except FileNotFoundError:
-                if source.required:
-                    raise
-                unresolved.append(source.reference)
-                sourceStates.append({
-                    "source": source.reference,
-                    "purpose": source.purpose,
-                    "state": "unresolved",
-                    "required": "false",
-                    "revision": "",
-                    "kind": "text",
-                    "range": "none",
-                })
-                loadDecisions.append({
-                    "source": source.reference,
-                    "decision": "skip",
-                    "reason": "not found",
-                })
-                return None
-            sourceStates.append({
-                "source": block.sourceReference,
-                "purpose": source.purpose,
-                "state": _stateOf(block),
-                "revision": block.resolvedRevision,
-                "kind": block.contentKind,
-                "range": _rangeOf(block),
-            })
-            loadDecisions.append({
-                "source": block.sourceReference,
-                "decision": "include",
-                "reason": source.purpose,
-            })
-            return block
-
         if profile.systemPromptReference is not None:
-            block = resolve(profile.systemPromptReference)
+            block = self._resolve(
+                resolver, profile.systemPromptReference, sourceStates, loadDecisions, unresolved,
+            )
             if block is not None:
                 _requireBody(profile.systemPromptReference, block, system=True)
                 blocks.append(block)
         for source in profile.projectBackgroundReferences:
-            block = resolve(source)
+            block = self._resolve(resolver, source, sourceStates, loadDecisions, unresolved)
             if block is not None:
                 blocks.append(block)
         for source in profile.alwaysOnSources:
             if source.purpose == "startup":
-                if startupTemplate is not None:
-                    raise ValueError("A context profile may declare only one startup source")
-                startupTemplate = resolve(source)
-                if startupTemplate is None:
-                    raise ValueError("A startup template is required")
-                continue
-            block = resolve(source)
+                raise ValueError(
+                    "Startup templates must not be mixed into alwaysOnSources; "
+                    "pass startupSource separately"
+                )
+            block = self._resolve(resolver, source, sourceStates, loadDecisions, unresolved)
             if block is not None:
                 _requireBody(source, block)
                 blocks.append(block)
 
-        if startupTemplate is None:
-            raise ValueError("A context profile needs a startup source")
-        startupData = getattr(invocation, "startupData", None)
-        if not isinstance(startupData, Mapping):
-            raise ValueError("Invocation startup data must be a mapping")
-        finishOnly = startupData.get("finishOnly") is True
-        try:
-            startup = composeStartup(
-                startupData, template=startupTemplate.content, finishOnly=finishOnly,
+        content = self._startupContent(
+            message, startupSource, startupData,
+            resolver, sourceStates, loadDecisions, unresolved,
+        )
+        return self._plan(
+            invocation, tuple(blocks), content, sourceStates, loadDecisions, unresolved,
+        )
+
+    def _startupContent(
+        self, message, startupSource, startupData: Mapping,
+        resolver: ReferenceResolver,
+        sourceStates: list[Mapping[str, str]],
+        loadDecisions: list[Mapping[str, str]], unresolved: list[str],
+    ) -> str:
+        if startupSource is not None:
+            if message is not None:
+                raise ValueError(
+                    "A startup source cannot be combined with a direct message"
+                )
+            if not isinstance(startupSource, ContextSource):
+                raise TypeError("Invocation startup source must be a ContextSource")
+            template = self._resolve(
+                resolver, startupSource, sourceStates, loadDecisions, unresolved,
             )
-        except PromptError as error:
-            raise ValueError(f"Startup message composition failed: {error}") from error
-        if not startup:
-            raise ValueError("Startup message composition produced empty text")
+            if template is None:
+                raise ValueError("A startup template is required")
+            return self._compose(startupSource, template, startupData)
+
+        if startupData:
+            raise ValueError("Startup data is unused without a startup source")
+        if message is None:
+            raise ValueError("A message, startup source, or context plan is required")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("A nonempty message is required")
+        return message
+
+    @staticmethod
+    def _plan(
+        invocation, blocks, content: str,
+        sourceStates: list[Mapping[str, str]],
+        loadDecisions: list[Mapping[str, str]], unresolved: list[str],
+    ) -> ContextPlan:
         return ContextPlan(
             invocation.id,
             "ready",
             AlwaysOnContext(tuple(blocks)),
-            StartupMessage(startup),
+            StartupMessage(content),
             ContextManifest(tuple(sourceStates), tuple(loadDecisions), tuple(unresolved)),
         )
+
+    @staticmethod
+    def _resolve(
+        resolver: ReferenceResolver, source: ContextSource,
+        sourceStates: list[Mapping[str, str]],
+        loadDecisions: list[Mapping[str, str]], unresolved: list[str],
+    ) -> ContextBlock | None:
+        try:
+            block = resolver.resolve(source)
+        except FileNotFoundError:
+            if source.required:
+                raise
+            unresolved.append(source.reference)
+            sourceStates.append({
+                "source": source.reference,
+                "purpose": source.purpose,
+                "state": "unresolved",
+                "required": "false",
+                "revision": "",
+                "kind": "text",
+                "range": "none",
+            })
+            loadDecisions.append({
+                "source": source.reference,
+                "decision": "skip",
+                "reason": "not found",
+            })
+            return None
+        sourceStates.append({
+            "source": block.sourceReference,
+            "purpose": source.purpose,
+            "state": _stateOf(block),
+            "revision": block.resolvedRevision,
+            "kind": block.contentKind,
+            "range": _rangeOf(block),
+        })
+        loadDecisions.append({
+            "source": block.sourceReference,
+            "decision": "include",
+            "reason": source.purpose,
+        })
+        return block
+
+    def _compose(
+        self, source: ContextSource, template: ContextBlock, startupData: Mapping,
+    ) -> str:
+        if self.composeStartup is None:
+            raise ValueError(
+                "A startup source requires an explicit composeStartup callback"
+            )
+        if template.loadedRange == "none" or not template.content.strip():
+            raise ValueError(f"Startup template has no text body: {source.reference}")
+        try:
+            content = self.composeStartup(template.content, startupData)
+        except Exception as error:
+            raise ValueError(f"Startup message composition failed: {error}") from error
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Startup message composition produced empty text")
+        return content
 
     @staticmethod
     def _validatePlan(plan: ContextPlan, invocationId: str) -> ContextPlan:

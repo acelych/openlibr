@@ -7,10 +7,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from ..runtime import HarnessRuntime
-from ..exec.process import ProcessRunner
+from ...exec.process import ProcessRunner
 from ..registry import HarnessDescriptor, HarnessOption
-from ...config import Config
-from ..exec.environment import EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment
+from ...exec.environment import EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment
 
 
 @dataclass(frozen=True)
@@ -33,24 +32,36 @@ class OpenCodeConfig:
     workDirectory: Path = field(default_factory=Path.cwd)
     database: Path | None = None
     permissions: str | dict[str, str | dict[str, str]] | None = None
-    agent: str = "openlibr"
+    agent: str | None = "build"
     promptMode: str = "append"
     alwaysOnFile: Path | None = None
     environment: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         if self.model is not None and (
-            "/" not in self.model or any(not part for part in self.model.split("/", 1))
+            not isinstance(self.model, str)
+            or "/" not in self.model or any(not part for part in self.model.split("/", 1))
         ):
             raise ValueError("model must be provider/model, or None for native configuration")
-        if not self.agent:
-            raise ValueError("agent must not be empty")
+        if not isinstance(self.executable, str) or not self.executable:
+            raise ValueError("executable must be a nonempty string")
+        if self.agent is not None and (not isinstance(self.agent, str) or not self.agent):
+            raise ValueError("agent must be a nonempty string or null")
         if self.promptMode not in {"append", "replace"}:
             raise ValueError("promptMode must be 'append' or 'replace'")
-        if self.alwaysOnFile is not None and not isinstance(self.alwaysOnFile, Path):
-            raise ValueError("alwaysOnFile must be a path or null")
+        if self.promptMode == "replace" and self.agent is None:
+            raise ValueError("replace requires an explicit native agent name")
+        for name in ("configFile", "workDirectory", "database", "alwaysOnFile"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, Path):
+                raise ValueError(f"{name} must be a path or null")
         if self.configFile is not None and not self.configFile.is_file():
             raise FileNotFoundError(self.configFile)
+        if not isinstance(self.environment, dict) or any(
+            not isinstance(key, str) or not key or not isinstance(value, str)
+            for key, value in self.environment.items()
+        ):
+            raise ValueError("environment must map nonempty strings to strings")
         if self.permissions is not None:
             actions = {"allow", "deny", "ask"}
             if isinstance(self.permissions, str):
@@ -241,65 +252,74 @@ class OpenCodeRuntime(HarnessRuntime):
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-def _configure(config: Config, projectDirectory: Path | None, overrides: dict) -> OpenCodeConfig:
-    """Native option/resource mapping belongs to this product, not bootstrap."""
-    settings = config.getHarnessSettings("opencode")
-    expected = {"executable", "model", "agent", "promptMode", "permissions"}
-    if set(settings) - expected:
-        raise ValueError(f"Unknown harnesses.opencode settings: {set(settings) - expected}")
-    for key in ("executable", "agent"):
-        if not isinstance(settings[key], str) or not settings[key]:
-            raise ValueError(f"harnesses.opencode.{key} must be a nonempty string")
-    if settings["model"] is not None and not isinstance(settings["model"], str):
-        raise ValueError("harnesses.opencode.model must be a string or null")
-    environment = {**config.getEnvironment("opencode"), **overrides.get("environment", {})}
-    native_config = config.getPath("opencodeConfig")
-    database = config.getPath("opencodeDatabase")
-    work = config.getPath("workDirectory")
-    for variable in ("OPENCODE_CONFIG", "OPENCODE_DB", "PWD"):
-        if variable in environment and not environment[variable]:
-            raise ValueError(f"environment.opencode.{variable} must not be empty")
-    if "OPENCODE_CONFIG" in environment:
-        native_config = config.resolvePath(environment["OPENCODE_CONFIG"])
-    if "OPENCODE_DB" in environment:
-        database = None if environment["OPENCODE_DB"] == ":memory:" else config.resolvePath(environment["OPENCODE_DB"])
-    if "PWD" in environment:
-        work = config.resolvePath(environment["PWD"])
-    settings.update({
-        "configFile": native_config, "database": database,
-        "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
-        "workDirectory": projectDirectory if projectDirectory is not None else work or Path.cwd(),
-        "environment": environment,
-    })
-    settings.update({key: value for key, value in overrides.items() if key != "environment"})
-    for key in ("configFile", "alwaysOnFile", "database", "workDirectory"):
-        if settings.get(key) is not None:
-            settings[key] = Path(settings[key]).expanduser().resolve()
-    try:
-        return OpenCodeConfig(**settings)
-    except (TypeError, ValueError, OSError) as error:
-        raise ValueError(f"Invalid harnesses.opencode settings: {error}") from error
+_PATH_KEYS = ("configFile", "workDirectory", "database", "alwaysOnFile")
+_ALLOWED_SETTINGS = frozenset({
+    "model", "executable", "configFile", "workDirectory", "database",
+    "permissions", "agent", "promptMode", "alwaysOnFile", "environment",
+})
+
+
+def _pathValue(value: object, name: str) -> Path | None:
+    if value is None:
+        return None
+    if not isinstance(value, (str, Path)) or not str(value):
+        raise ValueError(f"{name} must be a nonempty path string, Path, or null")
+    return Path(value).expanduser().resolve()
+
+
+def _mergeSettings(settings: dict, overrides: dict) -> dict:
+    if not isinstance(settings, dict) or not isinstance(overrides, dict):
+        raise TypeError("OpenCode settings and overrides must be mappings")
+    unknown = (set(settings) | set(overrides)) - _ALLOWED_SETTINGS
+    if unknown:
+        raise ValueError(f"Unknown opencode settings: {sorted(unknown)}")
+    merged = dict(settings)
+    for key, value in overrides.items():
+        if key == "environment" and isinstance(value, dict) and isinstance(
+            merged.get(key), dict,
+        ):
+            merged[key] = {**merged[key], **value}
+        else:
+            merged[key] = value
+    return merged
 
 
 def buildRuntime(
-    config: Config, projectDirectory: Path | None, overrides: dict,
+    settings: dict, projectDirectory: Path | None, overrides: dict,
     environmentPolicy: EnvironmentPolicy | None = None,
 ) -> HarnessRuntime:
-    settings = _configure(config, projectDirectory, overrides)
-    policy = environmentPolicy if environmentPolicy is not None else EnvironmentPolicy.fromConfig(config)
-    if policy.mode == "sandbox" and settings.model is None and settings.configFile is None:
+    values = _mergeSettings(settings, overrides)
+    if projectDirectory is not None:
+        values["workDirectory"] = projectDirectory
+    if values.get("workDirectory") is None:
+        values["workDirectory"] = Path.cwd()
+    for key in _PATH_KEYS:
+        if key in values:
+            values[key] = _pathValue(values[key], key)
+    for key in ("OPENCODE_CONFIG", "OPENCODE_DB", "PWD"):
+        environment = values.get("environment")
+        if isinstance(environment, dict) and key in environment and not environment[key]:
+            raise ValueError(f"environment.{key} must not be empty")
+    try:
+        native = OpenCodeConfig(**values)
+    except (TypeError, ValueError, OSError) as error:
+        raise ValueError(f"Invalid opencode settings: {error}") from error
+    policy = environmentPolicy if environmentPolicy is not None else EnvironmentPolicy()
+    if not isinstance(policy, EnvironmentPolicy):
+        raise TypeError("environmentPolicy must be an EnvironmentPolicy")
+    if policy.mode == "sandbox" and native.model is None and native.configFile is None:
         raise ValueError("Private OpenCode environments require an explicit model or native config file")
     state = {}
-    if settings.database is not None:
-        state["database"] = settings.database
-    if settings.alwaysOnFile is not None:
-        state["alwaysOn"] = settings.alwaysOnFile
+    if native.database is not None:
+        state["database"] = native.database
+    if native.alwaysOnFile is not None:
+        state["alwaysOn"] = native.alwaysOnFile
     requirements = EnvironmentRequirements(
-        workDirectory=settings.workDirectory, executable=settings.executable,
-        readOnlyPaths=(settings.configFile,) if settings.configFile is not None else (),
-        statePaths=state, environment=settings.environment,
+        workDirectory=native.workDirectory, executable=native.executable,
+        readOnlyPaths=(native.configFile,) if native.configFile is not None else (),
+        statePaths=state, environment=native.environment,
     )
-    return OpenCodeRuntime(settings, ExecutionEnvironment(policy, requirements))
+    return OpenCodeRuntime(native, ExecutionEnvironment(policy, requirements))
 
 
 def openCodeDescriptor() -> HarnessDescriptor:
@@ -308,14 +328,14 @@ def openCodeDescriptor() -> HarnessDescriptor:
         options=(
             HarnessOption("model", "Native provider/model override", "string", nullable=True),
             HarnessOption("executable", "OpenCode executable", "string"),
-            HarnessOption("agent", "Replace-mode target agent", "string"),
+            HarnessOption("agent", "Replace-mode target agent", "string", nullable=True),
             HarnessOption("promptMode", "OpenCode-only always-on delivery", "string", choices=("append", "replace")),
             HarnessOption("permissions", "OpenCode V1 permission string/object", nullable=True),
             HarnessOption("configFile", "Native JSON/JSONC file", "path", nullable=True),
             HarnessOption("database", "Native SQLite path", "path", nullable=True),
             HarnessOption("alwaysOnFile", "Append-mode AGENTS.md output", "path", nullable=True),
-            HarnessOption("workDirectory", "Native working directory", "path"),
-            HarnessOption("environment", "Environment overrides"),
+            HarnessOption("workDirectory", "Native working directory", "path", nullable=True),
+            HarnessOption("environment", "Environment overrides", nullable=True),
         ),
         description="OpenCode CLI 1.19.4",
     )

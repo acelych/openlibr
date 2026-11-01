@@ -17,9 +17,10 @@ openlibr = "openlibr.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["openlibr*"]
+include = ["openlibr*", "agent*"]
 
 [tool.setuptools.package-data]
+agent = ["prompts/*.md"]
 openlibr = [
     "prompts/*.md",
     "prompts/methods/*.md",

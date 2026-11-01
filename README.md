@@ -1,6 +1,6 @@
 # OpenLibr
 
-事实优先的经验知识库，通过 CLI 提交、整理和检索知识。工作流与数据设计从 [docs/DESIGN.md](docs/DESIGN.md) 开始阅读。
+事实优先的经验知识库，通过 CLI 提交、整理和检索知识。工作流与数据设计从 [docs/DESIGN.md](docs/DESIGN.md) 开始阅读；上游执行 package 与 workflow 接入分别见 [docs/AGENT.md](docs/AGENT.md)、[docs/WORKFLOW.md](docs/WORKFLOW.md)。
 
 ## Installation manager
 

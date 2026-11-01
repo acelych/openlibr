@@ -1,15 +1,9 @@
 """Receipt validation is synchronous and tied to the active invocation."""
 
-import json
-import os
-import subprocess
-import sys
-
 import pytest
-import yaml
 
-from openlibr.agent.submission import SubmissionChannel, submit
-from openlibr.agent.executor import AgentResult
+from agent.submission import SubmissionChannel, submit
+from agent.executor import AgentResult
 
 
 pytestmark = pytest.mark.integration
@@ -29,33 +23,32 @@ def test_rejected_payload_can_be_fixed_inside_same_invocation():
         assert channel.receipt == receipt
         assert receipt.invocationId == "current"
         with pytest.raises(ValueError, match="different invocation"):
-            submit({**channel.environment(), "OPENLIBR_INVOCATION_ID": "old"}, {"result": 3})
+            submit({**channel.environment(), "AGENT_INVOCATION_ID": "old"}, {"result": 3})
         assert channel.receipt == receipt
 
 
-def test_cli_rejection_and_retry_reach_current_agent():
-    with SubmissionChannel("current", validator) as channel:
-        environment = {**os.environ, **channel.environment()}
-        rejected = subprocess.run(
-            [sys.executable, "-m", "openlibr", "submit", "--json", '{"wrong":1}'],
-            env=environment, capture_output=True, text=True, timeout=10,
-        )
-        assert rejected.returncode == 1
-        assert "result field" in rejected.stderr
-        accepted = subprocess.run(
-            [sys.executable, "-m", "openlibr", "submit", "--json", '{"result":1}'],
-            env=environment, capture_output=True, text=True, timeout=10,
-        )
-        assert accepted.returncode == 0
-        assert yaml.safe_load(accepted.stdout)["receiptId"] == channel.receipt.receiptId
+def test_channel_uses_neutral_environment_names_only():
+    with SubmissionChannel("current") as channel:
+        environment = channel.environment()
+    assert set(environment) == {
+        "AGENT_SUBMISSION_URL", "AGENT_SUBMISSION_TOKEN", "AGENT_INVOCATION_ID",
+    }
+    assert all(not name.startswith("OPENLIBR_") for name in environment)
 
 
 def test_wrong_token_and_untrusted_text_are_not_receipts():
     with SubmissionChannel("current") as channel:
         with pytest.raises(ValueError, match="token"):
-            submit({**channel.environment(), "OPENLIBR_SUBMISSION_TOKEN": "wrong"}, {})
+            submit(
+                {**channel.environment(), "AGENT_SUBMISSION_TOKEN": "wrong"}, {},
+            )
         assert channel.receipt is None
-    assert not AgentResult("current", "succeeded", text="I successfully submitted").complete
+
+    result = AgentResult("current", "succeeded", text="I successfully submitted")
+    assert result.submitted is False and result.complete is True
+    assert AgentResult(
+        "current", "succeeded", text="done", requireSubmission=True,
+    ).complete is False
     with pytest.raises(TypeError):
         AgentResult("current", "succeeded", submission={"accepted": True})
 
@@ -64,7 +57,7 @@ def test_wrong_token_and_untrusted_text_are_not_receipts():
 def test_receipt_is_preserved_but_not_complete_after_crash():
     channel = SubmissionChannel("current")
     receipt = channel.accept("current", {"result": 1})
-    result = AgentResult("current", "failed", submission=receipt)
+    result = AgentResult("current", "failed", submission=receipt, requireSubmission=True)
     assert result.submitted
     assert not result.complete
 

@@ -12,12 +12,12 @@ from uuid import uuid4
 
 import yaml
 
-from ..agent.context import AlwaysOnContext, ContextBlock, ContextManifest, ContextPlan, StartupMessage
-from ..agent.executor import AgentInvocation, AgentResult
-from ..agent.submission import SubmissionReceipt, submit
+from agent import (
+    AgentInvocation, AgentResult, AlwaysOnContext, ContextBlock, ContextManifest,
+    ContextPlan, EnvironmentUnavailable, StartupMessage, SubmissionReceipt,
+)
 from ..bootstrap import createExecutor, validateWorkflowResources
 from ..config import Config
-from ..harness.exec.environment import EnvironmentUnavailable
 from ..logging import RunLog
 from ..prompts import chatSubmission
 from ..workflows.controller import (
@@ -27,6 +27,7 @@ from ..workflows.ingest import addRequest, mergeRequest
 from ..workflows.retrieve import askRequest
 from ..workflows.runner import WorkflowResult
 from .knowledge import WorkflowClientError, runQuery, taskGet, taskSet
+from .submit import submit
 from .workflows import runAdd, runAsk
 
 
@@ -604,7 +605,20 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
             overrides[key] = json.loads(value)
         except json.JSONDecodeError:
             overrides[key] = value
-    executor = createExecutor(config, args.harness, projectDirectory=args.work_dir, overrides=overrides)
+    environmentPolicy = None
+    if args.require_submission:
+        from dataclasses import replace
+        from ..bootstrap import clientReadOnlyPaths, environmentPolicyFromConfig
+
+        basePolicy = environmentPolicyFromConfig(config)
+        environmentPolicy = replace(
+            basePolicy,
+            readOnlyPaths=(*basePolicy.readOnlyPaths, *clientReadOnlyPaths()),
+        )
+    executor = createExecutor(
+        config, args.harness, projectDirectory=args.work_dir,
+        overrides=overrides, environmentPolicy=environmentPolicy,
+    )
     path = args.always_on_file
     if args.always_on is not None:
         text = args.always_on
@@ -628,14 +642,15 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
     # Installed deployments work without this; no native-product names appear.
     environment = {}
     if args.require_submission:
-        source = str(Path(__file__).resolve().parents[2])
-        environment["PYTHONPATH"] = source + os.pathsep + os.environ.get("PYTHONPATH", "")
+        from ..bootstrap import clientPythonPath
+
+        environment["PYTHONPATH"] = clientPythonPath()
     run.publish("running", activity="chat", action="executing",
                 current={"invocationId": plan.id}, trigger="invocation_prepared")
     run.logger(__name__, invocationId=plan.id).info(
         "Starting agent invocation", extra={"event": "invocation_started"})
     result = executor.run(AgentInvocation(
-        plan.id, plan, sessionID=args.session,
+        plan.id, contextPlan=plan, sessionID=args.session,
         requireSubmission=args.require_submission,
         environment=environment,
     ))
