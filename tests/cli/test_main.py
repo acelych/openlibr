@@ -1,8 +1,10 @@
 """First startup initializes configuration; chat consumes it without installation."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import subprocess
+from threading import Thread
 from types import SimpleNamespace
 import shutil
 import sys
@@ -297,3 +299,64 @@ def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, 
     final = json.loads(log.read_text().splitlines()[-1])
     assert final["event"] == "run_finished"
     assert final["data"]["to"]["status"] == outcome
+
+
+def test_chat_native_uses_configured_http_endpoint_and_yaml_output(
+    tmp_path, capsys,
+):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != "/chat/completions":
+                self.send_response(404)
+                self.end_headers()
+                return
+            size = int(self.headers.get("Content-Length", "0"))
+            requests.append(json.loads(self.rfile.read(size)))
+            content = json.dumps({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "stub reply"},
+                }],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        work = tmp_path / "native-work"
+        work.mkdir()
+        config = Config.load(tmp_path / "config.json")
+        config.update({
+            "harnesses": {"native": {
+                "model": "stub/model",
+                "baseUrl": f"http://127.0.0.1:{server.server_port}",
+                "workDirectory": str(work),
+            }},
+            "executionEnvironment": {"mode": "host"},
+        })
+        config.save()
+        assert main([
+            "--config", str(config.configFile),
+            "chat", "--harness", "native", "--message", "hello",
+        ]) == 0
+        output = yaml.safe_load(capsys.readouterr().out)
+        assert output["status"] == "succeeded"
+        assert output["text"] == "stub reply"
+        assert output["complete"] is True
+        assert output["error"] is None
+        assert requests and requests[0]["model"] == "stub/model"
+        assert requests[0]["messages"] == [{"role": "user", "content": "hello"}]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

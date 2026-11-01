@@ -63,7 +63,10 @@ def test_missing_config_settings_do_not_create_files(tmp_path):
     assert payload["values"]["defaultHarness"] == "opencode"
     assert payload["values"]["environment"]["opencode"]["OPENCODE_DISABLE_PROJECT_CONFIG"] is None
     assert "environment.opencode.OPENCODE_DISABLE_PROJECT_CONFIG" in payload["redactedFields"]
-    assert payload["harnesses"] == [{"name": "opencode", "description": "OpenCode CLI 1.19.4"}]
+    assert payload["harnesses"] == [
+        {"name": "native", "description": "OpenAI-compatible non-streaming chat completions"},
+        {"name": "opencode", "description": "OpenCode CLI 1.19.4"},
+    ]
     assert not path.exists()
     assert not path.parent.exists()
 

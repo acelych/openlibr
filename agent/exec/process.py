@@ -28,13 +28,21 @@ class ProcessRunner:
         self, command: list[str], *, cwd: Path, environment: Mapping[str, str],
         input: str, timeout: float | None = None, cancellation: Callable[[], bool] | None = None,
         onLine: Callable[[str], None] | None = None,
-        runEnvironment: RunEnvironment | None = None,
+        runEnvironment: RunEnvironment | None = None, encodingErrors: str = "strict",
     ) -> ProcessExecution:
         if timeout is not None and (
             isinstance(timeout, bool) or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout) or timeout <= 0
         ):
             raise ValueError("timeout must be finite and positive")
+        if not isinstance(encodingErrors, str) or encodingErrors not in {"strict", "replace"}:
+            raise ValueError("encodingErrors must be 'strict' or 'replace'")
+        if not isinstance(input, str):
+            raise TypeError("input must be a string")
+        try:
+            input.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("input must be UTF-8 encodable") from error
         if cancellation is not None and cancellation():
             return ProcessExecution("cancelled", None)
         try:
@@ -43,7 +51,8 @@ class ProcessRunner:
             process = subprocess.Popen(
                 command, cwd=cwd, env=dict(environment), stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", start_new_session=True,
+                text=True, encoding="utf-8", errors=encodingErrors,
+                start_new_session=True,
             )
         except OSError as error:
             return ProcessExecution("failed", None, error=str(error))

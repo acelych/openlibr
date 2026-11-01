@@ -2,7 +2,7 @@
 
 本文独立描述 OpenLibr workflow 模块：它怎样持有业务任务与进度、装配上游 Agent、在运行中消费判断并交付后续工作，以及恢复和收尾。CLI 是业务工具的交互载体，不是本模块的组织中心。系统业务原则及活动／状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行 package 的 UML 见 [AGENT.md](AGENT.md)，知识模型与存储见 [DATA.md](DATA.md)。
 
-**实现状态：** 顶层 `agent` package 已承载 Agent、上下文、提交、bootstrap、harness 与 exec；OpenLibr 通过 `openlibr.bootstrap` 转换 Config 和资源声明后调用公开入口。自研 harness 仍是下一阶段。本文保留当前可运行接口和应用约束。旧 AGENT 的完整接口、图源和实测原文见 [拆分前原稿](others/originals/AGENT-before-upstream-package.md)，逐章迁移表见 [AGENT 8](AGENT.md#8-原稿保留与逐节迁移)。
+**实现状态：** 顶层 `agent` package 已承载 Agent、上下文、提交、bootstrap、harness 与 exec；OpenLibr 通过 `openlibr.bootstrap` 转换 Config 和资源声明后调用公开入口。`native` 最小 harness 已注册为可选，默认 harness 仍是 `opencode`。本文保留当前可运行接口和应用约束。旧 AGENT 的完整接口、图源和实测原文见 [拆分前原稿](others/originals/AGENT-before-upstream-package.md)，逐章迁移表见 [AGENT 8](AGENT.md#8-原稿保留与逐节迁移)。
 
 阅读顺序：第 1 节看模块职责与 UML，第 2 节看执行装配，第 3 节看上下文和任务分发，第 4 节看运行期间的工具协议，第 5 节看恢复，第 6 节看接入证据。当前实现使用上游真实 `Agent` 与 `AgentInvocation`，应用通过 bootstrap 完成 Config 转换和资源声明。
 
@@ -489,7 +489,7 @@ hist @ seek --exp example    # 类型错误，列表没有接收方
 
 每个 harness 分别核验版本、系统／项目指令和自动加载、实际材料范围、首条／继续消息、工具权限、成果提交、产物、取消／错误、压缩与恢复。业务核验还包括早期派生禁读与重组后首次开放；不能因公共 Runtime 存在就宣称某实现满足这些要求。
 
-当前基础来源装配、业务提示词投放、task 即时消费和 checkpoint 恢复已实现；原生会话复用策略、上下文上限估算与 manifest 持久化仍未全部验收。自研 harness 属于下一阶段，尚未实现，也未进行真实模型验证。既有历史实测不构成新的验收。
+当前基础来源装配、业务提示词投放、task 即时消费和 checkpoint 恢复已实现；原生会话复用策略、上下文上限估算与 manifest 持久化仍未全部验收。Native 最小实现已注册但未以真实模型验收；既有历史实测不构成新的验收。
 
 ### 6.1 OpenCode 接入与既有验证
 

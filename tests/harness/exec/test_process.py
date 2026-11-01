@@ -113,3 +113,48 @@ def test_stderr_decode_error_is_checked_after_child_exit(tmp_path):
         'import sys; sys.stderr.buffer.write(b"\\xff\\n"); sys.stderr.buffer.flush()',
     )
     assert result.status == "failed" and "stderr read failed" in result.error
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("encodingErrors", ["ignore", "surrogateescape", "", None, 1])
+def test_invalid_encoding_errors_is_rejected_before_start(tmp_path, encodingErrors):
+    marker = tmp_path / "started"
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('started')"]
+    with pytest.raises(ValueError, match="encodingErrors"):
+        ProcessRunner().run(
+            command, cwd=tmp_path, environment=os.environ, input="",
+            encodingErrors=encodingErrors,
+        )
+    assert not marker.exists()
+
+
+def test_replace_keeps_invalid_utf8_output_visible_and_exits_normally(tmp_path):
+    seen = []
+    code = (
+        'import sys; sys.stdout.buffer.write(b"out-\\xff-ok\\n");'
+        ' sys.stderr.buffer.write(b"err-\\xfe-ok\\n");'
+        ' sys.stdout.buffer.flush(); sys.stderr.buffer.flush()'
+    )
+    result = ProcessRunner().run(
+        [sys.executable, "-c", code], cwd=tmp_path, environment=os.environ,
+        input="", encodingErrors="replace", onLine=seen.append,
+    )
+    assert result.status == "exited" and result.returncode == 0
+    assert "out-" in result.stdout and "-ok" in result.stdout and "\ufffd" in result.stdout
+    assert "err-" in result.stderr and "-ok" in result.stderr and "\ufffd" in result.stderr
+    assert any("\ufffd" in line for line in seen)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "value,error",
+    [("\ud800", ValueError), (b"bytes", TypeError), (None, TypeError)],
+)
+def test_invalid_stdin_is_rejected_before_start(tmp_path, value, error):
+    marker = tmp_path / "started"
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('started')"]
+    with pytest.raises(error, match="input"):
+        ProcessRunner().run(
+            command, cwd=tmp_path, environment=os.environ, input=value,
+        )
+    assert not marker.exists()

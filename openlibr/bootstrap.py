@@ -146,9 +146,17 @@ def _harnessSettings(
             config, name, config.getHarnessSettings(name), projectDirectory, overrides,
         ), {}
     settings = deepcopy(config.getHarnessSettings(name))
-    # Common and named environment scopes apply to every product before the
-    # product-specific option conversion.
-    settings["environment"] = deepcopy(config.getEnvironment(name))
+    harnessEnvironment = settings.get("environment")
+    if harnessEnvironment is None:
+        harnessEnvironment = {}
+    if not isinstance(harnessEnvironment, dict):
+        raise ValueError(f"harnesses.{name}.environment must be an object")
+    # Product settings are the lowest layer; common/name scopes override them.
+    # Run-time overrides stay separate and product merge applies them last.
+    settings["environment"] = deepcopy({
+        **harnessEnvironment,
+        **config.getEnvironment(name),
+    })
     return settings, deepcopy(overrides)
 
 
@@ -179,13 +187,29 @@ def _dependencyPackagePaths() -> tuple[Path, ...]:
 def _effectiveProjectDirectory(
     name: str, settings: dict, overrides: dict, projectDirectory: Path | None,
 ) -> Path:
-    """Freeze the final directory at construction so products resolve no cwd later."""
+    """Freeze one final directory and make every build input agree.
+
+    Priority is run overrides, explicit projectDirectory, product settings,
+    then the construction cwd. Normalizing the winner into settings and
+    overrides prevents a product from rejecting its own second assignment.
+    """
     if name == "opencode":
         value = settings.get("workDirectory")
     else:
-        value = overrides.get("workDirectory", projectDirectory)
+        value = overrides.get("workDirectory")
+        if value is None:
+            value = projectDirectory
+        if value is None:
+            value = settings.get("workDirectory")
+        if value is None:
+            value = Path.cwd()
+        value = Path(value).expanduser().resolve()
+        settings["workDirectory"] = value
+        if "workDirectory" in overrides:
+            overrides["workDirectory"] = value
     if value is None:
         value = Path.cwd()
+        settings["workDirectory"] = value
     return Path(value).expanduser().resolve()
 
 

@@ -1046,4 +1046,4 @@ run.logger 返回的适配器显式绑定 runId／invocationId，可以传入服
 
 ### 执行 package 文档拆分
 
-拆分前 AGENT 原稿完整保存在 [others/originals/AGENT-before-upstream-package.md](others/originals/AGENT-before-upstream-package.md)；上游执行 package 的模型归 AGENT，下游控制面与接入归 WORKFLOW，逐章节去向分别在 AGENT 第 8 节和 WORKFLOW 第 7 节。拆分未改变业务活动、状态、权限或提交格式；上游接口已迁移，剩余工作以 AGENT 第 7 节的下一阶段为准。
+拆分前 AGENT 原稿完整保存在 [others/originals/AGENT-before-upstream-package.md](others/originals/AGENT-before-upstream-package.md)；上游执行 package 的模型归 AGENT，下游控制面与接入归 WORKFLOW，逐章节去向分别在 AGENT 第 8 节和 WORKFLOW 第 7 节。拆分未改变业务活动、状态、权限或提交格式；上游接口已迁移，Native 最小实现和扩展点以 AGENT 第 7 节为准。

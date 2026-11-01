@@ -68,6 +68,7 @@ def registryFor(tmp_path, instances, builds=None):
         options=(
             HarnessOption("answer", "Example option", "string"),
             HarnessOption("workDirectory", "Workspace", "path", nullable=True),
+            HarnessOption("environment", "Environment overrides", "json", nullable=True),
         ),
     ))
     return registry
@@ -129,6 +130,98 @@ def test_override_work_directory_is_the_final_directory_passed_to_descriptor(tmp
     executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
     _settings, projectDirectory, _overrides, _policy = builds[0]
     assert projectDirectory == override.resolve()
+
+
+def test_generic_environment_layers_harness_then_scope_then_overrides(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "defaultHarness": "echo",
+        "harnesses": {"echo": {"environment": {
+            "BASE": "harness", "COMMON": "harness",
+        }}},
+        "environment": {
+            "common": {"HARNESS": "common", "COMMON": "common"},
+            "echo": {"COMMON": "named"},
+        },
+    })
+    builds = []
+    registry = registryFor(tmp_path, [], builds)
+    executor = createExecutor(
+        config, registry=registry,
+        overrides={"environment": {"COMMON": "run", "RUN": "run"}},
+    )
+    executor.run(AgentInvocation(
+        "current", contextPlan=context(), requireSubmission=False,
+    ))
+    settings, _project, overrides, _policy = builds[0]
+    assert settings["environment"] == {
+        "BASE": "harness", "COMMON": "named", "HARNESS": "common",
+    }
+    merged = {**settings["environment"], **overrides["environment"]}
+    assert merged["COMMON"] == "run" and merged["RUN"] == "run"
+
+
+def test_generic_work_directory_priority_and_normalization(tmp_path, monkeypatch):
+    config = Config.load(tmp_path / "config.json")
+    configured = tmp_path / "configured"
+    configured.mkdir()
+    config.update({
+        "defaultHarness": "echo",
+        "harnesses": {"echo": {"workDirectory": str(configured)}},
+    })
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    builds = []
+    executor = createExecutor(config, registry=registryFor(tmp_path, [], builds))
+    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    settings, project, _overrides, _policy = builds[0]
+    assert project == configured.resolve()
+    assert settings["workDirectory"] == configured.resolve()
+
+    builds = []
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    executor = createExecutor(
+        config, projectDirectory=explicit, registry=registryFor(tmp_path, [], builds),
+    )
+    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    settings, project, _overrides, _policy = builds[0]
+    assert project == explicit.resolve()
+    assert settings["workDirectory"] == explicit.resolve()
+
+    builds = []
+    override = tmp_path / "override"
+    override.mkdir()
+    executor = createExecutor(
+        config, projectDirectory=explicit, registry=registryFor(tmp_path, [], builds),
+        overrides={"workDirectory": override},
+    )
+    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    settings, project, overrides, _policy = builds[0]
+    assert project == override.resolve()
+    assert settings["workDirectory"] == override.resolve()
+    assert overrides["workDirectory"] == override.resolve()
+
+
+def test_native_explicit_project_directory_overrides_settings_without_conflict(tmp_path):
+    configured = tmp_path / "configured"
+    configured.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "harnesses": {"native": {
+            "model": "stub/model",
+            "baseUrl": "http://127.0.0.1:9",
+            "workDirectory": str(configured),
+        }},
+        "executionEnvironment": {"mode": "host"},
+    })
+    agent = createExecutor(config, "native", projectDirectory=project)
+    runtime = agent._buildRuntime()
+    assert runtime._config.workDirectory == project.resolve()
 
 
 def test_generic_executor_runs_development_task_without_library(tmp_path):

@@ -2,7 +2,7 @@
 
 本文先从参与者、用例和功能边界讨论通用 Agent 执行 package，再检查结构模型。它协调外部下游任务、上下文与系统提示词、模型执行和系统工具；不拥有下游的业务流程。`agent`、`harness`、`exec` 集中在同一 Python package，内部执行依赖方向为 **agent → harness → exec**；具体 harness 继承公共基类，而非公共基类依赖具体实现。
 
-**范围与状态：本文描述已迁移的顶层 `agent` package 与下一阶段的自研 harness。** 三分区、唯一 `HarnessRuntime` 抽象基类及其公共生命周期已经实现；`Agent` 是真实工作对象，不另包一层执行器。包入口为 `agent`，不要求独立安装、独立发行或另建配置文件；OpenLibr 通过自身 bootstrap 转换 Config 和资源声明后调用该入口。自研小型 harness 尚未实现，模型协议也未选择。
+**范围与状态：本文描述顶层 `agent` package 的当前实现。** 三分区、唯一 `HarnessRuntime` 抽象基类及其公共生命周期已经实现；`Agent` 是真实工作对象，不另包一层执行器。包入口为 `agent`，不要求独立安装、独立发行或另建配置文件；OpenLibr 通过自身 bootstrap 转换 Config 和资源声明后调用该入口。`native` 是已注册的第二个最小 harness，默认 harness 仍是 `opencode`。
 
 **建模目标：提炼已调研产品的共同能力语义及扩展边界，不覆盖产品功能并集。** [调研](research/harness-products-and-modeling-evidence.md) 保存证据与差异，本文据此收敛用例和接口职责。先看第 1.0 节的产品目标与第 1.3 节的核心／扩展分界，再核对既有结构；不要求所有原生实现公开相同内部结构，也不把举例当作组成穷举。
 
@@ -75,14 +75,14 @@ context 不能写成 always-on 与多轮内容两项相加的定义，也不预�
 
 下游提供任务目标、业务系统提示词、授权的材料来源、业务工具入口、完成要求及资源约束。package 不读取下游全局配置，不发现下游知识库，不理解业务状态、队列、标签或领域权限，也不调用下游 CLI 来实现自身功能。下游通过公开参数或回调接入，依赖不能反向形成。
 
-| 需求 | 已有基础 | 需要保持的边界或下一阶段 |
+| 需求 | 已有基础 | 需要保持的边界或当前范围 |
 | --- | --- | --- |
 | 对话式工作与任务交付 | Agent、AgentInvocation、AgentResult、Runtime 公共 run | 保持直接消息、显式会话和逐次 Runtime；不把一次 run 当作完整多轮产品会话 |
-| always-on 与完整 context | ContextProfile、ContextAssembler、ReferenceResolver、ContextPlan、manifest | 保持严格来源解析和直接消息；自研 harness 仍需核验技能 cue、项目约定与多轮组成 |
-| 适配不同 harness | HarnessRuntime、registry、OpenCodeRuntime | 保持唯一抽象基类与普通构造函数；自研实现作为下一阶段边界验证，不预建产品族 |
-| 执行系统工具 | ProcessRunner、原生工具事件 | 自研 harness 下一阶段定义工具调度与反馈；自研工具的实际执行必须进入 exec 约束范围，原生工具按各产品能力核验 |
+| always-on 与完整 context | ContextProfile、ContextAssembler、ReferenceResolver、ContextPlan、manifest | 保持严格来源解析和直接消息；Native 最小实现不扩展技能系统、项目发现或完整会话上下文 |
+| 适配不同 harness | HarnessRuntime、registry、OpenCodeRuntime | 保持唯一抽象基类与普通构造函数；NativeRuntime 作为第二实现验证边界，不预建产品族 |
+| 执行系统工具 | ProcessRunner、原生工具事件 | Native 只提供显式授权的 `run_command`；工具执行进入 exec 约束范围，OpenCode 继续使用其原生工具 |
 | 沙箱及资源回收 | EnvironmentPolicy、EnvironmentRequirements、ExecutionEnvironment、RunEnvironment | 上游只消费显式策略；应用默认路径、Config 读取和客户端自动投影已移出 |
-| 会话恢复 | sessionID、persistSessions、原生数据库 | 保持调用与会话的区别；自研历史的表示、持久化与恢复规则下一阶段建模 |
+| 会话恢复 | sessionID、persistSessions、原生数据库 | 保持调用与会话的区别；Native 会话是 descriptor 进程内历史，仅显式 session 续接 |
 | 验证任务成果 | SubmissionChannel、SubmissionReceipt、validator、complete | 通用回执可选并使用中性 `AGENT_*` 协议；不承担业务推进 |
 
 ### 1.2 保持不变的设计约束
@@ -114,13 +114,13 @@ context 不能写成 always-on 与多轮内容两项相加的定义，也不预�
 | --- | --- | --- |
 | 新 harness | HarnessRuntime 子类、普通构造 callable 与 registry | 不重建抽象工厂或配套产品族 |
 | 指导与材料的装配 | ContextAssembler／ReferenceResolver；业务组合经显式 `composeStartup` 回调接入 | 不为所有产品统一技能系统、记忆系统或完整历史格式 |
-| 模型与工具的接入 | 具体 harness 的构造与原生扩展机制；自研实现内部提供相应机制 | 不要求外部产品接受统一 provider 客户端或任意本地执行函数 |
+| 模型与工具的接入 | 具体 harness 的构造与原生扩展机制；NativeRuntime 内部提供最小模型循环与工具执行 | 不要求外部产品接受统一 provider 客户端或任意本地执行函数 |
 | 执行资源与隔离 | EnvironmentPolicy／Requirements／RunEnvironment 的声明与执行 | 不重新包装一套环境框架，也不将原生工具审批当作系统隔离 |
 | 运行期间协作 | 现有事件回调、可选 validator／SubmissionChannel；下游业务入口显式提供 | 不让上游解释业务任务状态机，不建立通用工作流／插件平台 |
 
 记忆、子 agent、hooks、会话分支、调度、消息网关等可以帮助判断扩展位置，但不因为出现在样本产品中就进入公共核心。也不为每项预建空接口：真实接入需要时，先判断能否使用已有边界。
 
-核心责任已经映射到现有类，下游依赖已从上游 package 移除。下一阶段用自研小型实现检验扩展边界；在此之前不继续扩张产品功能清单或预建空接口。
+核心责任已经映射到现有类，下游依赖已从上游 package 移除。NativeRuntime 作为第二实现检验扩展边界；没有为产品功能并集预建公共类型或空接口。
 
 ## 2. package 依赖与职责 UML
 
@@ -138,7 +138,7 @@ flowchart TB
             G[通用注册记录与选项校验]
             E[产品注册入口]
             O[OpenCode 具体实现]
-            M[自研具体实现]
+            M[NativeRuntime]
         end
         X[exec：运行环境、隔离、进程与回收]
         A -->|唯一通信类型| R
@@ -157,7 +157,7 @@ flowchart TB
     end
 ```
 
-公共基类和通用 registry 不导入 OpenCode 或自研实现。具体实现依赖并继承基类；只有具体实现使用其模型服务或原生产品。普通装配／产品注册入口可以显式知道需要注册的实现，将构造 callable 交给 registry；这不等于 registry 的公共定义依赖具体产品。现有 `agent/harness/entry/__init__.py` 的内置产品注册属于装配，不并入通用 registry 职责。
+公共基类和通用 registry 不导入 OpenCode 或 NativeRuntime。具体实现依赖并继承基类；只有具体实现使用其模型服务或原生产品。普通装配／产品注册入口可以显式知道需要注册的实现，将构造 callable 交给 registry；这不等于 registry 的公共定义依赖具体产品。现有 `agent/harness/entry/__init__.py` 的内置产品注册属于装配，不并入通用 registry 职责。
 
 三个职责集中在顶层 `agent` 包，`exec` 不再嵌套在某个 harness 内。Agent 编排代码放在根包模块中，不再造 `agent/agent/`。当前布局如下：
 
@@ -168,7 +168,7 @@ agent/
   context.py          # 声明、装配与来源解析
   submission.py       # 可选的通用成果接收
   bootstrap.py        # 上游普通绑定函数，不读取应用 Config
-  harness/            # runtime、registry、entry/opencode 及未来自研实现
+  harness/            # runtime、registry、entry/opencode、native
   exec/               # environment、process 及系统执行机制
   prompts/            # 按实际需要提供的通用系统／工具资源，不含业务正文
 ```
@@ -204,13 +204,13 @@ descriptor 的 build 签名只接收显式 settings、projectDirectory、overrid
 | 具体 harness | 原生提示词交付、模型响应、工具请求／反馈、会话标识和产品内部历史 | 改变调用方授权、私自扩大挂载或把内部对象传给 Agent |
 | exec | 环境投影、系统进程、隔离、输出采集、产物导出与清理 | 工具描述的语义、模型消息和下游数据模型 |
 
-下游业务工具可以继续通过调用方提供的命令或服务访问；上游不内置业务动作集合。自研 harness 的系统工具与这些下游工具不是同一所有权。
+下游业务工具可以继续通过调用方提供的命令或服务访问；上游不内置 OpenLibr 业务动作集合。NativeRuntime 的 `run_command` 与这些下游工具不是同一所有权。
 
 ### 2.4 外部视角与单一包入口
 
 **外部看到的是一个可配置、可复用的 Agent 执行器。** 调用方为它选择执行实现、提供指导与执行条件，再提交任务，取得结果或继续已有会话。agent／harness／exec 是内部责任划分，不是调用方必须自行协调的三套 API。
 
-顶层包名为 **`agent`**，日常根入口为 `from agent import Agent`。根包导出 `Agent`、`AgentInvocation`、`AgentResult`；上下文类型 `ContextProfile`、`ContextSource`、`ContextAssembler`、`ContextPlan`、`AlwaysOnContext`、`ContextBlock`、`StartupMessage`、`ContextManifest`、`ReferenceResolver`；提交类型 `SubmissionChannel`、`SubmissionReceipt`、`submit`、`JsonValue`；执行环境类型 `EnvironmentPolicy`、`EnvironmentRequirements`、`PathBinding`、`ExecutionEnvironment`、`ProcessRunner`、`ProcessExecution`、`EnvironmentUnavailable`；扩展面 `HarnessRuntime`、`HarnessRegistry`、`HarnessDescriptor`、`HarnessOption`。具体 `OpenCodeRuntime`／`OpenCodeConfig`、`RunEnvironment` 句柄、原生事件和 `agent.harness.entry.registry` 实例不进入根导出。导入根包不加载内置产品；普通绑定入口在需要时才加载 `agent.harness.entry`。
+顶层包名为 **`agent`**，日常根入口为 `from agent import Agent`。根包导出 `Agent`、`AgentInvocation`、`AgentResult`；上下文类型 `ContextProfile`、`ContextSource`、`ContextAssembler`、`ContextPlan`、`AlwaysOnContext`、`ContextBlock`、`StartupMessage`、`ContextManifest`、`ReferenceResolver`；提交类型 `SubmissionChannel`、`SubmissionReceipt`、`submit`、`JsonValue`；执行环境类型 `EnvironmentPolicy`、`EnvironmentRequirements`、`PathBinding`、`ExecutionEnvironment`、`ProcessRunner`、`ProcessExecution`、`EnvironmentUnavailable`；扩展面 `HarnessRuntime`、`HarnessRegistry`、`HarnessDescriptor`、`HarnessOption`。具体 `OpenCodeRuntime`／`OpenCodeConfig`、`NativeRuntime`／`NativeConfig`／`SessionStore`、`RunEnvironment` 句柄、原生事件和 `agent.harness.entry.registry` 实例不进入根导出。导入根包不加载内置产品；普通绑定入口在需要时才加载 `agent.harness.entry`。
 
 普通调用不要求理解 Executor／Invocation／Result 类型名。`Agent` 是真实工作对象，不是大写工厂或第二层包装执行器。它持有已绑定的工作方式，直接接受任务文本并返回可读取结果。高级接入与具体实现扩展继续复用已有设施：
 
@@ -319,7 +319,7 @@ OpenLibr 的 Config 转换、业务保护根、素材和客户端资源声明、
 
 ## 3. 当前类模型与职责
 
-下面是当前实现的类模型。Agent 是真实对象；本次消息进入内部调用记录，来源装配不以业务模板为普遍前提。**第 1.1 节的线索不是穷举；`SmallHarnessRuntime` 是下一阶段自研实现的占位，不代表类名或内部模型已确定。**
+下面是当前实现的类模型。Agent 是真实对象；本次消息进入内部调用记录，来源装配不以业务模板为普遍前提。NativeRuntime 是第二个实现；模型响应、工具请求和工具结果等私有 JSON 对象不提升为公共实体。
 
 ```mermaid
 classDiagram
@@ -451,8 +451,29 @@ classDiagram
             +alwaysOnFile : Optional~Path~
             +environment : Mapping
         }
-        class SmallHarnessRuntime {
-            <<planned>>
+        class NativeRuntime {
+            -config : NativeConfig
+            -sessions : SessionStore
+            -runner : ProcessRunner
+            #_executeNative()*
+        }
+        class NativeConfig {
+            +model : String
+            +baseUrl : String
+            +apiKeyEnv : Optional~String~
+            +requestTimeout : float
+            +allowedTools : Tuple~String~
+            +workDirectory : Path
+            +environment : Mapping
+            +endpoint : String
+            +fingerprint : Tuple
+        }
+        class SessionStore {
+            +acquire(sessionID, fingerprint) Tuple
+            +commit(sessionID, messages) void
+            +release(sessionID) void
+            +messages(sessionID) List
+            +isActive(sessionID) bool
         }
     }
     namespace Execution {
@@ -513,7 +534,7 @@ classDiagram
     SubmissionChannel --> SubmissionReceipt : 已接受成果
     AgentResult --> SubmissionReceipt : 可选值快照
     OpenCodeRuntime --|> HarnessRuntime
-    SmallHarnessRuntime --|> HarnessRuntime
+    NativeRuntime --|> HarnessRuntime
     OpenCodeRuntime --> OpenCodeConfig
     HarnessRuntime --> ExecutionEnvironment : 构造时绑定
     HarnessRuntime --> RunEnvironment : 仅本次运行有效
@@ -522,7 +543,9 @@ classDiagram
     EnvironmentPolicy --> PathBinding
     ExecutionEnvironment ..> RunEnvironment
     OpenCodeRuntime --> ProcessRunner
-    SmallHarnessRuntime --> ProcessRunner : 系统工具需要时使用
+    NativeRuntime --> ProcessRunner : transport／run_command
+    NativeRuntime --> NativeConfig
+    NativeRuntime --> SessionStore
     ProcessRunner ..> RunEnvironment
     ProcessRunner ..> ProcessExecution
 ```
@@ -550,7 +573,7 @@ Orchestration 是图中的职责分区名，对应包内 agent 分区，不是�
 | --- | --- |
 | `run(invocationId, alwaysOnText, message, *, ...) -> None` | 内容均为已装配字符串；不接收 ContextPlan、来源声明、通道或业务对象 |
 | 控制参数 | sessionID、environment、cancellation、requiredFeatures、onEvent；普通值和标准库对象 |
-| `supports(feature) -> bool` | 保留 alwaysOn、sessionResume、nativeTools、cancellation、streaming、scopedEnvironment、loopback；未知名称报错；会话恢复受 persistSessions 限制 |
+| `supports(feature) -> bool` | 保留 alwaysOn、sessionResume、nativeTools、cancellation、streaming、scopedEnvironment、loopback；未知名称报错；会话恢复受 persistSessions 限制。`streaming` 表示事件观察能力，不承诺具体产品的 HTTP 流；NativeRuntime 当前模型请求是非流式的。 |
 | 只读执行值 | invocationId、status、succeeded、text、sessionID、error、stderr、returncode、artifacts；副本中不含运行句柄 |
 | 状态 | created → running → succeeded／failed／cancelled／unsupported；实例不能再次运行或并发运行 |
 | `_executeNative` | 唯一抽象步骤，更新受保护状态并返回 None；产品不能重写公共 run |
@@ -565,7 +588,7 @@ Orchestration 是图中的职责分区名，对应包内 agent 分区，不是�
 | 内容 | 所有者 | 协调方式 |
 | --- | --- | --- |
 | 业务任务与业务系统提示词 | 下游 | 作为显式消息、来源与启动数据提供；包不理解业务字段 |
-| 通用运行指导与自研工具使用提示 | 对应的上游实现 | 若需要正文，以同包资源提供并记录来源；不依赖下游提示词目录 |
+| 通用运行指导与上游工具使用提示 | 对应的上游实现 | 若需要正文，以同包资源提供并记录来源；不依赖下游提示词目录 |
 | skills-cue 与项目约定 | 技能提供方、项目与配置维护者 | 明确来源、发现载体和装载范围；不同产品可能使用工具描述、提示词或其他机制，不能预设统一槽位 |
 | 多轮对话内容 | 使用者交流及具体 harness 的运行过程 | 用户、模型与工具往返按序保留并参与后续 context；不是单个 StartupMessage 或一个 sessionID 值 |
 | 原生模型基础提示、原生工具说明 | 对应 harness 产品 | 由具体实现投递，记录已知追加／替换限制；不冒称公共层控制了全部 system |
@@ -612,8 +635,8 @@ sequenceDiagram
     participant R as 本次 HarnessRuntime
     participant X as exec 本次作用域
     participant O as OpenCode 原生执行
-    participant M as 自研实现的模型服务
-    participant T as 自研系统工具
+    participant M as Native 模型 HTTP worker
+    participant T as 工具命令进程
     participant B as 下游业务入口或可选提交
     D->>A: run(message, 显式来源与本次可选控制值)
     A->>A: 规范化本次输入；采用显式身份或生成新身份
@@ -650,23 +673,28 @@ sequenceDiagram
                 B-->>O: 结果、拒绝或后续任务
             end
             O-->>R: 原生事件、文本与结束状态
-        else 自研小型实现（下一阶段）
+        else NativeRuntime
             loop 按模型响应继续，直到结束、取消或失败
-                R->>M: 提示词、任务与历史、可用工具定义
-                M-->>R: 文本、工具请求或结束
-                opt 请求系统工具
-                    R->>R: 核对工具名与参数，选择实际执行入口
-                    R->>T: 已校验请求与本次执行约束
-                    T->>X: 在约束范围内执行系统操作
-                    X-->>T: 实际输出或执行错误
-                    T-->>R: 工具反馈
-                end
-                opt 请求下游业务入口或提交
-                    R->>B: 显式提供的业务调用
-                    B-->>R: 结果、拒绝或后续任务
+                R->>X: ProcessRunner 在本次作用域启动 transport HTTP worker
+                X->>M: POST /chat/completions（stdin payload）
+                M-->>X: HTTP 响应
+                X-->>R: stdout 私有 JSON（worker 结果）
+                R->>R: 校验 choice／content／tool_calls 与 finish reason
+                alt 最终文本
+                    R->>R: 校验 content 非空并记录本次文本
+                else 工具请求
+                    R->>R: 校验 allowedTools 与 argv／input
+                    R->>X: ProcessRunner.run(argv, input, cwd)
+                    X->>T: 在 RunEnvironment 中 exec command
+                    opt command 调用业务入口
+                        T->>B: 调用显式业务 CLI／入口
+                        B-->>T: 结果、拒绝或后续任务
+                    end
+                    T-->>X: stdout／stderr／returncode
+                    X-->>R: ProcessExecution
+                    R->>R: Native 转换为 tool feedback 并写入本轮历史
                 end
             end
-        end
         R->>X: finish(artifacts, success)，退出作用域
         X-->>R: 允许保留的产物；临时资源已回收
     end
@@ -678,15 +706,21 @@ sequenceDiagram
     end
 ```
 
-这是当前职责时序。图中的工具分支只示意使用已绑定 exec 路径的系统操作，不表示所有原生工具、插件、远程服务都经过同一个环境；OpenCode 已按原生机制运行。自研 harness 的模型与工具分支属于下一阶段，不据此承诺具体 API；模型循环仍属于具体 harness，自研实现与 OpenCodeRuntime 并列继承同一个基类。异常、取消与观察回调失败同样经过公共清理路径，不只成功路径关闭环境。
+这是当前职责时序。OpenCode 按原生机制运行；NativeRuntime 通过 `ProcessRunner` 在 exec 作用域内启动 HTTP worker 和 `run_command`。图中的工具分支只示意已绑定 exec 路径的系统操作，不表示所有原生工具、插件、远程服务都经过同一个环境；模型循环仍属于具体 harness，`NativeRuntime` 与 `OpenCodeRuntime` 并列继承同一个基类。异常、取消与观察回调失败同样经过公共清理路径，不只成功路径关闭环境。
 
 ### 5.2 系统工具的最小职责
 
 系统工具需要明确可调用名称、说明、参数约束、实际执行与反馈；模型提出调用不等于系统已经执行。调度端检查名称与参数，exec 落实操作边界，实际结果再回到模型历史。工具定义与事件诊断不是同一个协议。
 
-自研 harness 的首版工具集合、参数格式、并发与输出限制属于下一阶段。先复用 ProcessRunner／RunEnvironment 提供的执行设施，不先增加通用工具框架。OpenCode 可以继续使用原生工具，不要求把两种 harness 的所有内部工具统一成一套实现。
+NativeRuntime 当前只提供 `run_command`：
 
-**下一阶段自研工具必须验证：宿主 Python 的直接文件 I/O 不受子进程沙箱自动约束。** 自研工具若读写文件或运行命令，应通过真实受限的执行路径工作；不能仅传入一个 RunEnvironment 对象或检查路径字符串，就宣称操作已隔离。模型网络请求、工具操作和历史持久化的执行位置也需明确，不能绕过 network 与资源策略；具体 worker／进程方案尚未确定。
+- `allowedTools` 默认空；没有授权时请求中不发送工具定义，模型即使请求也不会执行。
+- 工具参数只接受 `argv`（非空数组，`argv[0]` 非空，后续字符串可为空，所有项不含 NUL）和 `input`（字符串）；不接受 cwd、环境或其他字段。
+- 执行固定使用本次 `RunEnvironment.workDirectory`、已校验的 `argv` 和 `input`，复用 `ProcessRunner` 且 `timeout=None`；不经过 shell，不允许工具自行扩大资源或网络范围。
+- 未授权、未知或参数无效的调用作为工具反馈返回，不启动进程；非零退出是正常工具结果，只有进程基础设施失败或取消才停止当前运行。
+- 工具反馈进入模型历史，只有显式允许的工具才出现在请求定义中。OpenCode 继续使用其原生工具，不要求两个实现共用内部工具协议。
+
+Native 模型响应、工具请求、工具结果和 HTTP worker 载荷都是实现私有对象，不跨 Runtime 边界，也不新增公共 provider 或工具实体。模型请求和 `run_command` 都通过声明的 exec 路径执行；sandbox 由后端落实隔离，host 只是显式可信开发模式，不提供隔离。HTTP worker 的 API key 只从已声明的运行环境读取，不进入 worker 的环境变量。
 
 ### 5.3 exec 的独立接口
 
@@ -697,8 +731,10 @@ sequenceDiagram
 | PathBinding | source、target、writable；target 可用 HOME／WORKSPACE／RUN 占位，禁止父目录跳转 |
 | ExecutionEnvironment | 绑定 policy 与 requirements，检查资源和后端；`open(invocationId)` |
 | RunEnvironment | root、home、tmp、contextDirectory、workDirectory；`environment`、`statePath`、`contextPath`、`launch`、`finish(artifacts, *, success)` |
-| ProcessRunner | `run(command, *, cwd, environment, input, timeout=None, cancellation, onLine, runEnvironment)`；进程组终止、取消及输出收集 |
+| ProcessRunner | `run(command, *, cwd, environment, input, timeout=None, cancellation, onLine, runEnvironment, encodingErrors="strict")`；进程组终止、取消及输出收集；非法 encodingErrors 在启动前拒绝，`replace` 保留非法 UTF-8 输出 |
 | ProcessExecution | 进程本地 status、returncode、stdout、stderr、error；timed_out 只用于有界命令，不成为 Agent 状态 |
+
+`encodingErrors` 只作用 stdout／stderr 文本解码：Native HTTP worker 使用 `strict`，`run_command` 输出使用 `replace` 以保留非法 UTF-8 输出；stdin input 与 argv 仍按 UTF-8 严格编码，不会静默替换任务材料或命令参数。
 
 `EnvironmentPolicy.tempRoot` 与 `artifactDirectory` 的上游默认值分别为 `~/.cache/agent/tmp` 和 `~/.cache/agent/artifacts`。策略是构建期边界，不是模型每次请求可修改的值。字段行为如下：
 
@@ -708,7 +744,7 @@ sequenceDiagram
 | workspaceAccess | none／read-only／read-write；工作目录不等于访问边界 |
 | readOnlyPaths／writablePaths／bindings | 按声明目标投影；可写绑定须显式声明；target 支持 HOME／WORKSPACE／RUN 占位并禁止父目录跳转 |
 | runtimePaths | 默认只暴露系统运行路径，不暴露宿主 HOME、/var 或任意祖先 |
-| network | false 时切断网络；回环提交通道需求在启动前检查 |
+| network | false 时 sandbox 切断网络；host 不提供隔离或网络限制，Native 在 host + `network=false` 时拒绝构建；回环提交通道需求在启动前检查 |
 | persistSessions／retainOnFailure | persistSessions=false 不持久绑定；retainOnFailure 只保留 context 与运行自有 work |
 
 保护根同时检查投影的源和目标；精确声明的原生资源例外不能扩大为整个受保护父目录。状态文件旁文件的现有专用目录检查继续保留。
@@ -754,11 +790,49 @@ V1 permissions 为 allow／deny／ask 字符串或原生对象；1.19.4 CLI 不�
 
 当前 entry 只接受显式设置、路径、资源和环境；OpenLibr 在 `openlibr.bootstrap` 中完成 Config、路径与环境的转换。历史实测、应用调用示例和来源在 [WORKFLOW 6.1](WORKFLOW.md#61-opencode-接入与既有验证) 保留。
 
-### 6.2 下一阶段：自研小型 harness
+### 6.2 Native harness：最小 OpenAI-compatible 实现
 
-自研实现与 OpenCode 处于同一层，不是包的默认总控，也不调用 OpenCode 来冒充第二实现。它复用公共 run 与 exec，自行处理模型消息、工具往返、原生历史和事件映射。
+`NativeRuntime` 是已注册的第二个 harness，默认 harness 仍是 `opencode`。它复用公共 `HarnessRuntime.run` 和 exec，自行处理非流式 chat completions、工具往返、进程内会话和事件映射；`nativeDescriptor` 由 `agent/harness/entry/__init__.py` 注册，根包不导出具体 provider。
 
-下一阶段再确定：模型接口及取消方式；系统工具最小集合与执行位置；会话历史的保存和恢复；必需提示词的持续有效性；错误反馈与输出保留。供应商、API、工具类和存储格式尚未确定，不在本轮公共模型中预建这些类型。
+`NativeConfig` 的显式设置：
+
+| 设置 | 契约 |
+| --- | --- |
+| model、baseUrl | 必填；baseUrl 必须是绝对 HTTP／HTTPS URL，不能含用户信息、查询、片段或控制字符；请求地址追加 `/chat/completions` |
+| apiKeyEnv | 可选的环境变量名；执行时只从本次 `RunEnvironment` 已合并的 environment（`NativeConfig.environment`、本次 run environment 及 `EnvironmentPolicy.inheritEnvironment` 白名单）读取 bearer token，缺失时在 HTTP 请求前失败。该变量在 worker 和 `run_command` 环境中移除，只作为 HTTP bearer token；不读取 OpenCode 配置、宿主外部 auth 文件或隐藏凭据 |
+| requestTimeout | 默认 60 秒，只约束单次 HTTP 请求；不是 Agent 总运行时长或状态 deadline，`run_command` 使用 `timeout=None` |
+| allowedTools | 默认空；只允许已知工具名，当前仅 `run_command`；重复或未知名称拒绝 |
+| workDirectory、environment | 本次工作目录和显式环境覆盖；由 descriptor 构建时冻结 |
+
+模型请求只支持非流式 OpenAI-compatible chat completions。每次请求重新发送当前 `alwaysOnText` 作为 system，并把进程内历史与本次 user/tool 消息按顺序拼接；system 不写入会话历史，续接时使用本次新 system。模型响应缺少完整 choice、合法 finish reason 或工具调用结构时直接失败，不自动重试。无 tool_calls 的最终响应必须有非空白 content；空／None／仅空白按协议缺少最终文本直接 failed，不把上一轮工具结果解释为最终文本。带 tool_calls 的中间轮 content=None 仍合法，工具结果继续进入历史。
+
+HTTP transport 是 `agent/harness/native/transport.py`，只使用标准库，由 `ProcessRunner` 作为 `python -I` 子进程在 exec 作用域内启动；请求数据经 stdin 传入，stdout 只返回一个 JSON 结果，HTTP 错误不回显响应体或认证头。模型请求和 `run_command` 始终走声明的 exec 路径：sandbox 由隔离后端落实边界，host 只是显式可信开发模式，不提供隔离。
+
+`SessionStore` 由 descriptor 的注册生命周期持有，是纯进程内消息历史，不写宿主文件，也不跨进程恢复；直接调用 `buildRuntime` 且未注入 sessions 时，每次构造使用新的 store，不能跨调用续接。它不增加持久化、LRU 淘汰或 budget 机制。`commit` 只发布消息快照，不释放会话；`NativeRuntime` 在 `finally` 中唯一持有 `release`，无论发布成功或失败都解除活动标记，避免发布释放后另一 Runtime 刚 acquire 又被旧 Runtime 误释放。新 Runtime 可显式传 `sessionID` 续接；缺失、配置／策略 fingerprint 不兼容或同一会话并发运行都在模型请求前拒绝。`persistSessions=false` 不创建可恢复会话，显式 session 在启动前 `unsupported`，不会暗中续接。模型和工具私有响应对象不越过 Runtime 边界。
+
+最小 API 示例（`apiKeyEnv` 指向显式传入的 environment；不要写死凭据）：
+
+```python
+import os
+from pathlib import Path
+from agent import Agent, EnvironmentPolicy
+
+agent = Agent(
+    harness="native",
+    workspace=Path("./project"),
+    model="provider/model",
+    harnessOptions={
+        "baseUrl": "http://127.0.0.1:8000/v1",
+        "apiKeyEnv": "NATIVE_API_KEY",
+        "allowedTools": ["run_command"],
+        "environment": {"NATIVE_API_KEY": os.environ["NATIVE_API_KEY"]},
+    },
+    environmentPolicy=EnvironmentPolicy(mode="sandbox", backendExecutable="bwrap"),
+)
+result = agent.run("检查项目并报告结果")
+```
+
+示例使用默认 sandbox 边界，要求本机 Linux 命名空间与 `bwrap`；真实端点、模型名和 `NATIVE_API_KEY` 由调用方提供。受信任的本地开发可以显式传 `EnvironmentPolicy(mode="host", ...)`，但 host 不提供隔离，不能冒充 sandbox。
 
 ### 6.3 会话不是业务 checkpoint
 
@@ -766,7 +840,7 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 
 现有接口每次调用重新提供本次常驻内容和用户消息；它们与原生历史等内容按具体实现参与请求准备，不能据此给完整 context 下封闭定义，也不能把新调用的 ContextPlan 当作会话的全部上下文。原生历史可能含旧指导或旧材料，重写常驻文件不等于删除历史。调用方必须在历史不符合本次材料范围时选择新会话。压缩不能把缺失正文伪装为已恢复；必需内容无法维持时应明确失败或由调用方发起新调用，不静默续跑。
 
-## 7. 当前边界与下一阶段
+## 7. 当前实现边界与扩展点
 
 上游 package 已按以下边界实现：
 
@@ -776,8 +850,14 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 - descriptor 只接收显式设置、项目目录、选项和 `EnvironmentPolicy`，不接收应用 Config；exec 不读取下游 Config、不隐式投影 Python 或应用包。
 - 通用 SubmissionChannel 使用 `AGENT_*` 环境键；OpenLibr 的 `openlibr.cli.submit` 负责把旧 `OPENLIBR_*` 业务变量适配到中性客户端。
 - exec 未配置时的临时根和产物根为 `~/.cache/agent/tmp` 与 `~/.cache/agent/artifacts`；解释器、包资源和业务客户端由下游显式声明。
+- `NativeRuntime` 由 `nativeDescriptor` 注册，默认 harness 仍是 `opencode`；它提供非流式 OpenAI-compatible 请求、`run_command` 和 descriptor 进程内会话，不导出具体 provider 类型。
 
-下一阶段只包含自研小型 harness：模型接口与取消、系统工具集合与执行位置、会话历史与恢复、必需提示词持续性和错误反馈。它必须复用现有 `HarnessRuntime` 公共流程与 exec 边界；在实现前不新增公共类型、工具框架或历史协议，也不以移动文件数量代替验收。
+扩展边界：
+
+- **新 harness**：继承 `HarnessRuntime`，实现 `_executeNative`，提供普通 build callable 并通过 descriptor／registry 注册；公共 run 生命周期、exec 和结果值不复制。
+- **Native 工具**：在 native 工具定义与校验中加入已知名称，并由 `allowedTools` 显式授权；不引入跨 harness 的通用工具对象，不把私有 JSON 响应提升为公共实体。
+- **Native 传输**：HTTP worker 保持在 exec 子进程和 Runtime 内部，`requestTimeout` 只约束单次 HTTP；更换传输不改变 `NativeRuntime` 的公共退出状态、事件或会话边界。
+- **Native 会话**：`SessionStore` 是 descriptor 进程内历史，显式 `sessionID` 才续接；`persistSessions=false` 不保存且不暗续。它不提供宿主文件、跨进程或跨 harness 历史格式。
 
 ## 8. 原稿保留与逐节迁移
 
@@ -812,4 +892,4 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 | 6 接入待核验项 | 本文 6—7；业务可见范围验收归 WORKFLOW 6 |
 | 6.1 OpenCode 接入 | 本文 6.1；下游 Python／CLI 示例、配置映射、实测及依据归 WORKFLOW 6.1 |
 
-上游接口已迁移；本次文档同步不改变业务活动图、任务提交格式或配置文件，剩余工作仅见第 7 节的下一阶段。
+上游接口已迁移；本次文档同步不改变业务活动图、任务提交格式或配置文件，Native 最小实现和扩展点见第 7 节。
