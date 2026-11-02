@@ -30,7 +30,9 @@ _TRANSITIONS = {
     None: {"initializing"},
     "initializing": {"running", "finalizing"},
     "running": {"running", "finalizing"},
-    "finalizing": _TERMINAL,
+    # Finalization phases are metadata updates inside the same closing scope;
+    # leaving finalizing for a business status is still forbidden.
+    "finalizing": _TERMINAL | {"finalizing"},
 }
 
 
@@ -70,7 +72,8 @@ class _RunHandler(std_logging.Handler):
         self.run = run
 
     def emit(self, record: std_logging.LogRecord) -> None:
-        if record.levelno < self.run._level:
+        required = getattr(record, "required", False) is True
+        if record.levelno < self.run._level and not required:
             return
         # Exception bodies, traceback locals and native stderr are not dumped.
         self.run._record(
@@ -78,6 +81,7 @@ class _RunHandler(std_logging.Handler):
             event=getattr(record, "event", "diagnostic"),
             invocationId=getattr(record, "invocationId", None),
             data=getattr(record, "data", {}),
+            required=required,
         )
 
 

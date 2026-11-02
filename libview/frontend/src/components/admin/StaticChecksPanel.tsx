@@ -5,7 +5,6 @@ import type { AdminCheck, AdminCheckStatus } from '../../api/types';
 import { Chip } from '../Chip';
 import { Panel } from '../Panel';
 import {
-  EmptyState,
   ErrorState,
   InlineNotice,
   LoadingState,
@@ -105,7 +104,7 @@ export function StaticChecksPanel({
       ) : null}
       {checks ? (
         checks.length === 0 ? (
-          <EmptyState title="没有检查项" message={emptyMessage} />
+          <p className="form-hint check-empty">{emptyMessage}</p>
         ) : (
           <div className="check-list">
             {checks.map((check) => (

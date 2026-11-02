@@ -1,26 +1,21 @@
 import type { ReactNode } from 'react';
 
-export function Panel({
-  title,
-  eyebrow,
-  actions,
-  children,
-  className = '',
-  id,
-}: {
+interface PanelProps {
   title?: ReactNode;
   eyebrow?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
   id?: string;
-}): JSX.Element {
+}
+
+export function Panel(props: PanelProps): JSX.Element {
+  const { title, actions, children, className = '', id } = props;
   return (
     <section className={`panel ${className}`.trim()} id={id}>
-      {title || eyebrow || actions ? (
+      {title || actions ? (
         <header className="panel__head">
           <div className="panel__titles">
-            {eyebrow ? <div className="eyebrow">{eyebrow}</div> : null}
             {title ? <h2 className="panel__title">{title}</h2> : null}
           </div>
           {actions ? <div className="panel__actions">{actions}</div> : null}
@@ -31,21 +26,18 @@ export function Panel({
   );
 }
 
-export function PageHeader({
-  eyebrow,
-  title,
-  description,
-  actions,
-}: {
-  eyebrow: string;
+interface PageHeaderProps {
+  eyebrow?: string;
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
-}): JSX.Element {
+}
+
+export function PageHeader(props: PageHeaderProps): JSX.Element {
+  const { title, description, actions } = props;
   return (
     <header className="page-header">
       <div>
-        <div className="eyebrow">{eyebrow}</div>
         <h1 className="page-header__title">{title}</h1>
         {description ? (
           <p className="page-header__description">{description}</p>

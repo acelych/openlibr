@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { AppShell } from './components/Layout';
 import { MonitorProvider } from './hooks/useMonitor';
 import { useHashRoute } from './hooks/useHashRoute';
@@ -21,6 +22,10 @@ const queryClient = new QueryClient({
 function RoutedApp(): JSX.Element {
   const route = useHashRoute();
   const version = route.params.get('version');
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [route.page, version]);
 
   let page: JSX.Element;
   switch (route.page) {

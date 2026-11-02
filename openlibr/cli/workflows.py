@@ -13,6 +13,27 @@ from ..workflows.controller import WorkflowController, WorkflowError, WorkflowRe
 from ..workflows.runner import WorkflowResult, WorkflowRunner
 
 
+_PREPARING_COMMIT = "preparing_commit"
+_COMMITTING_KNOWLEDGE = "committing_knowledge"
+_CONFIRMING_COMMIT = "confirming_commit"
+
+
+def _publishFinalizing(
+    run: RunLog | None, phase: str, *, activity, action, counts,
+) -> None:
+    """Publish the real closing phase before its business action starts."""
+    if run is None:
+        return
+    run.publish(
+        "finalizing",
+        activity=activity,
+        action=action,
+        current={"processingStage": phase},
+        progress=counts if isinstance(counts, dict) else {},
+        trigger=phase,
+    )
+
+
 def runAdd(config: Config, request: WorkflowRequest, run: RunLog) -> WorkflowResult:
     return _runUpdate(config, request, run, materials=[Path(path) for path in request.materials])
 
@@ -64,9 +85,21 @@ def _runUpdate(
             "reason": None,
         }
         try:
+            _publishFinalizing(
+                run, _PREPARING_COMMIT,
+                activity=result.activity, action=result.action, counts=result.counts,
+            )
             controller.prepareFinalize(resultPayload)
             finalize = controller.checkpoint()["finalize"]
+            _publishFinalizing(
+                run, _COMMITTING_KNOWLEDGE,
+                activity=result.activity, action=result.action, counts=result.counts,
+            )
             marker = library.finalizeIteration(finalize)
+            _publishFinalizing(
+                run, _CONFIRMING_COMMIT,
+                activity=result.activity, action=result.action, counts=result.counts,
+            )
             controller.recordCommit(marker)
         except LibraryGitError as error:
             return WorkflowResult(
@@ -90,19 +123,30 @@ def _finishCheckpoint(
     result = finalize.get("result") if isinstance(finalize, dict) else None
     if not isinstance(result, dict):
         return WorkflowResult("failed", None, None, reason="Checkpoint has no final result")
+    activity = result.get("activity")
+    action = result.get("action")
+    counts = result.get("counts", {})
     try:
+        _publishFinalizing(
+            run, _COMMITTING_KNOWLEDGE,
+            activity=activity, action=action, counts=counts,
+        )
         marker = library.finalizeIteration(finalize)
+        _publishFinalizing(
+            run, _CONFIRMING_COMMIT,
+            activity=activity, action=action, counts=counts,
+        )
     except LibraryGitError as error:
         return WorkflowResult(
-            "failed", result.get("activity"), result.get("action"),
-            result.get("answer"), result.get("counts", {}), str(error),
+            "failed", activity, action,
+            result.get("answer"), counts, str(error),
         )
     if run is not None:
         marked = {**checkpoint, "commit": {**marker, "committed": True}}
         run.setCheckpoint(marked)
     return WorkflowResult(
-        "succeeded", result.get("activity"), result.get("action"),
-        result.get("answer"), result.get("counts", {}), None,
+        "succeeded", activity, action,
+        result.get("answer"), counts, None,
     )
 
 

@@ -1,9 +1,6 @@
 import {
   Activity,
-  GitBranch,
-  GitCompareArrows,
-  LayoutDashboard,
-  Network,
+  Library,
   Pause,
   Play,
   RefreshCw,
@@ -15,260 +12,292 @@ import type { ReactNode } from 'react';
 import { errorMessage } from '../api/client';
 import { useMonitor } from '../hooks/useMonitor';
 import type { PageKey } from '../lib/routes';
-import {
-  baseName,
-  formatClock,
-  formatDateTime,
-  formatRelative,
-} from '../lib/format';
+import { formatDateTime, formatRelative } from '../lib/format';
 import { livenessLabel, livenessTone } from '../lib/status';
 import { Chip } from './Chip';
 import { InlineNotice } from './States';
+import './Layout.css';
 
 interface NavItem {
   key: PageKey;
   label: string;
-  hint: string;
-  href: string;
-  icon: LucideIcon;
 }
 
-const navItems: NavItem[] = [
+interface NavGroup {
+  key: 'run' | 'knowledge' | 'settings';
+  label: string;
+  href: string;
+  icon: LucideIcon;
+  pages: PageKey[];
+  items: NavItem[];
+}
+
+const navGroups: NavGroup[] = [
   {
-    key: 'overview',
-    label: '总览',
-    hint: '活性与状态',
+    key: 'run',
+    label: '运行',
     href: '#/overview',
-    icon: LayoutDashboard,
-  },
-  {
-    key: 'changes',
-    label: '修改',
-    hint: '差异与基线',
-    href: '#/changes',
-    icon: GitCompareArrows,
+    icon: Activity,
+    pages: ['overview', 'network'],
+    items: [
+      { key: 'overview', label: '运行现场' },
+      { key: 'network', label: '进程与连接' },
+    ],
   },
   {
     key: 'knowledge',
-    label: '知识网络',
-    hint: '标签与经验',
+    label: '知识库',
     href: '#/knowledge',
-    icon: Network,
-  },
-  {
-    key: 'git',
-    label: 'Git 历史',
-    hint: '提交与补丁',
-    href: '#/git',
-    icon: GitBranch,
-  },
-  {
-    key: 'network',
-    label: '网络与进程',
-    hint: 'TCP 与网卡',
-    href: '#/network',
-    icon: Activity,
+    icon: Library,
+    pages: ['knowledge', 'changes', 'git'],
+    items: [
+      { key: 'knowledge', label: '资源浏览' },
+      { key: 'changes', label: '修改' },
+      { key: 'git', label: '版本历史' },
+    ],
   },
   {
     key: 'settings',
-    label: '设置与管理',
-    hint: '配置与知识库',
+    label: '设置',
     href: '#/settings',
     icon: Settings,
+    pages: ['settings'],
+    items: [],
   },
 ];
 
-const pageLabels: Record<PageKey, string> = {
-  overview: '总览',
-  changes: '修改',
-  knowledge: '知识网络',
-  git: 'Git 历史',
-  network: '网络与进程',
-  settings: '设置与管理',
-};
+function groupFor(active: PageKey): NavGroup {
+  return navGroups.find((group) => group.pages.includes(active)) ?? navGroups[0];
+}
 
 function Brand(): JSX.Element {
   return (
-    <a className="brand" href="#/overview" aria-label="LibView 总览">
+    <a className="brand" href="#/overview" aria-label="LibView 运行现场">
       <span className="brand__mark" aria-hidden="true">
         LV
       </span>
       <span className="brand__text">
         <strong>LibView</strong>
-        <small>OpenLibr 监控与管理</small>
+        <small>OpenLibr 监控台</small>
       </span>
     </a>
   );
 }
 
-function Sidebar({ active }: { active: PageKey }): JSX.Element {
-  const { overview } = useMonitor();
-  const source = overview.data?.source;
-
+function PrimaryNav({ active }: { active: PageKey }): JSX.Element {
+  const current = groupFor(active);
   return (
-    <aside className="sidebar">
-      <Brand />
-      <nav className="nav" aria-label="主导航">
-        {navItems.map((item) => {
-          const Icon = item.icon;
+    <nav className="topnav" aria-label="主导航">
+      {navGroups.map((group) => {
+        const Icon = group.icon;
+        const selected = group === current;
+        return (
+          <a
+            key={group.key}
+            href={group.href}
+            className={`topnav__link ${selected ? 'topnav__link--active' : ''}`.trim()}
+            aria-current={selected ? 'page' : undefined}
+          >
+            <Icon size={15} aria-hidden="true" />
+            <span>{group.label}</span>
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
+function SubNav({
+  group,
+  active,
+}: {
+  group: NavGroup;
+  active: PageKey;
+}): JSX.Element | null {
+  if (group.items.length === 0) {
+    return null;
+  }
+  return (
+    <div className="topbar__secondary">
+      <nav className="subnav" aria-label={`${group.label}子导航`}>
+        {group.items.map((item) => {
           const selected = item.key === active;
           return (
             <a
               key={item.key}
-              href={item.href}
-              className={`nav__item ${selected ? 'nav__item--active' : ''}`.trim()}
+              href={`#/${item.key}`}
+              className={`subnav__link ${selected ? 'subnav__link--active' : ''}`.trim()}
               aria-current={selected ? 'page' : undefined}
             >
-              <Icon size={18} aria-hidden="true" />
-              <span className="nav__text">
-                <span className="nav__label">{item.label}</span>
-                <span className="nav__hint">{item.hint}</span>
-              </span>
+              {item.label}
             </a>
           );
         })}
       </nav>
-      <div className="sidebar__foot">
-        <div className="sidebar__source">
-          <span className="sidebar__source-label">配置</span>
-          <code className="mono" title={source?.config ?? undefined}>
-            {source?.config ? baseName(source.config) : '尚未读取'}
-          </code>
-        </div>
-        <div className="sidebar__source">
-          <span className="sidebar__source-label">知识库</span>
-          <code className="mono" title={source?.library ?? undefined}>
-            {source?.library ? baseName(source.library) : '尚未读取'}
-          </code>
-        </div>
-        <p className="sidebar__note">
-          观测默认只读 · 设置页显式管理配置与知识库
-        </p>
-      </div>
-    </aside>
+    </div>
   );
 }
 
 function Topbar({ active }: { active: PageKey }): JSX.Element {
-  const {
-    overview,
-    paused,
-    inFlight,
-    sampleIntervalMs,
-    togglePaused,
-    refreshAll,
-  } = useMonitor();
+  const { overview, paused, togglePaused, refreshAll } = useMonitor();
   const data = overview.data;
   const disconnected = overview.isError;
   const noData = !data;
+  const missing = data?.configuration === 'missing';
+  const invalid = data?.configuration === 'invalid';
   const liveness = data?.liveness;
+  const sampledAt = data?.observedAt;
+  const currentGroup = groupFor(active);
 
-  let sampleTone: 'positive' | 'active' | 'danger' | 'warn' | 'neutral' | 'info' =
+  const observationHealthy =
+    Boolean(data) &&
+    !disconnected &&
+    !invalid &&
+    Boolean(data?.consistent) &&
+    data?.issues.length === 0;
+  const livenessIdleSafe =
+    liveness?.status === 'stopped' ||
+    (liveness?.status === 'unknown' && liveness?.lockHeld !== true);
+  const readyIdle =
+    observationHealthy &&
+    data?.configuration === 'ready' &&
+    data?.run === null &&
+    livenessIdleSafe;
+  const missingIdle = observationHealthy && missing;
+
+  let statusTone: 'positive' | 'active' | 'danger' | 'warn' | 'neutral' | 'info' =
     'neutral';
-  let sampleText = '尚未采样';
-  if (disconnected && noData) {
-    sampleTone = 'danger';
-    sampleText = '服务未连接';
+  let statusText: string | null = null;
+
+  if (noData) {
+    if (disconnected) {
+      statusText = '服务未连接';
+      statusTone = 'danger';
+    } else if (overview.isPending) {
+      statusText = '连接监控服务…';
+      statusTone = 'info';
+    }
   } else if (disconnected) {
-    sampleTone = 'danger';
-    sampleText = '采样中断 · 旧数据';
-  } else if (noData && overview.isPending) {
-    sampleTone = 'info';
-    sampleText = '连接监控服务…';
-  } else if (paused) {
-    sampleTone = 'neutral';
-    sampleText = '轮询已暂停';
-  } else if (overview.isFetching) {
-    sampleTone = 'active';
-    sampleText = '采样中';
-  } else if (data?.configuration === 'missing') {
-    sampleTone = 'neutral';
-    sampleText = '暂无数据';
-  } else if (data) {
-    sampleTone = data.consistent ? 'positive' : 'warn';
-    sampleText = data.consistent
-      ? inFlight
-        ? '实时采样 · 2s'
-        : '实时采样'
-      : '过渡采样';
+    statusText = liveness
+      ? `上次活性 · ${livenessLabel(liveness.status)}`
+      : '服务未连接';
+    statusTone = 'danger';
+  } else if (invalid) {
+    statusText = '配置无效';
+    statusTone = 'danger';
+  } else if (missingIdle) {
+    statusText = null;
+  } else if (readyIdle) {
+    statusText = '未运行';
+    statusTone = 'neutral';
+  } else if (liveness) {
+    const prefix = paused ? '最近' : '当前';
+    statusText = `${prefix}活性 · ${livenessLabel(liveness.status)}`;
+    statusTone = paused ? 'neutral' : livenessTone(liveness.status);
   }
 
-  const sampledAt = data?.observedAt;
-  const intervalText = sampleIntervalMs
-    ? `${Math.round(sampleIntervalMs / 1000)}s 周期`
-    : paused
-      ? '暂停轮询'
-      : '后台不轮询';
+  let sampleText = '尚未采样';
+  let sampleTone = 'neutral';
+  if (disconnected && noData) {
+    sampleText = '未连接';
+    sampleTone = 'danger';
+  } else if (disconnected) {
+    sampleText = `旧快照 · ${formatRelative(sampledAt)}`;
+    sampleTone = 'danger';
+  } else if (noData && overview.isPending) {
+    sampleText = '连接中…';
+  } else if (paused) {
+    sampleText = `已暂停 · ${formatRelative(sampledAt)}`;
+  } else if (overview.isFetching) {
+    sampleText = '采样中';
+    sampleTone = 'active';
+  } else if (missing) {
+    sampleText = data?.consistent ? '已连接' : '过渡采样';
+    sampleTone = data?.consistent ? 'positive' : 'warn';
+  } else if (data) {
+    sampleText = data.consistent ? '实时' : '过渡采样';
+    sampleTone = data.consistent ? 'positive' : 'warn';
+  }
+
+  const showConnectionDot = Boolean(data) && !disconnected && !invalid;
 
   return (
     <header className="topbar">
-      <div className="topbar__left">
-        <span className="topbar__section">{pageLabels[active]}</span>
-        <span className="topbar__config mono" title={data?.source.config ?? undefined}>
-          {data?.source.config ? baseName(data.source.config) : '未配置'}
-        </span>
+      <div className="topbar__primary">
+        <Brand />
+        <PrimaryNav active={active} />
+
+        <div className="topbar__chrome">
+          <div className="chrome-status" aria-live="polite">
+            {showConnectionDot ? (
+              <span
+                className="chrome-connection"
+                role="img"
+                aria-label="监控服务已连接"
+                title="监控服务已连接"
+              />
+            ) : null}
+            {statusText ? (
+              <Chip
+                tone={statusTone}
+                dot
+                pulse={!disconnected && !paused && liveness?.status === 'running'}
+              >
+                {statusText}
+              </Chip>
+            ) : null}
+            {sampleText ? (
+              <span
+                className={`chrome-status__sample chrome-status__sample--${sampleTone}`}
+                title={sampledAt ? formatDateTime(sampledAt) : undefined}
+              >
+                {sampleText}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="topbar__actions">
+            <button
+              type="button"
+              className="button button--ghost button--icon"
+              onClick={togglePaused}
+              aria-pressed={paused}
+              aria-label={paused ? '继续自动轮询' : '暂停自动轮询'}
+              title={paused ? '继续自动轮询' : '暂停自动轮询'}
+            >
+              {paused ? <Play size={16} /> : <Pause size={16} />}
+              <span className="button__label">{paused ? '继续' : '暂停'}</span>
+            </button>
+            <button
+              type="button"
+              className="button button--primary button--icon"
+              onClick={() => void refreshAll()}
+              aria-label="刷新监控数据"
+              title="立即刷新当前页面与总览"
+            >
+              <RefreshCw
+                size={16}
+                className={overview.isFetching ? 'spin' : undefined}
+              />
+              <span className="button__label">刷新</span>
+            </button>
+          </div>
+        </div>
       </div>
 
-      <div className="topbar__right">
-        <div className="topbar__status" aria-live="polite">
-          <Chip
-            tone={data?.configuration === 'missing' ? 'neutral' : liveness ? livenessTone(liveness.status) : 'neutral'}
-            dot
-            pulse={!disconnected && liveness?.status === 'running'}
-          >
-            {data?.configuration === 'missing' ? '暂无 OpenLibr 数据' : (
-              <>{disconnected ? '上次活性' : paused ? '最近活性' : '当前活性'} ·{' '}
-                {liveness ? livenessLabel(liveness.status) : '未知'}</>
-            )}
-          </Chip>
-          <Chip tone={sampleTone}>{sampleText}</Chip>
-        </div>
-
-        <div className="topbar__sample" title={formatDateTime(sampledAt)}>
-          {sampledAt ? (
-            <>
-              <span className="mono">{formatClock(sampledAt)}</span>
-              <span>{formatRelative(sampledAt)}</span>
-            </>
-          ) : (
-            <span>尚无采样时间</span>
-          )}
-          <span className="topbar__interval">{intervalText}</span>
-        </div>
-
-        <div className="topbar__actions">
-          <button
-            type="button"
-            className="button button--ghost button--icon"
-            onClick={togglePaused}
-            aria-pressed={paused}
-            title={paused ? '继续自动轮询' : '暂停自动轮询'}
-          >
-            {paused ? <Play size={16} /> : <Pause size={16} />}
-            <span className="button__label">{paused ? '继续' : '暂停'}</span>
-          </button>
-          <button
-            type="button"
-            className="button button--primary button--icon"
-            onClick={() => void refreshAll()}
-            title="立即刷新当前页面与总览"
-          >
-            <RefreshCw
-              size={16}
-              className={overview.isFetching ? 'spin' : undefined}
-            />
-            <span className="button__label">刷新</span>
-          </button>
-        </div>
-      </div>
+      <SubNav group={currentGroup} active={active} />
     </header>
   );
 }
 
 function StatusBanners(): JSX.Element {
-  const { overview, paused, refreshAll } = useMonitor();
+  const { overview, refreshAll } = useMonitor();
   const data = overview.data;
   const disconnected = overview.isError;
+
+  if (!disconnected && (!data || data.issues.length === 0)) {
+    return <></>;
+  }
 
   return (
     <div className="banners">
@@ -277,13 +306,11 @@ function StatusBanners(): JSX.Element {
           <WifiOff size={18} aria-hidden="true" />
           <div className="banner__body">
             <strong>
-              {data ? 'LibView 监控服务断连' : '无法连接 LibView 监控服务'}
+              {data ? '监控服务断连 · 旧快照' : '无法连接监控服务'}
             </strong>
             <span>
               {errorMessage(overview.error)}
-              {data
-                ? ` 页面保留 ${formatDateTime(data.observedAt)} 的旧快照，已标记为过期，不再视为实时。`
-                : ' 请确认 LibView 后端已在 127.0.0.1:8765 启动。'}
+              {data ? null : ' 请确认 LibView 后端已启动。'}
             </span>
           </div>
           <button
@@ -299,7 +326,7 @@ function StatusBanners(): JSX.Element {
       {data && data.issues.length > 0 ? (
         <InlineNotice
           tone="warn"
-          title="观测提示"
+          title="观测问题"
           icon={<Activity size={17} />}
         >
           <ul className="banner__list">
@@ -307,24 +334,6 @@ function StatusBanners(): JSX.Element {
               <li key={`${index}-${issue}`}>{issue}</li>
             ))}
           </ul>
-        </InlineNotice>
-      ) : null}
-
-      {data && data.consistent === false && data.configuration !== 'invalid' ? (
-        <InlineNotice tone="warn" title="采样过渡">
-          数据来源在本次采样期间发生变化。界面显示最近确认快照，等待下一次采样。
-        </InlineNotice>
-      ) : null}
-
-      {data?.configuration === 'missing' ? (
-        <InlineNotice tone="neutral" title="暂无 OpenLibr 数据">
-          当前没有 OpenLibr 配置或运行记录。配置出现后会自动开始观测，无需重启 LibView。
-        </InlineNotice>
-      ) : null}
-
-      {paused ? (
-        <InlineNotice tone="neutral" title="已暂停自动采样">
-          当前显示暂停前的快照。可点击顶部“刷新”手动取数，或“继续”恢复轮询。
         </InlineNotice>
       ) : null}
     </div>
@@ -340,10 +349,9 @@ export function AppShell({
 }): JSX.Element {
   return (
     <div className="app-shell">
-      <Sidebar active={active} />
       <div className="app-frame">
         <Topbar active={active} />
-        <main className="app-content">
+        <main className="app-content" data-workspace={active}>
           <StatusBanners />
           {children}
         </main>

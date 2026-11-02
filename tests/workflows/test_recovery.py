@@ -120,7 +120,7 @@ def test_crash_between_the_two_jsonl_writes_rolls_forward_once(tmp_path, monkeyp
     # The receipt is part of the desired checkpoint: replaying the consumed
     # task returns the old result and does not create factual-2.
     replay = recovered.submit({"facts": [FACT]}, task.taskId)
-    assert replay.text == f"事实已创建：{factId}"
+    assert replay.text == f"已创建 1 条事实：《T》（{factId}）。"
     assert len(recoveredLibrary.graph.getExperiences()) == 1
 
 
@@ -161,7 +161,7 @@ def test_knowledge_written_but_checkpoint_transition_missing_is_not_double_appli
     )
     assert len(recoveredLibrary.graph.getExperiences()) == 1
     assert recoveredLibrary.graph.getExperience(factId).title == "T"
-    assert recovered.submit({"facts": [FACT]}, task.taskId).text == f"事实已创建：{factId}"
+    assert recovered.submit({"facts": [FACT]}, task.taskId).text == f"已创建 1 条事实：《T》（{factId}）。"
     assert len(recoveredLibrary.graph.getExperiences()) == 1
 
 
@@ -352,7 +352,8 @@ def test_recovery_resumes_the_same_queue_and_task_ids_without_rechecking(tmp_pat
     assert recovered.counts()["scopeIteration"] == 1
     assert recovered.task().taskId == nextTask.taskId
     assert recovered.task().itemId == "e2"
-    assert recovered.submit(payload, first.taskId).text == "当前判断已消费。"
+    replay = recovered.submit(payload, first.taskId)
+    assert "已检查 e1" in replay.text and "新增待查" in replay.text
     assert recovered.counts()["checkedFactCount"] == 1
     recovered.submit({"questionTags": []}, recovered.task().taskId)
     assert recovered.counts()["checkedFactCount"] == 2

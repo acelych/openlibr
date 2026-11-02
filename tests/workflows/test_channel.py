@@ -106,7 +106,7 @@ def test_replayed_http_submission_returns_cached_next_task_not_current_task(tmp_
             "taskId": first["task"]["taskId"],
         })
         firstReceipt = firstResponse["receipt"]
-        assert "当前判断已消费" in firstReceipt["text"]
+        assert "已检查" in firstReceipt["text"] and "新增待查" in firstReceipt["text"]
         assert firstReceipt["nextTask"]["action"] == "judge_current"
         second = call(environment, "/task")
         assert second["task"]["taskId"] == firstReceipt["nextTask"]["taskId"]
@@ -474,7 +474,7 @@ def test_observed_submit_callback_failure_signals_fatal_without_cancelling_valid
     controller = askController(tmp_path)
 
     class FaultingObserver:
-        def consumed(self, task):
+        def consumed(self, task, result):
             raise OSError("run records are no longer writable")
 
     stop = Event()

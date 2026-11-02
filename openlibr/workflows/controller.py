@@ -1241,7 +1241,8 @@ class WorkflowController:
         self._action = "tag_fact"
         self._setNextTagFact()
         return SubmissionResult(
-            "事实已创建：" + ", ".join(created),
+            f"已创建 {len(created)} 条事实："
+            f"{'、'.join(self._experienceLabel(expId) for expId in created)}。",
             nextTask=self._task,
         )
 
@@ -1257,14 +1258,26 @@ class WorkflowController:
             lambda name: self.library.graph.resolveTagName(name, pending),
         )
         self._mutate(lambda: self.library.graph.updateTagAssociations(expId, [], connect, []))
+        label = self._experienceLabel(expId)
+        tags = list(dict.fromkeys(
+            association.tag.name for association in connect
+        ))
+        if tags:
+            summary = f"已为 {label} 应用暂定标签：{'、'.join(tags)}。"
+        else:
+            retained = list(dict.fromkeys(
+                association.tag.name
+                for association in self.library.graph.getExperience(expId).tagAssociations
+            ))
+            if retained:
+                summary = f"已确认 {label} 保留原有暂定标签：{'、'.join(retained)}。"
+            else:
+                summary = f"已确认 {label} 暂无暂定标签。"
         self._setNextTagFact()
         if self._task is None:
             self._stateComplete = True
-            return SubmissionResult("初始化经验工作完成。", stateComplete=True)
-        return SubmissionResult(
-            "暂定标签已应用。",
-            nextTask=self._task,
-        )
+            return SubmissionResult(summary, stateComplete=True)
+        return SubmissionResult(summary, nextTask=self._task)
 
     def _beginQuestion(self) -> None:
         self._action = "judge_current"
@@ -1306,7 +1319,11 @@ class WorkflowController:
         current = task.itemId
         assert current is not None
         self._checked.add(current)
+        submittedTags: list[str] = []
+        added = 0
         for tag, reason in parsed:
+            if tag not in submittedTags:
+                submittedTags.append(tag)
             self._markedReasons.setdefault(tag, []).append(reason)
             if tag in self._markedSet:
                 continue
@@ -1325,6 +1342,15 @@ class WorkflowController:
                     continue
                 self._pending.append(expId)
                 self._pendingMembers.add(expId)
+                added += 1
+        label = self._experienceLabel(current)
+        if submittedTags:
+            summary = (
+                f"已检查 {label}，标记问题标签：{'、'.join(submittedTags)}；"
+                f"新增待查 {added} 条事实"
+            )
+        else:
+            summary = f"已检查 {label}，未标记问题标签；新增待查 {added} 条事实"
         if self._pending:
             nextId = self._pending.popleft()
             self._pendingMembers.discard(nextId)
@@ -1334,12 +1360,14 @@ class WorkflowController:
                 {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
             )
             return SubmissionResult(
-                "当前判断已消费。",
+                f"{summary}。",
                 nextTask=self._task,
             )
         self._stateComplete = True
         self._task = None
-        return SubmissionResult("本轮经验质疑完成，所有待查事实均已检查。", stateComplete=True)
+        return SubmissionResult(
+            f"{summary}，待查队列已清空。", stateComplete=True,
+        )
 
     def _reorganize(self, payload: dict) -> SubmissionResult:
         noChange = payload.get("noChange")
@@ -1361,10 +1389,19 @@ class WorkflowController:
         else:
             raise ValueError("reorganize_tags 需要 noChange 或 changes")
         scopeTags = self._scopeTagNames()
-        if changes:
+        changedIds = (
             self._applyChanges(
                 changes, FactualExperience, allowedIds=self._affectedFacts
             )
+            if changes else []
+        )
+        if changedIds:
+            summary = (
+                f"已对 {len(changedIds)} 个经验应用标签重组："
+                f"{'、'.join(self._experienceLabel(expId) for expId in changedIds)}。"
+            )
+        else:
+            summary = "已确认标签组织保持不变，无需重组。"
         scopeTags |= self._scopeTagNames()
         self._derivedScope = self._collectRelatedDerived(scopeTags)
         self._derivedVisible = True
@@ -1379,10 +1416,7 @@ class WorkflowController:
             },
             self._scopeDetails(derived=True),
         )
-        return SubmissionResult(
-            "标签重组已应用；派生读取已开放。",
-            nextTask=self._task,
-        )
+        return SubmissionResult(summary, nextTask=self._task)
 
     def _editDerived(self, payload: dict) -> SubmissionResult:
         if set(payload) - {"create", "update", "delete"}:
@@ -1460,6 +1494,14 @@ class WorkflowController:
                 submittedIds.add(expId)
             preparedCreates.append((expId, content))
 
+        deletedLabels = {expId: self._experienceLabel(expId) for expId in deletedIds}
+        updateOrder = list(dict.fromkeys(expId for expId, _ in preparedUpdates))
+        beforeEditable = {}
+        for expId in updateOrder:
+            experience = graph.getExperience(expId)
+            beforeEditable[expId] = {
+                field: getattr(experience, field) for field in experience.editableFields
+            }
         createdIds: list[str] = []
 
         def apply():
@@ -1475,32 +1517,64 @@ class WorkflowController:
         self._mutate(apply)
         self._derivedScope.difference_update(deletedSet)
         self._derivedScope.update(createdIds)
+        updatedIds = [
+            expId for expId in updateOrder
+            if any(
+                getattr(graph.getExperience(expId), field) != value
+                for field, value in beforeEditable[expId].items()
+            )
+        ]
+        parts: list[str] = []
+        if createdIds:
+            parts.append(
+                f"新建 {len(createdIds)} 条派生："
+                f"{'、'.join(self._experienceLabel(expId) for expId in createdIds)}"
+            )
+        if updatedIds:
+            parts.append(
+                f"修改 {len(updatedIds)} 条派生："
+                f"{'、'.join(self._experienceLabel(expId) for expId in updatedIds)}"
+            )
+        if deletedIds:
+            parts.append(
+                f"删除 {len(deletedIds)} 条派生："
+                f"{'、'.join(deletedLabels[expId] for expId in deletedIds)}"
+            )
+        summary = "；".join(parts) + "。" if parts else "未修改派生经验。"
         self._stateComplete = True
         self._task = None
-        return SubmissionResult("先验知识重组工作完成。", stateComplete=True)
+        return SubmissionResult(summary, stateComplete=True)
 
     def _tagChanges(self, payload: dict, expectedType, *, phase: str | None = None, complete: bool = False) -> SubmissionResult:
         if set(payload) != {"changes"} or not isinstance(payload["changes"], list):
             raise ValueError("提交必须是只含 changes 数组的对象")
         if expectedType is DerivedExperience:
             allowed = self._derivedScope
+            noun = "派生"
         else:
             allowed = self._affectedFacts
-        self._applyChanges(payload["changes"], expectedType, allowedIds=allowed)
+            noun = "事实"
+        changedIds = self._applyChanges(
+            payload["changes"], expectedType, allowedIds=allowed
+        )
+        if changedIds:
+            summary = (
+                f"已为 {len(changedIds)} 个{noun}经验应用标签关联变更："
+                f"{'、'.join(self._experienceLabel(expId) for expId in changedIds)}。"
+            )
+        else:
+            summary = f"未修改{noun}标签关联。"
         if complete:
             self._stateComplete = True
             self._task = None
-            return SubmissionResult("经验再标签化工作完成。", stateComplete=True)
+            return SubmissionResult(summary, stateComplete=True)
         self._action = phase or "tag_facts"
         self._task = self._newTask(
             "tag_facts", None,
             {"changes": [{"expId": "factual-example", "detach": [], "connect": [], "revise": []}]},
             self._scopeDetails(),
         )
-        return SubmissionResult(
-            "派生关联已应用。",
-            nextTask=self._task,
-        )
+        return SubmissionResult(summary, nextTask=self._task)
 
     def _editDescriptions(self, payload: dict) -> SubmissionResult:
         if set(payload) != {"changes"} or not isinstance(payload["changes"], list):
@@ -1528,14 +1602,36 @@ class WorkflowController:
                 raise ValueError("patch 的值必须是字符串")
             prepared.append((expId, patch))
 
+        changeOrder = list(dict.fromkeys(expId for expId, _ in prepared))
+        beforeEditable = {}
+        for expId in changeOrder:
+            experience = graph.getExperience(expId)
+            beforeEditable[expId] = {
+                field: getattr(experience, field) for field in experience.editableFields
+            }
+
         def apply():
             for expId, patch in prepared:
                 graph.updateExperience(expId, patch)
 
         self._mutate(apply)
+        changedIds = [
+            expId for expId in changeOrder
+            if any(
+                getattr(graph.getExperience(expId), field) != value
+                for field, value in beforeEditable[expId].items()
+            )
+        ]
+        if changedIds:
+            summary = (
+                f"已应用 {len(changedIds)} 条事实描述变更："
+                f"{'、'.join(self._experienceLabel(expId) for expId in changedIds)}。"
+            )
+        else:
+            summary = "未修改事实描述。"
         self._stateComplete = True
         self._task = None
-        return SubmissionResult("事实描述维护工作完成。", stateComplete=True)
+        return SubmissionResult(summary, stateComplete=True)
 
     def _compose(self, payload: dict) -> SubmissionResult:
         if set(payload) != {"abstract", "reference"}:
@@ -1566,7 +1662,9 @@ class WorkflowController:
         self._activity, self._action = ANSWER, "compose_answer"
         self._stateComplete = True
         self._task = None
-        return SubmissionResult("检索任务完成。", stateComplete=True)
+        return SubmissionResult(
+            f"已形成回答，引用 {len(parsed)} 条经验。", stateComplete=True,
+        )
 
     # ----------------------------------------------------------- read queries
     def query(self, steps: list[dict]) -> dict:
@@ -1804,6 +1902,16 @@ class WorkflowController:
         return True
 
     # -------------------------------------------------------------- utilities
+    def _experienceLabel(self, expId: str) -> str:
+        try:
+            experience = self.library.graph.getExperience(expId)
+        except KeyError:
+            return expId
+        title = getattr(experience, "title", None)
+        if isinstance(title, str) and title:
+            return f"《{title}》（{expId}）"
+        return expId
+
     def _setNextTagFact(self) -> None:
         if not self._entryQueue:
             self._task = None
@@ -1816,7 +1924,7 @@ class WorkflowController:
             ]},
         )
 
-    def _applyChanges(self, changes: list, expectedType, *, allowedIds: set[str] | None = None) -> None:
+    def _applyChanges(self, changes: list, expectedType, *, allowedIds: set[str] | None = None) -> list[str]:
         graph = self.library.graph
         prepared: list[tuple[str, list[str], list, list]] = []
         connectedByExp: dict[str, set[str]] = {}
@@ -1860,11 +1968,27 @@ class WorkflowController:
             current.update(item.tag.name for item in connect)
             prepared.append((expId, detach, connect, revise))
 
+        changeOrder = list(dict.fromkeys(expId for expId, *_ in prepared))
+
+        def associationState(expId: str):
+            return tuple(
+                (association.tag.id, association.relation, association.reason)
+                for association in graph.getExperience(expId).tagAssociations
+            )
+
+        beforeAssociations = {
+            expId: associationState(expId) for expId in changeOrder
+        }
+
         def apply():
             for expId, detach, connect, revise in prepared:
                 graph.updateTagAssociations(expId, detach, connect, revise)
 
         self._mutate(apply)
+        return [
+            expId for expId in changeOrder
+            if beforeAssociations[expId] != associationState(expId)
+        ]
 
     def _mutate(self, callback) -> None:
         callback()

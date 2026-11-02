@@ -3,12 +3,15 @@ import {
   actionLabel,
   changeLabel,
   changeTone,
+  closingStageShortLabel,
+  isClosingProcessingStage,
   isInlineOperation,
   isRunInFlight,
   kindLabel,
   livenessTone,
   networkStatusLabel,
   operationLabel,
+  processingStageLabel,
   runStatusLabel,
   runStatusTone,
   stageStatusLabel,
@@ -23,8 +26,21 @@ describe('run and stage display state', () => {
     expect(runStatusTone('finalizing')).toBe('info');
     expect(runStatusTone('unknown-value')).toBe('neutral');
     expect(runStatusLabel('incomplete')).toBe('未完成');
+    expect(runStatusLabel('finalizing')).toBe('收尾中');
     expect(runStatusLabel('mystery')).toBe('mystery');
     expect(runStatusLabel(null)).toBe('未知');
+  });
+
+  it('translates the three real closing phases without inventing others', () => {
+    expect(processingStageLabel('preparing_commit')).toBe('准备提交');
+    expect(processingStageLabel('committing_knowledge')).toBe('提交知识库');
+    expect(processingStageLabel('confirming_commit')).toBe('确认版本');
+    expect(processingStageLabel('waiting_agent')).toBeNull();
+    expect(processingStageLabel(null)).toBeNull();
+    expect(closingStageShortLabel('committing_knowledge')).toBe('提交中');
+    expect(closingStageShortLabel('waiting_agent')).toBeNull();
+    expect(isClosingProcessingStage('confirming_commit')).toBe(true);
+    expect(isClosingProcessingStage('waiting_agent')).toBe(false);
   });
 
   it('only considers known in-flight statuses active', () => {
@@ -48,6 +64,7 @@ describe('run and stage display state', () => {
     expect(actionLabel('prepare_input')).toBe('整理输入');
     expect(actionLabel('judge_current')).toBe('判断当前经验');
     expect(actionLabel('edit_description')).toBe('维护事实描述');
+    expect(actionLabel('assembling')).toBe('装配上下文');
     expect(actionLabel('future_action')).toBe('future_action');
     expect(actionLabel(null)).toBe('—');
   });

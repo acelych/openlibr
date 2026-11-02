@@ -365,7 +365,10 @@ sequenceDiagram
     end
     R-->>U: WorkflowResult
     opt WorkflowResult 表示整轮成功
-        U->>U: 核验或创建 Git 版本，再清理 checkpoint
+        U->>U: 发布 finalizing / preparing_commit，再固定收尾 checkpoint
+        U->>U: 发布 committing_knowledge，再核验或创建 Git 版本
+        U->>U: 发布 confirming_commit，再登记版本凭据
+        U->>U: 版本确认后发布成功，再清理 checkpoint
     end
 ```
 
@@ -410,6 +413,8 @@ task --get 选择新任务并更新绑定；同一任务或完成状态 GET 保�
 
 task 路由即时校验、消费并返回后续工作；seek／hist／trace 的整条只读链只发一次请求。服务端重新校验类型、参数与请求时当前权限，实际领域实例在服务端段间传递，channel 只编码末端结果。缓存为 SubmissionResult 实例，不是 YAML 或 JSON 展示缓存；终端统一渲染。
 
+runner 在首次成功消费后以 `workflow_work_completed` 记录既有 SubmissionResult.text 的实际业务结果，归属消费前任务而非下一任务；仅保留短标题、资源定位、实际改动与质疑计数，不复制完整提交、正文或证据。状态完成事件 `workflow_state_completed` 在 confirmStateEnd 成功发布后写入，持久化失败不记完成，重复回执不重复记工作。必要业务记录不受普通日志等级过滤，也不成为新的提交回执或控制流依据。
+
 checkpoint 在 state.json，同时包含观测和恢复数据。请求 key 含普通材料文件的相对 path、size、sha256，同路径内容变化也拒绝恢复。knowledge 是最近确认持久化的三份 JSONL 原文；reservedResourceIds 保存历史及本轮未提交删除的完整非 live 集合。运行时外部改写不能成为新基线。
 
 安装前 journal 失败回滚当前提交；知识安装失败或安装后的 checkpoint 发布失败使本进程 faulted，task、查询及旧回执重放均阻断，只有新进程恢复才能继续。confirmStateEnd／advanceState／prepareFinalize／recordCommit 等纯 checkpoint 写点失败恢复写前内存，不安装知识、不进入 faulted。
@@ -417,6 +422,8 @@ checkpoint 在 state.json，同时包含观测和恢复数据。请求 key 含�
 恢复验证 checkpointDigest、请求和材料、知识基线，以及 activity／action／task、stateComplete、finished、derivedVisible、reservedResourceIds 的跨字段一致性。断损、外部编辑或不同请求不覆盖、不抹掉现场。knowledge 的解析和 id 提取只调用 KnowledgeLibrary.parseContents／resourceIds 及图公开方法。
 
 当前 controller、runner、channel、storage 和 CLI 已实现这些业务职责；三 JSONL 跨文件原子事务仍未实现。成功后 Git 只跟踪 tag.jsonl、fact.jsonl、deriv.jsonl，有变化提交一次，无变化不空提交；恢复按 Git clean／filter 后 blob oid 核验已有版本，支持 autocrlf 和 gitattributes。提交失败只补提交，已提交未清理的现场不重复造提交。完整字段和转换见 DESIGN 3.7、8。
+
+CLI 的正常及恢复收尾使用同一状态发布入口：实际动作前发布 `finalizing` 与 `current.processingStage`，正常路径为 preparing_commit／committing_knowledge／confirming_commit，已有 finalize checkpoint 的恢复路径为 committing_knowledge／confirming_commit。后者从已校验请求的 finalize.result 取得最后业务位置和计数，不虚构初始化任务。发布失败不执行随后动作；提交或确认失败保留实际 phase 与 checkpoint。该元数据不传入已结束 Agent，不更改业务 activity／action 或知识读取权限。
 
 ### 4.7 只读查询的 `@` 对象管道与历史视图
 

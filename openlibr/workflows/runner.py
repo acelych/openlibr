@@ -63,6 +63,7 @@ class WorkflowRunner:
                     if result.status != "succeeded":
                         return self._failure(result.status)
                     self.controller.confirmStateEnd()
+                    self._recordStateCompleted(run)
                 if not self.controller.advanceState():
                     break
                 if observer is not None:
@@ -80,6 +81,7 @@ class WorkflowRunner:
                 return self._failure(result.status)
             if self.controller.stateComplete:
                 self.controller.confirmStateEnd()
+                self._recordStateCompleted(run)
             elif not self.controller.finished:
                 return self._incomplete("Agent 正常结束，但当前状态没有完成记录")
         return WorkflowResult(
@@ -140,6 +142,17 @@ class WorkflowRunner:
                     submitted=result.submitted, complete=result.complete,
                 )
         return result, fatal
+
+    def _recordStateCompleted(self, run: RunLog | None) -> None:
+        if run is None:
+            return
+        run.logger(__name__).info(
+            "本状态工作已完成",
+            extra={"event": "workflow_state_completed", "data": {
+                "activity": self.controller.activity,
+                "action": self.controller.action,
+            }, "required": True},
+        )
 
     def _pythonPath(self) -> str:
         if self.pythonPath is not None:
@@ -262,7 +275,7 @@ class _ObservedController:
         result = self._controller.submit(payload, taskId)
         if task is not None and taskId == task.taskId:
             try:
-                self._observer.consumed(task)
+                self._observer.consumed(task, result)
             except BaseException:
                 if self._cancellation is not None:
                     self._cancellation.set()
@@ -305,13 +318,21 @@ class _RunObserver:
         self._invocationId = None
         self.publish("state_advanced")
 
-    def consumed(self, task) -> None:
+    def consumed(self, task, result) -> None:
         if task.taskId == self._lastTaskId:
             return
         self._lastTaskId = task.taskId
         self.publish(
             "task_consumed", lastTaskId=task.taskId, lastItemId=task.itemId,
             itemConsumed=self.controller.task() is None,
+        )
+        self.run.logger(__name__, invocationId=self._invocationId).info(
+            result.text,
+            extra={"event": "workflow_work_completed", "data": {
+                "activity": task.activity,
+                "action": task.action,
+                "itemId": task.itemId,
+            }, "required": True},
         )
 
     def publish(

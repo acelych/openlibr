@@ -17,6 +17,31 @@ from openlibr.logging import RunCheckpointConflict, RunLog
 
 
 TERMINAL_STATUSES = {"succeeded", "incomplete", "failed", "cancelled"}
+WORK_COMPLETED_EVENT = "workflow_work_completed"
+STATE_COMPLETED_EVENT = "workflow_state_completed"
+CLOSING_TRIGGERS = {
+    "preparing_commit": "准备提交知识库",
+    "committing_knowledge": "提交知识库",
+    "confirming_commit": "确认提交",
+}
+CLOSING_FAILURES = {
+    "preparing_commit": "准备提交失败",
+    "committing_knowledge": "提交知识库失败",
+    "confirming_commit": "确认版本失败",
+}
+CHAT_TRIGGERS = {
+    "request_received": "开始装配会话上下文",
+    "invocation_prepared": "开始执行会话",
+    "invocation_finished": "已收到执行结果",
+}
+TERMINAL_MESSAGES = {
+    "succeeded": "更新完成",
+    "failed": "运行失败",
+    "cancelled": "已取消",
+    "incomplete": "未完成",
+}
+FALLBACK_TASK_MESSAGE = "已处理一项工作"
+UNKNOWN_TERMINAL_MESSAGE = "运行结束"
 STAGES = (
     {
         "id": "initialize_experience",
@@ -662,10 +687,23 @@ class RunReader:
             itemId = current.get("itemId") if isinstance(current.get("itemId"), str) else None
             if itemId is None and isinstance(current.get("lastItemId"), str):
                 itemId = current.get("lastItemId")
+        trigger = data.get("trigger") if isinstance(data.get("trigger"), str) else None
+        if trigger == "task_consumed":
+            source = data.get("from")
+            source = source if isinstance(source, dict) else {}
+            if isinstance(source.get("activity"), str):
+                activity = source["activity"]
+            if isinstance(source.get("action"), str):
+                action = source["action"]
+            if isinstance(current, dict) and "lastItemId" in current:
+                lastItemId = current.get("lastItemId")
+                itemId = lastItemId if isinstance(lastItemId, str) else None
+            elif isinstance(current, dict) and "lastTaskId" in current:
+                itemId = None
         return {
             "timestamp": record.get("timestamp") if isinstance(record.get("timestamp"), str) else None,
             "event": event,
-            "trigger": data.get("trigger") if isinstance(data.get("trigger"), str) else None,
+            "trigger": trigger,
             "activity": activity,
             "action": action,
             "itemId": itemId,
@@ -674,16 +712,99 @@ class RunReader:
             "message": record.get("message") if isinstance(record.get("message"), str) else "",
         }
 
-    def events(self, index: _LogIndex | None, limit: int = 100) -> list[dict]:
+    @staticmethod
+    def _workKey(event: dict) -> tuple:
+        return (
+            event.get("invocationId"),
+            event.get("activity"),
+            event.get("action"),
+            event.get("itemId"),
+        )
+
+    @staticmethod
+    def _runFinishedMessage(record: dict) -> str:
+        data = record.get("data")
+        data = data if isinstance(data, dict) else {}
+        target = data.get("to")
+        target = target if isinstance(target, dict) else {}
+        current = data.get("current")
+        current = current if isinstance(current, dict) else {}
+        status = target.get("status")
+        activity = target.get("activity")
+        if status == "succeeded":
+            if activity == "chat":
+                return "会话已完成"
+            if activity == "answer_question":
+                return "回答已完成"
+            return "更新完成"
+        if status == "failed":
+            phase = current.get("processingStage")
+            if phase in CLOSING_FAILURES:
+                return CLOSING_FAILURES[phase]
+            return "运行失败"
+        return TERMINAL_MESSAGES.get(status, UNKNOWN_TERMINAL_MESSAGE)
+
+    def _projectWorkEvent(
+        self, record: dict, event: dict, summaries: dict[tuple, int],
+    ) -> dict | None:
+        """Project one log record to a business-facing work record, or None.
+
+        Technical checkpoints, Agent invocation bookkeeping and state changes
+        without a business trigger are excluded. Older logs that only contain
+        ``task_consumed`` keep a limited generic entry unless the same task has
+        a real business summary.
+        """
+        name = event.get("event")
+        trigger = event.get("trigger")
+        if name == WORK_COMPLETED_EVENT:
+            key = self._workKey(event)
+            summaries[key] = summaries.get(key, 0) + 1
+            return event
+        if name == STATE_COMPLETED_EVENT:
+            summary = dict(event)
+            summary["message"] = "本状态工作已完成"
+            return summary
+        if name == "run_finished":
+            summary = dict(event)
+            summary["message"] = self._runFinishedMessage(record)
+            return summary
+        if name == "state_changed" and event.get("activity") == "chat" and trigger in CHAT_TRIGGERS:
+            summary = dict(event)
+            summary["message"] = CHAT_TRIGGERS[trigger]
+            return summary
+        if name == "state_changed" and trigger in CLOSING_TRIGGERS:
+            summary = dict(event)
+            summary["message"] = CLOSING_TRIGGERS[trigger]
+            return summary
+        if name == "state_changed" and trigger == "task_consumed":
+            key = self._workKey(event)
+            remaining = summaries.get(key, 0)
+            if remaining:
+                summaries[key] = remaining - 1
+                return None
+            summary = dict(event)
+            summary["message"] = FALLBACK_TASK_MESSAGE
+            return summary
+        return None
+
+    def events(
+        self, index: _LogIndex | None, limit: int = 100, *, workOnly: bool = False,
+    ) -> list[dict]:
         if index is None:
             return []
         projected = []
+        summaries: dict[tuple, int] = {}
         for record in reversed(index.events):
             event = self._projectEvent(record)
-            if event is not None:
-                projected.append(event)
-                if len(projected) >= limit:
-                    break
+            if event is None:
+                continue
+            if workOnly:
+                event = self._projectWorkEvent(record, event, summaries)
+                if event is None:
+                    continue
+            projected.append(event)
+            if len(projected) >= limit:
+                break
         return projected
 
     def latestRun(self, binding: ConfigBinding, state: StateObservation) -> dict | None:

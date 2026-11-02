@@ -431,3 +431,71 @@ def test_graph_pages_accumulate_all_nodes_and_edges_without_loss(tmp_path):
     assert seenNodes == expectedNodes
     assert len(accumulatedLinks) == len(expectedEdges)
     assert set(accumulatedLinks) == expectedEdges
+
+
+def _writeWorkLog(config, records):
+    logs = config.getPath("logs")
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / "20260104T000000.000000Z.log"
+    lines = []
+    for index, record in enumerate(records, start=1):
+        event, data, *rest = record
+        lines.append(json.dumps({
+            "timestamp": f"2026-01-04T00:00:{index:02d}.000Z",
+            "level": "INFO", "owner": "fixture",
+            "message": rest[0] if rest else "Run state published",
+            "event": event, "runId": "run-work", "invocationId": "invocation-work",
+            "seq": index, "data": data,
+        }, ensure_ascii=False) + "\n")
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def test_monitor_endpoints_return_business_events_only(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    config = writeConfig(tmp_path, library)
+    technical = [
+        ("state_changed", {
+            "from": {"status": "running", "activity": "edit_facts", "action": "edit_description"},
+            "to": {"status": "running", "activity": "edit_facts", "action": "edit_description"},
+            "trigger": "checkpoint_updated", "current": {}, "progress": {},
+        })
+        for _ in range(30)
+    ]
+    records = [
+        *technical,
+        ("state_changed", {
+            "from": {"status": "running", "activity": "edit_facts", "action": "edit_description"},
+            "to": {"status": "running", "activity": "edit_facts", "action": "edit_description"},
+            "trigger": "task_consumed", "progress": {},
+            "current": {"lastTaskId": "task-1", "lastItemId": "exp-a"},
+        }),
+        ("workflow_work_completed", {
+            "activity": "edit_facts", "action": "edit_description", "itemId": "exp-a",
+        }, "已更新事实 A"),
+        ("workflow_state_completed", {
+            "activity": "edit_facts", "action": "edit_description",
+        }),
+        ("run_finished", {
+            "from": {"status": "running", "activity": "edit_facts", "action": "edit_description"},
+            "to": {"status": "succeeded", "activity": "edit_facts", "action": "edit_description"},
+            "trigger": "scope_closed",
+            "current": {"processingStage": "confirming_commit"}, "progress": {}, "reason": None,
+        }),
+    ]
+    _writeWorkLog(config, records)
+    client = TestClient(create_app(config.configFile))
+
+    overview = client.get("/api/overview").json()
+    events = overview["events"]
+    assert [event["event"] for event in events] == [
+        "run_finished", "workflow_state_completed", "workflow_work_completed",
+    ]
+    assert all(event["message"] != "Run state published" for event in events)
+    assert not any(event["trigger"] == "task_consumed" for event in events)
+
+    detail = client.get(f"/api/runs/{overview['run']['runId']}").json()
+    assert [event["event"] for event in detail["events"]] == [
+        "run_finished", "workflow_state_completed", "workflow_work_completed",
+    ]
+    assert not any(event["trigger"] == "checkpoint_updated" for event in detail["events"])

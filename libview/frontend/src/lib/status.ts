@@ -18,7 +18,7 @@ export type Tone =
 const runStatusLabels: Record<string, string> = {
   initializing: '初始化中',
   running: '运行中',
-  finalizing: '提交收尾',
+  finalizing: '收尾中',
   succeeded: '已成功',
   incomplete: '未完成',
   failed: '已失败',
@@ -59,6 +59,42 @@ export function isRunInFlight(runStatus: string | null | undefined): boolean {
     runStatus === 'initializing' ||
     runStatus === 'finalizing'
   );
+}
+
+const processingStageLabels: Record<string, string> = {
+  preparing_commit: '准备提交',
+  committing_knowledge: '提交知识库',
+  confirming_commit: '确认版本',
+};
+
+const closingStageShortLabels: Record<string, string> = {
+  preparing_commit: '准备提交',
+  committing_knowledge: '提交中',
+  confirming_commit: '确认版本',
+};
+
+export function processingStageLabel(
+  stage: string | null | undefined,
+): string | null {
+  if (!stage) {
+    return null;
+  }
+  return processingStageLabels[stage] ?? null;
+}
+
+export function closingStageShortLabel(
+  stage: string | null | undefined,
+): string | null {
+  if (!stage) {
+    return null;
+  }
+  return closingStageShortLabels[stage] ?? null;
+}
+
+export function isClosingProcessingStage(
+  stage: string | null | undefined,
+): boolean {
+  return Boolean(stage && stage in processingStageLabels);
 }
 
 const stageStatusLabels: Record<StageStatus, string> = {
@@ -199,6 +235,9 @@ const actionLabels: Record<string, string> = {
   tag_facts: '判定事实标签',
   edit_description: '维护事实描述',
   compose_answer: '撰写回答',
+  assembling: '装配上下文',
+  executing: '执行中',
+  result_received: '已收到结果',
 };
 
 export function actionLabel(action: string | null | undefined): string {

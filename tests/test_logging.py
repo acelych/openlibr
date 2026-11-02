@@ -116,6 +116,39 @@ def test_logging_levels_module_ownership_and_explicit_thread_binding(tmp_path):
     assert len([line for line in lines if line["invocationId"] == "thread-invocation"]) == 80
 
 
+def test_required_events_survive_error_level_while_ordinary_info_stays_filtered(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({"logging": {"level": "ERROR"}})
+    with RunLog.open(config, "test") as run:
+        logger = run.logger("openlibr.worker")
+        logger.info("ordinary diagnostic", extra={"event": "ordinary_info"})
+        logger.info("business work", extra={
+            "event": "workflow_work_completed", "data": {}, "required": True,
+        })
+        run.finish("succeeded")
+    lines = records(run)
+    assert any(line["event"] == "workflow_work_completed" for line in lines)
+    assert not any(line["event"] == "ordinary_info" for line in lines)
+
+
+def test_required_event_write_failure_stops_instead_of_reporting_success(tmp_path, capsys):
+    class BrokenStream:
+        def __init__(self, stream):
+            self.stream = stream
+        def write(self, text):
+            raise OSError("private native output")
+        def close(self):
+            self.stream.close()
+    with pytest.raises(RunLogError):
+        with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
+            run._stream = BrokenStream(run._stream)
+            run.logger("openlibr.worker").info("business work", extra={
+                "event": "workflow_work_completed", "data": {}, "required": True,
+            })
+    assert run.state["status"] != "succeeded"
+    assert "private native output" not in capsys.readouterr().err
+
+
 def test_invalid_transitions_and_payloads_never_publish_and_new_work_replaces_old(tmp_path):
     with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
         before = run.state
@@ -136,6 +169,33 @@ def test_invalid_transitions_and_payloads_never_publish_and_new_work_replaces_ol
         run.finish("incomplete")
         with pytest.raises(ValueError, match="transition"):
             run.publish("running", trigger="too_late")
+
+
+def test_finalizing_phases_update_metadata_but_never_return_to_running(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    with RunLog.open(config, "add") as run:
+        run.publish(
+            "running", activity="edit_facts", action="edit_description",
+            current={"processingStage": "waiting_agent"},
+            progress={"checkedFactCount": 1}, trigger="waiting_agent",
+        )
+        for phase in ("preparing_commit", "committing_knowledge", "confirming_commit"):
+            run.publish(
+                "finalizing", activity="edit_facts", action="edit_description",
+                current={"processingStage": phase},
+                progress={"checkedFactCount": 1}, trigger=phase,
+            )
+            snapshot = RunLog.readSnapshot(run.stateFile)
+            assert snapshot["status"] == "finalizing"
+            assert snapshot["activity"] == "edit_facts"
+            assert snapshot["action"] == "edit_description"
+            assert snapshot["current"] == {"processingStage": phase}
+            assert snapshot["progress"] == {"checkedFactCount": 1}
+        with pytest.raises(ValueError, match="transition"):
+            run.publish("running", trigger="resume_business")
+        run.finish("succeeded")
+    assert not run.stateFile.exists()
+    assert run.state["status"] == "succeeded"
 
 
 def test_atomic_snapshots_are_readable_during_publication(tmp_path):

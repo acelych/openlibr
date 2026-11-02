@@ -12,7 +12,7 @@ import {
 import type { ChangeBasis, ChangeKind } from '../api/types';
 import { ChangeCard } from '../components/ChangeCard';
 import { Chip } from '../components/Chip';
-import { PageHeader, Panel } from '../components/Panel';
+import { PageHeader } from '../components/Panel';
 import { Pagination } from '../components/Pagination';
 import {
   EmptyState,
@@ -25,6 +25,7 @@ import { useExpiredSnapshotRetry } from '../hooks/useExpiredSnapshotRetry';
 import { useMonitor } from '../hooks/useMonitor';
 import { formatDateTime, shortId } from '../lib/format';
 import { changeKindLabel } from '../lib/status';
+import './LibraryPages.css';
 
 const pageLimit = 30;
 
@@ -36,10 +37,8 @@ const kindOptions: { value: ChangeKind | null; label: string }[] = [
 ];
 
 const basisCopy: Record<ChangeBasis, string> = {
-  iteration:
-    '本轮已确认修改：checkpoint.baseKnowledge → checkpoint.knowledge。尚未必提交 Git。',
-  working:
-    '库工作区修改：Git HEAD → 当前稳定读取快照。不会自动归因于当前这一轮。',
+  iteration: '本轮已确认修改，尚未提交 Git。',
+  working: '相对 Git HEAD 的工作区差异，不归因于本轮。',
 };
 
 export function ChangesPage(): JSX.Element {
@@ -89,143 +88,133 @@ export function ChangesPage(): JSX.Element {
   };
 
   return (
-    <>
+    <div className="library-page library-page--changes">
       <PageHeader
-        eyebrow="Knowledge changes"
+        eyebrow="知识库"
         title="修改与基线"
-        description="按稳定资源 id 比较对象。基线不可读时明确不可比较，不把现有资源算作全新增。"
-        actions={
-          <button
-            type="button"
-            className="button button--ghost button--small"
-            onClick={() => void (snapshot ? changesQuery.refetch() : refreshAll())}
-          >
-            <RefreshCw size={14} className={changesQuery.isFetching ? 'spin' : undefined} />
-            刷新修改
-          </button>
-        }
+        description="按稳定资源 id 比较本轮或工作区差异。"
       />
 
-      <Panel
-        className="changes-toolbar"
-        eyebrow="Basis & filters"
-        title="比较视图"
-        actions={
-          <div className="toolbar-row">
-            <div className="segmented" role="group" aria-label="比较基线">
-              {(['iteration', 'working'] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={`segmented__item ${
-                    basis === value ? 'segmented__item--active' : ''
-                  }`.trim()}
-                  aria-pressed={basis === value}
-                  onClick={() =>
-                    resetAnd(() => {
-                      setBasis(value);
-                    })
-                  }
-                >
-                  {value === 'iteration' ? '本轮修改' : '工作区差异'}
-                </button>
-              ))}
-            </div>
-            <label className="select-control">
-              <span>
-                <SlidersHorizontal size={14} aria-hidden="true" />
-                类型
-              </span>
-              <select
-                value={kind ?? 'all'}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  resetAnd(() =>
-                    setKind(value === 'all' ? null : (value as ChangeKind)),
-                  );
-                }}
-              >
-                {kindOptions.map((option) => (
-                  <option
-                    key={option.value ?? 'all'}
-                    value={option.value ?? 'all'}
-                  >
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        }
-      >
-        <div className="baseline-line">
-          <span className="section-label">基线说明</span>
-          <p>{basisCopy[basis]}</p>
+      <section className="lib-toolbar lib-toolbar--changes" aria-label="比较工具栏">
+        <div className="segmented" role="group" aria-label="比较基线">
+          {(['iteration', 'working'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={`segmented__item ${
+                basis === value ? 'segmented__item--active' : ''
+              }`.trim()}
+              aria-pressed={basis === value}
+              onClick={() =>
+                resetAnd(() => {
+                  setBasis(value);
+                })
+              }
+            >
+              {value === 'iteration' ? '本轮修改' : '工作区差异'}
+            </button>
+          ))}
         </div>
-        <div className="baseline-meta">
+
+        <label className="select-control">
           <span>
-            快照 <code className="mono">{shortId(snapshot) || '—'}</code>
+            <SlidersHorizontal size={14} aria-hidden="true" />
+            类型
           </span>
-          {result ? (
-            <>
-              <span>{result.label}</span>
-              <span className="mono">{formatDateTime(data?.observedAt)}</span>
-              <span className="chip-row">
-                <Chip tone="positive">新增 {result.counts.added}</Chip>
-                <Chip tone="info">更新 {result.counts.updated}</Chip>
-                <Chip tone="danger">删除 {result.counts.deleted}</Chip>
-              </span>
-            </>
-          ) : (
-            <span className="muted">等待基线信息…</span>
-          )}
-        </div>
-      </Panel>
+          <select
+            value={kind ?? 'all'}
+            onChange={(event) => {
+              const value = event.target.value;
+              resetAnd(() =>
+                setKind(value === 'all' ? null : (value as ChangeKind)),
+              );
+            }}
+          >
+            {kindOptions.map((option) => (
+              <option
+                key={option.value ?? 'all'}
+                value={option.value ?? 'all'}
+              >
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <button
+          type="button"
+          className="button button--ghost button--small"
+          onClick={() => void (snapshot ? changesQuery.refetch() : refreshAll())}
+        >
+          <RefreshCw
+            size={14}
+            className={changesQuery.isFetching ? 'spin' : undefined}
+          />
+          刷新修改
+        </button>
+      </section>
+
+      <div className="lib-summary" aria-label="比较基线摘要">
+        <p>{basisCopy[basis]}</p>
+        <span>
+          快照 <code className="mono">{shortId(snapshot) || '—'}</code>
+        </span>
+        {result ? (
+          <>
+            <span>{result.label}</span>
+            <span className="mono">{formatDateTime(data?.observedAt)}</span>
+            <span className="chip-row">
+              <Chip tone="positive">新增 {result.counts.added}</Chip>
+              <Chip tone="info">更新 {result.counts.updated}</Chip>
+              <Chip tone="danger">删除 {result.counts.deleted}</Chip>
+            </span>
+          </>
+        ) : (
+          <span className="muted">等待基线信息…</span>
+        )}
+      </div>
 
       {!snapshot ? (
-        <Panel>
+        <div className="lib-block">
           <EmptyState
             icon={<GitCompareArrows size={22} />}
             title="当前没有可用快照"
-            message="LibView 尚未取得知识库快照，无法比较修改。此状态不等于“全部新增”。"
+            message="尚未取得知识库快照。"
           />
-        </Panel>
+        </div>
       ) : null}
 
       {snapshot && changesQuery.isPending ? (
-        <Panel>
+        <div className="lib-block">
           <LoadingState label="正在比较知识快照…" />
-        </Panel>
+        </div>
       ) : null}
 
       {snapshot && changesQuery.isError && !result ? (
-        <Panel>
+        <div className="lib-block">
           <ErrorState
             title="修改视图加载失败"
             error={changesQuery.error}
             onRetry={() => void changesQuery.refetch()}
           />
-        </Panel>
+        </div>
       ) : null}
 
       {result && !result.available ? (
-        <Panel>
+        <div className="lib-block">
           {!data?.run && data?.issues.length === 0 ? (
             <EmptyState title="暂无可比较的修改" message="尚无运行或版本基线。" />
           ) : (
             <UnavailableState
               title="当前基线不可比较"
-              message={
-                result.reason ??
-                '本轮没有可核实的基线。不会把最近提交冒充本轮成果，也不会把所有现有资源标为新增。'
-              }
+              message={result.reason ?? '缺少可核实的基线。'}
             />
           )}
-        </Panel>
+        </div>
       ) : null}
 
       {result && result.available ? (
-        <>
+        <section className="lib-diff" aria-label="对象差异">
           {changesQuery.isError ? (
             <InlineNotice tone="warn" title="刷新失败，保留上次修改结果">
               {changesQuery.error?.message ?? '未知错误'}
@@ -233,7 +222,7 @@ export function ChangesPage(): JSX.Element {
           ) : null}
 
           {result.patch ? (
-            <details className="patch-panel">
+            <details className="patch-panel lib-patch">
               <summary>
                 <GitCompareArrows size={15} />
                 文本补丁
@@ -244,57 +233,48 @@ export function ChangesPage(): JSX.Element {
               <pre className="code-block code-block--patch">{result.patch}</pre>
             </details>
           ) : (
-            <p className="muted patch-empty">接口未返回文本补丁，以字段差异为准。</p>
+            <p className="muted lib-patch-empty">无文本补丁，按字段差异查看。</p>
           )}
 
-          <Panel
-            eyebrow={result.label}
-            title={`对象差异 · ${result.items.length} / ${result.total}`}
-            actions={
-              <span className="muted">
-                已选类型：{kind ? changeKindLabel(kind) : '全部'} ·{' '}
-                {result.basis === 'iteration' ? '本轮' : '工作区'}
-              </span>
-            }
-          >
-            {result.items.length === 0 ? (
-              <EmptyState
-                title="没有对象差异"
-                message="该基线与当前快照在所选类型下没有确定性字段变更。"
-              />
-            ) : (
-              <div className="change-list">
-                {result.items.map((change) => (
-                  <ChangeCard
-                    key={`${change.change}-${change.kind}-${change.id}`}
-                    change={change}
-                  />
-                ))}
-              </div>
-            )}
-            <Pagination
-              offset={result.offset}
-              limit={result.limit}
-              total={result.total}
-              onChange={setOffset}
-              disabled={changesQuery.isFetching}
+          <div className="lib-diff__head">
+            <h2>对象差异 · {result.items.length} / {result.total}</h2>
+            <span>
+              已选类型：{kind ? changeKindLabel(kind) : '全部'} ·{' '}
+              {result.basis === 'iteration' ? '本轮' : '工作区'}
+            </span>
+          </div>
+
+          {result.items.length === 0 ? (
+            <EmptyState
+              title="没有对象差异"
+              message="所选类型下没有确定性字段变更。"
             />
-          </Panel>
-        </>
+          ) : (
+            <div className="change-list">
+              {result.items.map((change) => (
+                <ChangeCard
+                  key={`${change.change}-${change.kind}-${change.id}`}
+                  change={change}
+                />
+              ))}
+            </div>
+          )}
+
+          <Pagination
+            offset={result.offset}
+            limit={result.limit}
+            total={result.total}
+            onChange={setOffset}
+            disabled={changesQuery.isFetching}
+          />
+        </section>
       ) : null}
 
       {result && result.available === false && result.items.length > 0 ? (
-        <InlineNotice tone="warn" title="已忽略不可比较的条目">
-          后端标记基线不可比较；界面不会把这些条目展示为新增、更新或删除。
+        <InlineNotice tone="warn" title="部分条目不可比较">
+          这些条目未计入新增、更新或删除。
         </InlineNotice>
       ) : null}
-
-      {data ? (
-        <p className="page-footnote">
-          变更计数来自 <code className="mono">{result?.snapshotId ?? snapshot}</code>。
-          当前快照变更与运行—提交映射是不同事实；没有提交凭据时不会称为本轮 Git 成果。
-        </p>
-      ) : null}
-    </>
+    </div>
   );
 }

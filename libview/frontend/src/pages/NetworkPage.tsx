@@ -1,12 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  Activity,
-  Cpu,
-  Network,
-  RefreshCw,
-  Route,
-  ShieldAlert,
-} from 'lucide-react';
+import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { api } from '../api/client';
 import { queryKeys } from '../api/queryKeys';
 import type { ProcessInfo } from '../api/types';
@@ -87,7 +80,7 @@ function flattenProcessTree(processes: ProcessInfo[]): ProcessRow[] {
 }
 
 export function NetworkPage(): JSX.Element {
-  const { overview, paused, visible, refreshAll } = useMonitor();
+  const { overview, paused, visible } = useMonitor();
   const missing = overview.data?.configuration === 'missing';
   const networkQuery = useQuery({
     queryKey: queryKeys.network,
@@ -105,7 +98,7 @@ export function NetworkPage(): JSX.Element {
   if (missing) {
     return (
       <>
-        <PageHeader eyebrow="Runtime network" title="网络与进程" description="等待 OpenLibr 配置与运行记录。" />
+        <PageHeader title="进程与连接" description="等待 OpenLibr 配置与运行记录。" />
         <Panel><EmptyState title="暂无 OpenLibr 进程与连接" message="配置出现后自动开始观测。" /></Panel>
       </>
     );
@@ -114,9 +107,8 @@ export function NetworkPage(): JSX.Element {
   return (
     <>
       <PageHeader
-        eyebrow="Runtime network"
-        title="网络与进程"
-        description="只观测已确认的 OpenLibr 进程及其后代、TCP 连接和宿主机网卡计数。连接存在不代表模型 HTTP 成功。"
+        title="进程与连接"
+        description="已确认的 OpenLibr 进程、TCP 连接与宿主机网卡计数。"
         actions={
           <button
             type="button"
@@ -150,45 +142,56 @@ export function NetworkPage(): JSX.Element {
 
       {data ? (
         <>
-          <div className="network-hero">
-            <div className="network-hero__identity">
-              <div className="eyebrow">Observation</div>
-              <div className="network-hero__status">
-                <Chip
-                  tone={networkStatusTone(data.status)}
-                  dot
-                  pulse={data.status === 'observed'}
-                >
-                  {networkStatusLabel(data.status)}
-                </Chip>
-                <Chip tone={livenessTone(data.liveness.status)}>
-                  活性 · {livenessLabel(data.liveness.status)}
-                </Chip>
-                {data.liveness.lockHeld === true ? (
-                  <Chip tone="info">状态锁被持有</Chip>
-                ) : data.liveness.lockHeld === false ? (
-                  <Chip tone="neutral">状态锁未持有</Chip>
-                ) : (
-                  <Chip tone="warn">锁状态未知</Chip>
-                )}
-              </div>
-              <p className="network-hero__label">{data.label || '未提供观测标签'}</p>
+          <section className="network-summary" aria-label="网络观测摘要">
+            <div className="network-summary__chips">
+              <Chip
+                tone={networkStatusTone(data.status)}
+                dot
+                pulse={data.status === 'observed'}
+              >
+                {networkStatusLabel(data.status)}
+              </Chip>
+              <Chip tone={livenessTone(data.liveness.status)}>
+                活性 · {livenessLabel(data.liveness.status)}
+              </Chip>
+              {data.liveness.lockHeld === true ? (
+                <Chip tone="info">状态锁被持有</Chip>
+              ) : data.liveness.lockHeld === false ? (
+                <Chip tone="neutral">状态锁未持有</Chip>
+              ) : (
+                <Chip tone="warn">锁状态未知</Chip>
+              )}
             </div>
-            <div className="network-hero__meta">
+            <dl className="network-summary__stats">
               <div>
-                <span>采样时间</span>
-                <strong className="mono">{formatClock(data.observedAt)}</strong>
+                <dt>进程</dt>
+                <dd className="mono">{data.processes.length}</dd>
               </div>
               <div>
-                <span>完整时间</span>
+                <dt>TCP 连接</dt>
+                <dd className="mono">{data.connections.length}</dd>
+              </div>
+              <div>
+                <dt>宿主机网卡</dt>
+                <dd className="mono">{data.interfaces.length}</dd>
+              </div>
+            </dl>
+            <p className="network-summary__label">
+              {data.label || '未提供观测标签'}
+            </p>
+            <div className="network-summary__meta">
+              <span>
+                采样 <strong className="mono">{formatClock(data.observedAt)}</strong>
+              </span>
+              <span title={formatDateTime(data.observedAt)}>
+                完整时间{' '}
                 <strong className="mono">{formatDateTime(data.observedAt)}</strong>
-              </div>
-              <div>
-                <span>活性依据</span>
-                <strong>{data.liveness.evidence || '未提供'}</strong>
-              </div>
+              </span>
+              <span>
+                活性依据 <strong>{data.liveness.evidence || '未提供'}</strong>
+              </span>
             </div>
-          </div>
+          </section>
 
           {networkQuery.isError ? (
             <InlineNotice tone="warn" title="刷新失败，显示上次网络观测">
@@ -196,18 +199,24 @@ export function NetworkPage(): JSX.Element {
             </InlineNotice>
           ) : null}
 
-          <InlineNotice tone="info" title="观测边界" icon={<ShieldAlert size={17} />}>
-            <p>{data.note || '网卡流量是宿主机总计数，不是 OpenLibr 专属流量。'}</p>
-            <p>
-              网卡可用、TCP 已连接、模型 API 请求成功是三个不同事实。本页不展示模型
-              HTTP 健康、延迟或吞吐，因为当前没有可靠请求级埋点。
-            </p>
-          </InlineNotice>
+          <details className="patch-panel">
+            <summary>
+              <ShieldAlert size={15} />
+              数据范围与限制
+            </summary>
+            <div className="notice__body" style={{ padding: '0 14px 12px' }}>
+              <p>{data.note || '网卡流量是宿主机总计数，不是 OpenLibr 专属流量。'}</p>
+              <p>
+                网卡可用、TCP 已连接、模型 API 请求成功是三个不同事实。本页不展示模型
+                HTTP 健康、延迟或吞吐。
+              </p>
+            </div>
+          </details>
 
           {data.status === 'unavailable' ? (
             <UnavailableState
               title="当前无法观测运行时网络"
-              message="权限不足、沙箱网络命名空间不可见或平台不支持时，不能把零连接当作健康。"
+              message="权限不足、沙箱网络命名空间不可见或平台不支持。"
               issues={data.issues}
             />
           ) : null}
@@ -222,50 +231,14 @@ export function NetworkPage(): JSX.Element {
             </InlineNotice>
           ) : null}
 
-          <div className="network-metrics">
-            <article className="metric-card">
-              <div className="metric-card__eyebrow">
-                <Cpu size={14} /> 进程
-              </div>
-              <div className="metric-card__value mono">{data.processes.length}</div>
-              <div className="metric-card__hint">已确认 OpenLibr 进程及后代</div>
-            </article>
-            <article className="metric-card">
-              <div className="metric-card__eyebrow">
-                <Route size={14} /> TCP 连接
-              </div>
-              <div className="metric-card__value mono">{data.connections.length}</div>
-              <div className="metric-card__hint">仅观测连接，不推断 provider 健康</div>
-            </article>
-            <article className="metric-card">
-              <div className="metric-card__eyebrow">
-                <Network size={14} /> 宿主机网卡
-              </div>
-              <div className="metric-card__value mono">{data.interfaces.length}</div>
-              <div className="metric-card__hint">计数为宿主机总量，速率需两次采样</div>
-            </article>
-            <article className="metric-card">
-              <div className="metric-card__eyebrow">
-                <Activity size={14} /> 观测状态
-              </div>
-              <div className="metric-card__value">
-                <Chip tone={networkStatusTone(data.status)}>
-                  {networkStatusLabel(data.status)}
-                </Chip>
-              </div>
-              <div className="metric-card__hint">未知或权限不足时明确标注</div>
-            </article>
-          </div>
-
           <Panel
-            eyebrow="Process tree"
             title="进程树与父子关系"
             actions={<span className="muted">{rows.length} 个进程</span>}
           >
             {rows.length === 0 ? (
               <EmptyState
                 title="未发现已确认的 OpenLibr 进程"
-                message="当前没有可关联的进程。空闲或无权限均可能产生此结果；这不等于运行健康。"
+                message="本次未观测到；空闲或权限不足均可能。"
               />
             ) : (
               <div className="table-wrap">
@@ -319,7 +292,6 @@ export function NetworkPage(): JSX.Element {
           </Panel>
 
           <Panel
-            eyebrow="TCP / TCP6"
             title="已观测连接"
             actions={
               <span className="muted">采样于 {formatClock(data.observedAt)}</span>
@@ -328,7 +300,7 @@ export function NetworkPage(): JSX.Element {
             {data.connections.length === 0 ? (
               <EmptyState
                 title="没有已观测 TCP 连接"
-                message="零连接不代表模型 HTTP 健康，也不代表网络正常；只表示本次观测没有关联连接。"
+                message="本次观测没有关联连接。"
               />
             ) : (
               <div className="table-wrap">
@@ -361,14 +333,13 @@ export function NetworkPage(): JSX.Element {
           </Panel>
 
           <Panel
-            eyebrow="Host interfaces"
             title="宿主机网卡与采样速率"
             actions={<span className="muted">总量为宿主机计数，不是 OpenLibr 专属</span>}
           >
             {data.interfaces.length === 0 ? (
               <UnavailableState
                 title="没有可展示的网卡计数"
-                message="网卡不可见或平台不支持。不能把空列表当作网络健康。"
+                message="网卡不可见或平台不支持。"
               />
             ) : (
               <div className="table-wrap">
@@ -411,11 +382,6 @@ export function NetworkPage(): JSX.Element {
               </div>
             )}
           </Panel>
-
-          <p className="page-footnote">
-            LibView 不读取凭据、不抓取请求 payload，也不会因为 TCP 存在而宣称模型
-            API 正常。{paused ? ' 自动轮询已暂停，可手动刷新。' : ''}
-          </p>
         </>
       ) : null}
 
@@ -423,21 +389,9 @@ export function NetworkPage(): JSX.Element {
         <Panel>
           <EmptyState
             title="暂无网络观测"
-            message="等待第一个采样样本；空数据不会被当作零连接或健康。"
+            message="等待第一个采样样本。"
           />
         </Panel>
-      ) : null}
-
-      {networkQuery.isError && !data ? (
-        <p className="muted">
-          <button
-            type="button"
-            className="link-button"
-            onClick={() => void refreshAll()}
-          >
-            刷新总览与当前页面
-          </button>
-        </p>
       ) : null}
     </>
   );

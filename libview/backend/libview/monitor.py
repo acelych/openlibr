@@ -491,7 +491,7 @@ class MonitorService:
                 stages = self._runs.stages(
                     [] if index is None else index.events, run, liveStatus,
                 )
-                events = self._runs.events(index, 20)
+                events = self._runs.events(index, 200, workOnly=True)
                 issues.extend(self._runs.issues(index))
             graph = snapshot.graph if snapshot is not None else None
             gitInfo = self._gitInfo(binding)
@@ -541,7 +541,7 @@ class MonitorService:
             return {
                 "run": run,
                 "stages": self._runs.stages(events, run, liveStatus),
-                "events": self._runs.events(index, 200),
+                "events": self._runs.events(index, 200, workOnly=True),
                 "issues": issues,
             }
 

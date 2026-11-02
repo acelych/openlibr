@@ -114,3 +114,114 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 7. 页面运行期间 JavaScript 异常为空（`[]`）。
 
 此前前端定向单测与构建结果保留在各自验证范围；本节不把 7 项浏览器结果与单测数量相加，也不重复计算。静态检查归属调整后，仅新增 1 项定向组件断言并单独运行通过，随后执行一次生产构建通过；未重跑上述 7 项浏览器流程，主代理复用先前浏览器结果，仅核对分区 DOM。
+
+## 状态地图与监控主屏收敛（2026-11-02 补充）
+
+本轮仅调整 LibView 前端和当前展示文档。五个业务状态、状态内活动及完成依据仍以主设计为准；观测 API、控制面和设置页写入行为未变。
+
+- 状态地图的定向组件测试：最终 `npm test -- src/components/StageGraph.test.tsx`，13 项通过；验证当前位置、内部循环、方向与转换条件、手动查看和键盘选择、冻结位置、终点完成证据。
+- 总览的定向组件测试：主改动 `npx vitest run src/pages/OverviewPage.test.tsx`，15 项通过；随后恢复运行列表分页，新增分页断言及受影响的历史选择断言分别单独通过。未把重叠执行累加为总覆盖。
+- 顶栏的定向组件测试：`npx vitest run src/components/Layout.test.tsx --reporter=verbose`，7 项通过；移动诊断浮层定位修复为 CSS 变化，由浏览器定向复检。
+- 最终 `npm run build` 通过 TypeScript 检查和 Vite 生产构建。构建仍有大于 500 kB 的分块体积提示，本轮未额外扩展为构建拆包改造。
+
+主代理使用真实 Chromium、生产 `dist` 资源和合成只读 API 响应进行浏览器验收；这验证浏览器中的展示与交互，不冒充后端业务或真实模型实测。脚本为 `/tmp/opencode/libview-map-acceptance.py`，证据目录为 `/tmp/opencode/libview-map-acceptance/`。
+
+首轮 `result.json` 记录了已通过的地图定位、手动查看时状态推进、恢复跟随、同状态动作／对象更新、暂停、历史隔离、停止原因，以及 1440px、1024px、390px 展示检查。桌面地图宽 1086px，390px 节点宽 298px；默认页面无文档横向溢出，无 JavaScript 页面异常。该轮在随后展开移动端全局诊断时发现浮层横向溢出，不能记作整套通过。
+
+修复浮层定位并恢复历史列表翻页后，重建生产资源，使用同脚本的 `--finish-only` 定向补验；`result-finish.json` 记录移动诊断位于 `x=12`、宽 `366`（视口 390px）、键盘选择及回到当前位置、ask 简洁调用展示、无 JavaScript 页面异常。未重复已经有效的地图定位检查。
+
+截图包括 `desktop.png`、`width-1024.png`、`width-390.png`、`mobile-diagnostics-fixed.png` 和 `ask.png`。本次未修改用户配置、知识库、checkpoint 或既有验收证据，未调用模型，也未执行根项目或前端全量测试。
+
+### 默认未运行场景修正
+
+用户指出上一轮正常空闲场景仍隐藏地图并堆叠未知占位后，改为观测与地图拓扑分离：参考地图始终显示，只有正常观测确认无运行时才把“未运行”标为起点当前位置。
+
+最终定向结果分别为 StageGraph 23 项、OverviewPage 24 项、Layout 12 项通过；均为对应组件文件的测试，不与前轮结果累加。随后生产构建及 TypeScript 检查通过。
+
+主代理以 `/tmp/opencode/libview-idle-acceptance.py` 对生产资源执行真实 Chromium 验收，使用合成只读 HTTP 响应。`result-idle.json` 记录缺配置、已有配置无运行、390px 空闲页面三项通过：五个业务节点均可见，起点显示“未运行”，没有未知入口／位置和空卡片，移动端无横向溢出。脚本随后因移动端按钮隐藏文字而定位不到“刷新”中断；这是验收定位器问题，未记作完整流程通过。
+
+调整定位器后用 `--finish-only` 补验其余场景，`result-idle-finish.json` 记录观测失败仍保留地图且不标未运行、阶段记录为空但有实际 activity 时正确定位、手动查看与返回当前位置三项通过，JavaScript 页面异常为空。截图为同证据目录的 `idle-desktop.png`、`idle-mobile.png`；本次未修改真实用户数据或部署远端服务。
+
+### 统一分支状态图与实际事件工作台
+
+用户进一步指出卡片式布局、固定方法说明与仅覆盖更新流程的问题后，主屏重建为连续 SVG 图及相连事件观察栏，包含 add／merge、ask、chat 三条路线。内部步骤、动作列表与守卫说明不再作为画布正文；正常观察栏仅显示该位置的实际记录。
+
+本轮定向结果：图组件整体首次 14 项通过；后续类型／滚动修复后的整体 15 项通过，新增尺寸变化与几何逻辑再分别运行受影响断言通过。总览与事件辅助函数在最终逻辑调整时 26 项通过；随后针对 ask／chat 计数隔离及跟随的 2 项断言通过。顶栏 17 项通过。后端 `tests/test_runs.py` 9 项通过，包含消费事件的原阶段／原对象归属和旧日志兼容。以上范围存在重叠，不合计为独立覆盖总数。最终生产构建及 TypeScript 检查通过。
+
+主代理浏览器证据位于 `/tmp/opencode/libview-unified-map/`，使用生产资源和合成只读 API 响应：
+
+- `/tmp/opencode/libview-unified-map-acceptance.py`：`result.json` 记录空闲统一拓扑及无固定说明；修正刷新按钮定位器后，`result-running.json` 记录当前对象和同时间不同对象事件保留、节点事件隔离、手动查看及恢复跟随、merge 初始贴标签、ask 实际定位。该轮随后发现手机尺寸切换后未重新居中，未记作完整通过。
+- `/tmp/opencode/libview-map-final.py`：补充尺寸监听后，`result-final.json` 记录全视口画布、ask 不显示更新计数、手机检索与会话定位、收尾／成功区别、失败位置及原因等已完成检查。该轮末尾的读取错误断言曾使用不匹配的提示标题；调整定位器后单独用 `--error-only` 验证，`result-error.json` 确认初次观测失败仍保留全部路线且不误标空闲。
+- `--geometry-only`：`result-geometry.json` 记录响应式逻辑高度、桌面实际对象／事件展示和手机会话定位。随后仅收敛窄屏高度，`--mobile-only` 的 `result-mobile.json` 确认 390px 使用紧凑场景、当前位置在视口内且无文档横向溢出。
+
+最终截图为 `idle-current.png`、`events-current.png`、`chat-mobile-compact.png`。浏览器记录均无 JavaScript 页面异常；不将这些合成运行截图称为真实模型验收，不重复既有完整业务验收，不修改用户数据或部署远端服务。
+
+### 全站重新排布（取代上述界面布局）
+
+用户否定前述版本的整体视觉及交互后，重新制定 DESIGN 第 8 节，统一实施全站信息架构。上述“统一地图与相连观察栏”保留为历史实施记录，不表示用户认可，也不作为当前界面说明。
+
+本轮整体调整：左侧装饰导航与总览专属主题被统一顶栏和“运行／知识库／设置”两级横向导航替代；六页共用中性视觉和控件。运行位置图变为只读，不因点节点打开侧栏或改变记录范围；当前工作与记录按纵向阅读顺序排列。资源默认列表，资源及提交进入明确的阅读视图，并提供返回；来源、浏览模式、筛选与列表位置按上下文保留。设置页继续使用原有保存／冲突／管理逻辑，移除无修改时的大块空变更预览。
+
+定向验证按实际改动分开执行，存在迭代重叠，不相加为覆盖总数：
+
+- 共享外壳 `Layout.test.tsx`：19 项通过，检查跨路由导航分组及统一 chrome；路由滚动 `App.test.tsx`：1 项通过。
+- 第一轮运行页与图 `OverviewPage.test.tsx`、`StageGraph.test.tsx`：25 项通过。后续历史读取失败和完成态记录范围调整后，运行页 15 项通过；最终空内容与筛选调整仅运行受影响 5 项通过，未重复运行图测试。
+- 知识库交互 `LibraryPages.test.tsx`：首轮 6 项通过；后续阅读滚动新增 2 项、链接文案涉及的 1 项分别通过。共享表单仅展示调整，不重复整套配置业务测试。
+- 生产构建包含 TypeScript 检查，通过；Vite 大 chunk 提示仍为警告。无本轮后端业务修改，不重复此前后端验证。
+
+主代理使用真实 Chromium、生产构建资源与合成只读 API 验收，脚本 `/tmp/opencode/libview-rebuild-acceptance.py`，证据目录 `/tmp/opencode/libview-unified-map/`：
+
+- `result-rebuild.json`：六项跨页检查通过，覆盖图不弹栏、显式记录筛选、运行历史返回、资源列表搜索与阅读返回、关系图阅读返回、字段差异、提交阅读及版本来源、六页共享 chrome、390px 跨页导航；无页面 JavaScript 异常。
+- `result-rebuild-followups.json`：长列表阅读回顶／返回恢复滚动、跨页回顶及版本入口文案通过；随后脚本在空检查文本定位时匹配到两个页内分区而中断，未记整轮通过。改用可见分区定位后，`--followups --settings-onward` 的 `result-rebuild-followups-finish.json` 记录其余三项通过：全宽共享控件、完成后保留记录、clean 设置无空预览；手机紧凑导航；初次空闲与初次读取失败的区别。页面 JavaScript 异常为空。
+
+所有请求均为合成 GET，不触及用户配置、知识库或 checkpoint；以上是浏览器界面与交互验收，不是真实模型工作流实测。最终截图及最后一轮空内容验收另见同证据目录的 `rebuild-*-final.png` 与 `result-rebuild-polish.json`。
+
+### 状态图对齐与 state.json 契约核对
+
+用户认可整体布局后，进一步指出图的偏左及状态契约覆盖问题。本轮保留页面组织，只修正布局和已确认的映射缺口：
+
+- 画布中心统一为 `(550,160)`；五态节点同宽、横向步长 152，三行纵向步长 88。起止节点、分叉／汇合和两条单状态支线均关于同一中轴对称，修正了原来各自不同的中心。
+- 对照 `RunLog`、workflow runner、controller 和 CLI 发布代码，补齐 `initializing + activity=null` 及进入业务前的三类失败／取消／未完成边界；不增业务节点、不按 operation 猜位置。
+- 补齐 chat 的 assembling 动作；将 finalizing 的通用文案改为收尾中。无运行但 HTTP 200 的观测内容含 issues 时不再高亮空闲；无实际 itemId 时不显示对象处理耗时。
+- 主设计示例同步 `itemId` 及 scopeIteration 与 checkedFactCount 相等的现有约定。Git 提交、补提交重试的顶层阶段粒度不足如实记录在 DESIGN 6.1，未改写核心业务流程或猜测其内部进度。
+
+定向验证：图组件几何调整后的 13 项通过；随后映射与状态文案运行 17 项、跳过 10 项几何等无关用例；最后运行页耗时与观测错误相关 7 项通过、跳过 11 项。范围有重叠，不合计覆盖数量。生产构建与 TypeScript 检查通过。
+
+主代理另执行 `/tmp/opencode/libview-state-contract-acceptance.py`：临时目录中由真实 `RunLog` 写入状态／日志，经 `RunReader.readState` 与 `latestRun` 投影，向生产前端提供受控 HTTP／活性数据；不执行 Agent 或模型。`/tmp/opencode/libview-unified-map/result-state-contract.json` 记录 18 个写入／投影场景和 3 个界面检查通过：涵盖启动、全部已接入业务 action、程序收尾、清理 state 后从日志读成功、业务前终态、ask 和 chat；1440／1280px 三路及起止居中、390px 当前项定位；HTTP 200 携带状态损坏问题不误标空闲。无页面 JavaScript 异常。
+
+最新截图为 `state-aligned-desktop.png`、`state-aligned-mobile.png`。该验收验证真实记录设施和读取投影的协作及浏览器展示，活性为受控测试值，不作为真实运行所有权探测或完整业务链实测。
+
+### 路线标题与实际提交／恢复状态发布
+
+上一轮几何验收只覆盖节点和整体边界，漏检路线标题仍引用旧分叉坐标；同时只记录了收尾状态发布不足，未完成代码接入。本轮已同时修改实际发布路径与显示路径，前节记录的 Git 观测限制不再是当前行为。
+
+- `openlibr/cli/workflows.py` 在正常收尾动作前依次发布 finalizing 与 preparing_commit／committing_knowledge／confirming_commit；恢复路径从实际 finalize.result 取得最后业务位置与计数，发布提交和确认阶段后才执行对应动作。
+- `openlibr/logging.py` 允许 finalizing 内更新阶段元数据，仍拒绝回到 running。发布失败阻止下一个动作，业务状态、checkpoint 及版本确认规则保持原职责。
+- LibView 状态行、图中运行边界与事件文本显示真实 processingStage；已知提交阶段失败留在边界，不退回事实编辑。三行标题的实际文本框现在共用画布中轴，新增标题本身的位置断言。
+
+定向结果：RunLog 相关 47 项通过；收尾发布／发布失败／提交失败恢复／提交后确认失败恢复相关 4 项通过；成功只提交一次及无变化不空提交 2 项通过。前端直接涉及图、状态文案、事件与运行页的 4 个文件共 56 项通过。生产构建含 TypeScript 检查通过；不重复全站或全量 Python 测试。
+
+主代理执行 `/tmp/opencode/libview-real-finalization-browser.py`，使用临时知识库、实际 CLI 入口与 loopback task 命令、真实 controller／state.json／Git，以及真正的 FastAPI 和生产前端；浏览器未替换 HTTP 响应，也未手工构造 state 或 API 数据。模型判断使用固定答案，不调用真实模型。
+
+临时库先建立独立基线版本；第一轮完成五个业务状态后，由临时库自己的 pre-commit 测试钩子真实拒绝 Git 提交。页面从磁盘读取的阶段依次为准备提交、提交中、提交失败，失败现场保留 checkpoint。移除测试钩子后，同一请求重试只执行补提交，页面显示提交中、确认版本、已完成；Agent 调用总数仍为 5，基线之后只增加一个提交，确认后 state 才清理。读取 API 的 processingStage 与同步读取磁盘 state 的值一致。
+
+`/tmp/opencode/libview-unified-map/result-real-finalization.json` 记录 7 项检查及两次运行的阶段观测，无页面 JavaScript 异常。最新真实后端截图为 `real-preparing_commit.png`、`real-committing_knowledge.png`、`real-commit-failed.png`、`real-retry-committing_knowledge.png`、`real-retry-confirming_commit.png`、`real-finalization-succeeded.png`。主代理实际检查了路线标题文本框的水平中心，而非仅检查 SVG 或节点中心。
+
+首次手工浏览器验收的准备方式曾因无 checkpoint 的未提交初始文件而被程序拒绝；空库无变化也不会自动创建 Git。改为通过公开存储接口建立含实际记录的基线版本后，上述完整场景通过；准备失败不记为业务链通过。临时目录之外的用户配置、知识库、源码仓库 Git 与历史验收证据未修改。
+
+### 按状态展示实际工作，移除诊断界面
+
+用户指出运行记录直接堆积中英文技术事件、原始诊断无需求依据。本轮重新以实际业务工作为记录内容，前述诊断入口与原始事件布局不再作为当前设计：
+
+- controller 的既有 SubmissionResult.text 说明实际创建、标签应用、质疑及新增待查、派生和事实修改；名称优先，原语言保留，无净变化不冒称修改。没有复制完整提交、正文、证据或答案。
+- runner 在首次实际消费后记录 workflow_work_completed，绑定原任务；confirmStateEnd 成功发布后才记录 workflow_state_completed。必要业务事件在 ERROR 日志等级下仍保留，重复回执不重复记录；写失败继续停止，不能假报成功。
+- 后端先筛选工作事件再取最近 200 条；技术状态发布、checkpoint 写入和调用设施事件不占工作列表。同任务有业务摘要时不重复旧 task_consumed 条目；chat 的实际装配、执行、收到结果与终态使用中文说明。
+- 页面按状态分组呈现业务实句，默认全部已有工作、可显式筛选单个状态。完成标记只取真实确认事件，时间为次要信息，不再重复技术列。顶栏诊断、原始诊断、完整技术事件组件及其无用样式已移除。
+
+定向验证分阶段复用，不累加重叠范围：上游首次工作记录与生命周期用例 7 项通过；后续必要事件、无净变化及失败边界相关 11 项，既有日志等级及写失败 2 项通过。后端工作筛选与两个监控接口相关 21 项，随后 chat／终态细节新增 3 项通过。前端工作分组、页面、顶栏 45 项，随后同毫秒顺序、chat 和实际终态新增 4 项及涉及的运行页 1 项通过。名称优先的纯文案调整只作静态差异检查，复用行为验证。最终生产构建含 TypeScript 检查通过。
+
+主代理执行 `/tmp/opencode/libview-real-finalization-browser.py --work-records`，临时配置设为 ERROR 日志等级，通过实际 CLI、loopback task、controller、RunLog、Git、FastAPI 和生产前端验收。模型判断使用固定答案，未替换 HTTP 或手工构造工作记录。
+
+`/tmp/opencode/libview-unified-map/result-real-work-records.json` 记录三组检查通过：准备提交前从真实日志读取 8 项已消费业务工作及 5 个已确认状态，API 无重复技术消费条目；页面能读到实际经验名称、质疑判断、派生新建和未修改结果，且可筛选经验质疑，两个诊断入口均不存在；成功清理 state 后，日志仍提供工作及完成结果，390px 下无文档横向溢出。无页面 JavaScript 异常。本次是正常提交，不包含前节的提交拒绝／重试场景。
+
+最新截图为 `real-work-by-state.png`、`real-work-question.png`、`real-work-complete.png`、`real-work-mobile.png`。主代理实际阅读了全部分组及单状态截图；用户库、配置、历史验收目录均未改动，源码未提交或部署远端。

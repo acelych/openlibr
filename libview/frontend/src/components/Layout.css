@@ -1,0 +1,278 @@
+/* Shared application chrome: one top bar, one neutral workspace for every route. */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.topbar__primary {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-height: 54px;
+  padding: 8px 28px;
+}
+
+.brand {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 9px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.brand:hover {
+  color: var(--text);
+}
+
+.brand__mark {
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--teal);
+  border-radius: 7px;
+}
+
+.brand__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.brand__text strong {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.brand__text small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.topnav {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.topnav::-webkit-scrollbar {
+  display: none;
+}
+
+.topnav__link {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  border-radius: 7px;
+}
+
+.topnav__link:hover {
+  color: var(--text);
+  background: var(--surface-sunk);
+}
+
+.topnav__link--active,
+.topnav__link--active:hover {
+  color: var(--teal-strong);
+  background: var(--teal-soft);
+}
+
+.topbar__chrome {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.topbar__secondary {
+  padding: 0 28px;
+  background: var(--surface-soft);
+  border-top: 1px solid var(--line);
+}
+
+.subnav {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.subnav::-webkit-scrollbar {
+  display: none;
+}
+
+.subnav__link {
+  flex: 0 0 auto;
+  padding: 9px 11px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+
+.subnav__link:hover {
+  color: var(--text);
+}
+
+.subnav__link--active,
+.subnav__link--active:hover {
+  color: var(--text);
+  border-bottom-color: var(--teal);
+}
+
+.chrome-status {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  min-width: 0;
+}
+
+.chrome-connection {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin: 0 1px;
+  background: var(--green);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+
+.chrome-status__sample {
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.chrome-status__sample--positive {
+  color: var(--green);
+}
+
+.chrome-status__sample--active {
+  color: var(--teal);
+}
+
+.chrome-status__sample--warn {
+  color: var(--amber);
+}
+
+.chrome-status__sample--danger {
+  color: var(--rose);
+}
+
+.topbar__actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.topbar__actions .button {
+  height: 32px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+@media (max-width: 900px) {
+  .topbar__primary {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 16px;
+  }
+
+  .brand {
+    order: 1;
+  }
+
+  .topbar__chrome {
+    order: 2;
+    gap: 7px;
+  }
+
+  .topnav {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .topbar__secondary {
+    padding: 0 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar__primary {
+    gap: 6px 8px;
+  }
+
+  .topnav {
+    order: 2;
+    flex: 1 1 auto;
+    flex-basis: auto;
+  }
+
+  .topbar__chrome {
+    order: 3;
+    flex-basis: 100%;
+    justify-content: space-between;
+    margin-left: 0;
+  }
+
+  .chrome-status {
+    gap: 5px;
+  }
+
+  .topbar__actions .button {
+    width: 32px;
+    padding: 0;
+  }
+
+  .topbar__actions .button__label {
+    display: none;
+  }
+}
+
+@media (max-width: 460px) {
+  .brand__text small {
+    display: none;
+  }
+
+  .chrome-status__sample {
+    max-width: 84px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

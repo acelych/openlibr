@@ -203,6 +203,8 @@ def test_ask_accepts_only_the_final_answer_not_intermediate_exploration(tmp_path
         controller.submit({"entry": "factual-1"}, task.taskId)
     result = controller.submit({"abstract": "Answer.", "reference": []}, task.taskId)
     assert result.stateComplete
+    assert result.text == "已形成回答，引用 0 条经验。"
+    assert "Answer." not in result.text
     assert controller.answer == {"abstract": "Answer.", "reference": []}
 
 
@@ -358,35 +360,46 @@ def test_checkpoint_failure_before_install_rolls_back_and_does_not_consume(tmp_p
 def test_full_update_lifecycle_persists_facts_derived_and_description(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     controller = WorkflowController(library, WorkflowRequest("add", text="raw material"))
-    submit(controller, {"facts": [{
+    prepared = submit(controller, {"facts": [{
         "title": "T", "cue": "C", "conclusion": "X",
         "facts": {"environment": ["e"], "background": "b", "process": "p",
                   "results": [["s", [{"source": "log", "content": "observed"}]]]},
     }]})
     factId = controller.task().itemId
     assert factId is not None
-    submit(controller, {"expId": factId, "connect": [
+    assert prepared.text == f"已创建 1 条事实：《T》（{factId}）。"
+    tagged = submit(controller, {"expId": factId, "connect": [
         {"tag": "a", "relation": "Association", "reason": "r"}
     ]})
+    assert tagged.text == f"已为 《T》（{factId}） 应用暂定标签：a。"
     advance(controller)
-    submit(controller, {"questionTags": [{"tag": "a", "reason": "r"}]})
+    judged = submit(controller, {"questionTags": [{"tag": "a", "reason": "r"}]})
+    assert f"已检查 《T》（{factId}）" in judged.text
+    assert "标记问题标签：a" in judged.text and "新增待查 0 条事实" in judged.text
     advance(controller)
-    submit(controller, {"noChange": True})
-    submit(controller, {"create": [{
+    reorganized = submit(controller, {"noChange": True})
+    assert "标签组织保持不变" in reorganized.text
+    created = submit(controller, {"create": [{
         "title": "D", "cue": "dc", "conclusion": "conditional", "desc": "body",
     }]})
     derivedId = next(
         experience.id for experience in library.graph.getExperiences()
         if isinstance(experience, DerivedExperience)
     )
+    assert created.text == f"新建 1 条派生：《D》（{derivedId}）。"
     advance(controller)
-    submit(controller, {"changes": [{
+    taggedDerived = submit(controller, {"changes": [{
         "expId": derivedId, "detach": [],
         "connect": [{"tag": "a", "relation": "Association", "reason": "r"}], "revise": [],
     }]})
-    submit(controller, {"changes": []})
+    assert "1 个派生经验应用标签关联变更" in taggedDerived.text
+    taggedFacts = submit(controller, {"changes": [{
+        "expId": factId, "detach": [], "connect": [], "revise": [],
+    }]})
+    assert taggedFacts.text == "未修改事实标签关联。"
     advance(controller)
-    submit(controller, {"changes": [{"expId": factId, "patch": {"title": "T2"}}]})
+    described = submit(controller, {"changes": [{"expId": factId, "patch": {"title": "T2"}}]})
+    assert described.text == f"已应用 1 条事实描述变更：《T2》（{factId}）。"
     assert advance(controller) is False
     assert controller.finished
 
@@ -398,6 +411,48 @@ def test_full_update_lifecycle_persists_facts_derived_and_description(tmp_path):
     assert isinstance(derived, DerivedExperience) and derived.desc == "body"
     records = (library.root / "fact.jsonl").read_text().splitlines()
     assert json.loads(records[0])[factId]["facts"]["results"][0][1][0]["content"] == "observed"
+
+
+@pytest.mark.parametrize("patch", [{}, {"title": "T"}])
+def test_summaries_report_only_actual_content_and_association_changes(tmp_path, patch):
+    library = KnowledgeLibrary(tmp_path / "library")
+    addFacts(library, "f", title="T", cue="C")
+    addDerived(library, "d", title="D", cue="DC")
+    addDerived(library, "d2", title="D2", cue="DC2")
+    shared = TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "r")
+    for expId in ("f", "d", "d2"):
+        library.graph.updateTagAssociations(expId, [], [shared], [])
+    library.save()
+
+    controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
+    retained = submit(controller, {"expId": "f", "connect": []})
+    assert "保留原有暂定标签：shared" in retained.text
+    advance(controller)
+    submit(controller, {"questionTags": []})
+    advance(controller)
+    reorganized = submit(controller, {"noChange": True})
+    assert "标签组织保持不变" in reorganized.text
+    assert "派生维护阶段已开放" not in reorganized.text
+
+    derived = submit(controller, {"update": [
+        {"expId": "d", "patch": {
+            "title": "D", "cue": "DC", "conclusion": "conditional", "desc": "text",
+        }},
+        {"expId": "d2", "patch": {"desc": "changed"}},
+    ]})
+    assert derived.text == "修改 1 条派生：《D2》（d2）。"
+    advance(controller)
+    derivedTags = submit(controller, {"changes": [{
+        "expId": "d", "detach": [], "connect": [], "revise": [],
+    }]})
+    assert derivedTags.text == "未修改派生标签关联。"
+    factTags = submit(controller, {"changes": [{
+        "expId": "f", "detach": [], "connect": [], "revise": [],
+    }]})
+    assert factTags.text == "未修改事实标签关联。"
+    advance(controller)
+    description = submit(controller, {"changes": [{"expId": "f", "patch": patch}]})
+    assert description.text == "未修改事实描述。"
 
 
 def test_prepare_input_accepts_empty_tag_asso_but_rejects_nonempty(tmp_path):
@@ -431,7 +486,7 @@ def test_submission_receipt_leaves_next_task_rendering_to_the_channel(tmp_path):
     }]})
     createdId = controller.task().itemId
     assert createdId is not None
-    assert result.text == f"事实已创建：{createdId}"
+    assert result.text == f"已创建 1 条事实：《T》（{createdId}）。"
     assert result.nextTaskId == controller.task().taskId
     assert "任务" not in result.text and "tag_fact" not in result.text
 

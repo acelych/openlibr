@@ -183,7 +183,9 @@ flowchart TB
     DONE -->|会话正常结束| PRIOR[["先验知识重组：同一 Agent<br/>先重组标签，提交应用后开放派生<br/>再维护派生内容"]]
     PRIOR -->|本状态工作完成且会话正常结束| RETAG[["经验再标签化：同一 Agent<br/>先为派生贴标签，再为事实贴新标签"]]
     RETAG -->|本状态工作完成且会话正常结束| FACTUAL_DESC[["事实描述维护<br/>修改共有可编辑字段，固定事实不变"]]
-    FACTUAL_DESC -->|本状态工作完成且会话正常结束| RETURN["返回实际结果与未完成事项"]
+    FACTUAL_DESC -->|本状态工作完成且会话正常结束| FINALIZE["程序收尾 finalizing<br/>准备提交 → 提交或核验已有版本 → 确认版本"]
+    FINALIZE -->|版本确认或无变化| RETURN["返回实际结果与未完成事项"]
+    FINALIZE -.->|提交或确认失败| STOP
     QUESTION -.->|会话失败或提前结束| STOP["保留已消费结果与未完成工作"]
     PRIOR -.->|受阻或未完成| STOP
     STOP --> RETURN
@@ -297,8 +299,11 @@ sequenceDiagram
             P-->>C: 描述维护工作已完成
             C-->>A: 当前状态工作完成
             A-->>P: 会话正常结束
-            P->>G: 整轮成功：finalize 核对自身仓库、基线与精确快照，只在有变化时提交一次
+            P->>P: 发布 finalizing / preparing_commit，再固定收尾 checkpoint
+            P->>P: 发布 finalizing / committing_knowledge
+            P->>G: finalize 核对自身仓库、基线与精确快照，只在有变化时提交一次
             G-->>P: 已有本轮提交则确认；无匹配或外部移动则拒绝
+            P->>P: 发布 finalizing / confirming_commit，再登记版本凭据
             P-->>U: 完成情况及 Git 版本确认结果
         end
     end
@@ -342,6 +347,8 @@ question_experiences 的循环是同一 Agent 内部的 CLI 往返，不是业�
 先验知识重组内部先执行 reorganize_tags，派生禁读；CLI 确认重组已应用或无需改组后，才切换到 edit_derived 并开放派生读取。同一 Agent 继续查询和维护派生内容，不能凭自行修改命令参数提早取得权限，也不能在读到派生后回退重做标签重组。经验再标签化内部先完成派生关联，再完成事实关联；这些都是 action 的变化。
 
 监控同时记录状态进入时间、阶段开始时间、当前经验开始时间和循环进度。质疑循环换对象时只更新当前经验、对象计时和计数，不重置状态计时或调用 ID。因而可以区分同一 Agent 正在处理下一经验，还是仍等待当前经验。具体元数据示意见 8.4。
+
+已校验且成功应用的提交另记录 `workflow_work_completed`，使用本次 `SubmissionResult.text` 的业务结果摘要，并绑定消费前任务的 activity／action／itemId；重复回执不重复记录。摘要说明实际创建、修改、关联、质疑与范围扩展结果，无净变化明确说明未修改，不保存完整提交、证据或答案正文。`workflow_state_completed` 只在 confirmStateEnd 持久化成功后记录，不能以 Agent 退出或提交成功代替整个状态完成。两类工作事件经现有 logger 的 `extra.required=true` 标记为必要记录，不受普通诊断日志等级过滤；必要记录写入失败仍执行既有报错停止协议。
 
 资源不足、记录失败或 Git 收尾失败独立于图中的业务转换，按 6.1 直接停止并保留当前业务状态、处理阶段和 checkpoint。任一业务状态都可能提前结束运行；结束时保留最后的 activity／action，记录相应执行描述和原因，不跳到一个名为“失败”或“未完成”的业务状态。Git 收尾属于程序 finalizing，不增加业务状态。
 
@@ -898,7 +905,7 @@ DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成
   "revision": 4,
   "lastEventSeq": 12,
   "current": {
-    "factId": "E-123",
+    "itemId": "E-123",
     "invocationId": "invoke-example",
     "stateEnteredAt": "2026-10-28T10:20:31.000Z",
     "actionStartedAt": "2026-10-28T10:20:32.100Z",
@@ -908,7 +915,7 @@ DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成
     "itemConsumed": false
   },
   "progress": {
-    "scopeIteration": 2,
+    "scopeIteration": 1,
     "markedTagCount": 2,
     "pendingFactCount": 3,
     "checkedFactCount": 1
@@ -941,7 +948,8 @@ DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成
 ```
 
 - operation 说明顶层入口，例如 add、merge、ask、chat。activity 对应同一 Agent 承担的业务状态，action 记录其中的任务阶段；status 是运行及结束情况的描述值，不能代替 activity，也不对应业务状态图中的节点。尚未进入业务状态时 activity 为 null，结束时保留最后的业务状态。
-- current 为业务控制器提供的工作项 JSON 元数据，RunLog 不解释业务含义。invocationId 关联当前状态的 Agent；同一 Agent 换经验不换此 ID，当前经验通过 factId 及循环计数区分。`state_advanced` 记录发生在下一状态 Agent 启动前，此时 invocationId 为空；实际会话启动后才分配新的 invocation ID。运行状态和是否已消费当前项来自实际处理记录，不能由会话曾经收到过回执推断。
+- current 为业务控制器提供的工作项 JSON 元数据，RunLog 不解释业务含义。invocationId 关联当前状态的 Agent；同一 Agent 换经验不换此 ID，当前经验通过 itemId 及循环计数区分。`state_advanced` 记录发生在下一状态 Agent 启动前，此时 invocationId 为空；实际会话启动后才分配新的 invocation ID。运行状态和是否已消费当前项来自实际处理记录，不能由会话曾经收到过回执推断。
+- 更新收尾由 CLI 编排在动作前发布 `status=finalizing`，`current.processingStage` 依次为 `preparing_commit`（固定收尾 checkpoint 前）、`committing_knowledge`（提交或核验已有 Git 版本前）、`confirming_commit`（登记版本凭据前）；trigger 使用同名值。activity／action 保留最后业务位置，progress 保留本轮计数，current 不沿用已结束 Agent 的 invocation、对象或时钟。只补提交的恢复在请求与库身份校验后直接进入 committing_knowledge，再进入 confirming_commit，不重跑准备或 Agent。RunLog 允许 finalizing 内继续发布阶段元数据，但不允许回到 running；任何阶段发布失败都阻止随后动作。
 - stateEnteredAt、actionStartedAt、itemStartedAt、processingStage 和 scopeIteration 由业务控制面和 runner 提供，不是 RunLog 自动推断的字段。current.elapsed 的 state、action、item 分别为对应状态、阶段和当前对象区间自开始以来的秒数，使用程序单调时钟计算，时间戳用于展示与关联；itemId 为空时，item 计时对应没有当前对象的区间，不表示某条经验的处理耗时。重放回执不重置时钟。
 - scopeIteration 是本次成功消费的质疑判断数，等于 checkedFactCount，不是遍历轮次。pendingFactCount 只计仍在队列中的待查项，不含 CLI 已返回给 Agent 的当前项；checkedFactCount 在该项经校验且成功消费后增加，不等整个 Agent 会话结束，仅收到格式合法的提交仍不足以增加计数。任务消费由 CLI 请求路径实时写入日志。
 - progress 只记录适用入口的统计；不保存完整标签、队列、材料或 payload。检索／chat 没有事实队列时使用空对象，不把活动编号换算成完成百分比。

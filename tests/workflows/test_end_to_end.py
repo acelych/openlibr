@@ -907,6 +907,101 @@ def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatc
 
 @pytest.mark.e2e
 @pytest.mark.fake_model
+def test_finalization_publishes_each_phase_before_its_action(tmp_path, monkeypatch, capsys):
+    from openlibr.logging import RunLog
+    from openlibr.storage.library import KnowledgeLibrary
+    from openlibr.workflows.controller import WorkflowController
+
+    config = configured(tmp_path)
+    executor = CliDrivingExecutor()
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
+    observed = {}
+
+    def capture(phase):
+        snapshot = RunLog.readSnapshot(config.getPath("state"))
+        observed[phase] = {
+            "status": snapshot["status"],
+            "phase": snapshot["current"]["processingStage"],
+            "activity": snapshot["activity"],
+            "action": snapshot["action"],
+            "progress": snapshot["progress"],
+            "invocationId": snapshot["current"].get("invocationId"),
+        }
+
+    realPrepare = WorkflowController.prepareFinalize
+    def prepare(self, result):
+        capture("preparing_commit")
+        return realPrepare(self, result)
+    monkeypatch.setattr(WorkflowController, "prepareFinalize", prepare)
+
+    realFinalize = KnowledgeLibrary.finalizeIteration
+    def finalize(self, finalize):
+        capture("committing_knowledge")
+        return realFinalize(self, finalize)
+    monkeypatch.setattr(KnowledgeLibrary, "finalizeIteration", finalize)
+
+    realRecord = WorkflowController.recordCommit
+    def record(self, marker):
+        capture("confirming_commit")
+        return realRecord(self, marker)
+    monkeypatch.setattr(WorkflowController, "recordCommit", record)
+
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
+    capsys.readouterr()
+    expectedCounts = {
+        "markedTagCount": 0, "pendingFactCount": 0,
+        "checkedFactCount": 1, "scopeIteration": 1,
+    }
+    for phase in ("preparing_commit", "committing_knowledge", "confirming_commit"):
+        assert observed[phase]["status"] == "finalizing"
+        assert observed[phase]["phase"] == phase
+        assert observed[phase]["activity"] == "edit_facts"
+        assert observed[phase]["action"] == "edit_description"
+        assert observed[phase]["progress"] == expectedCounts
+        assert observed[phase]["invocationId"] is None
+    assert not config.getPath("state").exists()
+    assert _commitCount(config.getPath("library")) == 1
+
+
+@pytest.mark.e2e
+@pytest.mark.fake_model
+def test_finalization_publish_failure_blocks_the_guarded_action(tmp_path, monkeypatch, capsys):
+    from openlibr.logging import RunLog, RunLogError
+    from openlibr.storage.library import KnowledgeLibrary
+
+    config = configured(tmp_path)
+    executor = CliDrivingExecutor()
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
+
+    realPublish = RunLog.publish
+    def failCommitting(self, status, **kwargs):
+        if status == "finalizing" and kwargs.get("trigger") == "committing_knowledge":
+            raise RunLogError("simulated phase publish failure")
+        return realPublish(self, status, **kwargs)
+    monkeypatch.setattr(RunLog, "publish", failCommitting)
+
+    called = {"finalize": False}
+    realFinalize = KnowledgeLibrary.finalizeIteration
+    def spy(self, finalize):
+        called["finalize"] = True
+        return realFinalize(self, finalize)
+    monkeypatch.setattr(KnowledgeLibrary, "finalizeIteration", spy)
+
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
+    captured = capsys.readouterr()
+    assert "simulated phase publish failure" in captured.err
+    assert called["finalize"] is False
+    snapshot = RunLog.readSnapshot(config.getPath("state"))
+    assert snapshot["status"] == "failed"
+    assert snapshot["activity"] == "edit_facts"
+    assert snapshot["action"] == "edit_description"
+    assert snapshot["current"] == {"processingStage": "preparing_commit"}
+    assert snapshot["progress"]["checkedFactCount"] == 1
+    assert _commitCount(config.getPath("library")) == 0
+
+
+@pytest.mark.e2e
+@pytest.mark.fake_model
 def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     tmp_path, monkeypatch, capsys,
 ):
@@ -940,6 +1035,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
 def test_commit_failure_retry_only_commits_and_never_reruns_business(
     tmp_path, monkeypatch, capsys,
 ):
+    from openlibr.logging import RunLog
     from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
 
     config = configured(tmp_path)
@@ -947,11 +1043,19 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     real = KnowledgeLibrary.finalizeIteration
     failed = {"once": False}
+    observedRetry = {}
 
     def flaky(self, finalize):
         if not failed["once"]:
             failed["once"] = True
             raise LibraryGitError("simulated git failure")
+        snapshot = RunLog.readSnapshot(config.getPath("state"))
+        observedRetry["committing"] = {
+            "status": snapshot["status"],
+            "phase": snapshot["current"]["processingStage"],
+            "activity": snapshot["activity"],
+            "action": snapshot["action"],
+        }
         return real(self, finalize)
 
     monkeypatch.setattr(KnowledgeLibrary, "finalizeIteration", flaky)
@@ -961,6 +1065,12 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
     assert "simulated git failure" in captured.err
     state = json.loads(config.getPath("state").read_text())
     assert state["checkpoint"]["finalize"] is not None
+    snapshot = RunLog.readSnapshot(config.getPath("state"))
+    assert snapshot["status"] == "failed"
+    assert snapshot["activity"] == "edit_facts"
+    assert snapshot["action"] == "edit_description"
+    assert snapshot["current"] == {"processingStage": "committing_knowledge"}
+    assert snapshot["progress"]["checkedFactCount"] == 1
     library = config.getPath("library")
     assert _commitCount(library) == 0
     assert all((library / name).is_file() for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"))
@@ -968,9 +1078,29 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
     def must_not_build(*args, **kwargs):
         raise AssertionError("retry must not start another business Agent")
 
+    realSetCheckpoint = RunLog.setCheckpoint
+    def captureMarker(self, checkpoint, **kwargs):
+        if isinstance(checkpoint, dict) and (checkpoint.get("commit") or {}).get("committed") is True:
+            snapshot = RunLog.readSnapshot(self.stateFile)
+            observedRetry["confirming"] = {
+                "status": snapshot["status"],
+                "phase": snapshot["current"]["processingStage"],
+                "activity": snapshot["activity"],
+                "action": snapshot["action"],
+            }
+        return realSetCheckpoint(self, checkpoint, **kwargs)
+    monkeypatch.setattr(RunLog, "setCheckpoint", captureMarker)
     monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
+    assert observedRetry["committing"] == {
+        "status": "finalizing", "phase": "committing_knowledge",
+        "activity": "edit_facts", "action": "edit_description",
+    }
+    assert observedRetry["confirming"] == {
+        "status": "finalizing", "phase": "confirming_commit",
+        "activity": "edit_facts", "action": "edit_description",
+    }
     assert _commitCount(library) == 1
     assert _gitStatus(library) == ""
     assert not config.getPath("state").exists()
@@ -981,6 +1111,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
 def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version(
     tmp_path, monkeypatch, capsys,
 ):
+    from openlibr.logging import RunLog
     from openlibr.workflows.controller import WorkflowController
 
     config = configured(tmp_path)
@@ -996,6 +1127,12 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
     state = json.loads(config.getPath("state").read_text())
     assert state["checkpoint"]["finalize"] is not None
     assert "committed" not in (state["checkpoint"].get("commit") or {})
+    snapshot = RunLog.readSnapshot(config.getPath("state"))
+    assert snapshot["status"] == "failed"
+    assert snapshot["activity"] == "edit_facts"
+    assert snapshot["action"] == "edit_description"
+    assert snapshot["current"] == {"processingStage": "confirming_commit"}
+    assert snapshot["progress"]["checkedFactCount"] == 1
     library = config.getPath("library")
     assert _commitCount(library) == 1
     assert _gitStatus(library) == ""

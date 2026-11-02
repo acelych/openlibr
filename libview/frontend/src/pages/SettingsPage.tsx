@@ -48,7 +48,6 @@ import { StaticChecksPanel } from '../components/admin/StaticChecksPanel';
 import { StringListEditor } from '../components/admin/StringListEditor';
 import { PageHeader, Panel } from '../components/Panel';
 import {
-  EmptyState,
   ErrorState,
   InlineNotice,
   LoadingState,
@@ -594,7 +593,6 @@ export function SettingsPage(): JSX.Element {
     return (
       <>
         <PageHeader
-          eyebrow="Settings & lifecycle"
           title="设置与管理"
           description="读取执行系统、应用配置与知识库状态。"
         />
@@ -609,7 +607,6 @@ export function SettingsPage(): JSX.Element {
     return (
       <>
         <PageHeader
-          eyebrow="Settings & lifecycle"
           title="设置与管理"
           description="读取执行系统、应用配置与知识库状态。"
         />
@@ -628,7 +625,6 @@ export function SettingsPage(): JSX.Element {
     return (
       <>
         <PageHeader
-          eyebrow="Settings & lifecycle"
           title="设置与管理"
           description="读取执行系统、应用配置与知识库状态。"
         />
@@ -682,11 +678,17 @@ export function SettingsPage(): JSX.Element {
   return (
     <>
       <PageHeader
-        eyebrow="Settings & lifecycle"
         title="设置与管理"
         description="编辑当前监控配置、检查执行环境并管理知识库生命周期。Agent 执行系统与 OpenLibr 应用分开配置；保存只更新显式改动的字段，运行中的工作流不会被在线切换。"
         actions={
-          <>
+          <div className="settings-toolbar">
+            <span
+              className={`settings-toolbar__state ${
+                dirty ? 'settings-toolbar__state--dirty' : ''
+              }`.trim()}
+            >
+              {dirty ? '有未保存修改' : '配置已同步'}
+            </span>
             <button
               type="button"
               className="button button--ghost"
@@ -709,7 +711,7 @@ export function SettingsPage(): JSX.Element {
               <Save size={15} />
               保存更改
             </button>
-          </>
+          </div>
         }
       />
 
@@ -1357,25 +1359,19 @@ export function SettingsPage(): JSX.Element {
         </>
       </div>
 
-      <Panel
-        eyebrow="Pending changes"
-        title="保存前变更"
-        actions={
-          <Chip tone={dirty ? 'active' : 'neutral'}>
-            {patchEntries.length} 个字段
-          </Chip>
-        }
-      >
-        <p className="muted">
-          仅提交下列用户改动字段；其他配置、已有环境变量、未显式替换的脱敏值以及底层
-          harness 集成选项保持原样。
-        </p>
-        {patchEntries.length === 0 ? (
-          <EmptyState
-            title="没有未保存修改"
-            message="编辑执行系统或应用设置后，这里会列出将提交的字段。"
-          />
-        ) : (
+      {patchEntries.length > 0 ? (
+        <Panel
+          title="保存前变更"
+          actions={
+            <Chip tone={dirty ? 'active' : 'neutral'}>
+              {patchEntries.length} 个字段
+            </Chip>
+          }
+        >
+          <p className="muted">
+            仅提交下列用户改动字段；其他配置、已有环境变量、未显式替换的脱敏值以及底层
+            harness 集成选项保持原样。
+          </p>
           <div className="change-review">
             {patchEntries.map((entry) => (
               <div className="change-review__row" key={entry.key}>
@@ -1404,39 +1400,33 @@ export function SettingsPage(): JSX.Element {
               </div>
             ))}
           </div>
-        )}
-        {hasFormErrors ? (
-          <InlineNotice tone="danger" title="存在未完成的表单输入">
-            请修正上方列出的问题后再保存；已输入的内容不会丢失。
-          </InlineNotice>
-        ) : null}
-        <div className="panel-actions-row">
-          <button
-            type="button"
-            className="button button--ghost"
-            onClick={() => void reloadSettings()}
-            disabled={settingsQuery.isFetching || managementPending}
-          >
-            <RefreshCw size={15} />
-            {dirty ? '放弃修改并重读' : '重新读取'}
-          </button>
-          <button
-            type="button"
-            className="button button--primary"
-            onClick={saveSettings}
-            disabled={!canSave}
-          >
-            <Save size={15} />
-            {saveMutation.isPending ? '保存中…' : '保存更改'}
-          </button>
-        </div>
-      </Panel>
-
-      <p className="page-footnote">
-        页面按所有权分区：Agent 执行系统包含 harness、执行环境与环境变量；OpenLibr
-        应用包含日志、知识库及其生命周期。本页不启动、取消或恢复工作流，也不提供普通知识
-        CRUD、认证或 provider 配置。保存与库管理通过显式写接口完成；成功后会刷新监控、图、运行和历史缓存。
-      </p>
+          {hasFormErrors ? (
+            <InlineNotice tone="danger" title="存在未完成的表单输入">
+              请修正上方列出的问题后再保存；已输入的内容不会丢失。
+            </InlineNotice>
+          ) : null}
+          <div className="panel-actions-row">
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => void reloadSettings()}
+              disabled={settingsQuery.isFetching || managementPending}
+            >
+              <RefreshCw size={15} />
+              {dirty ? '放弃修改并重读' : '重新读取'}
+            </button>
+            <button
+              type="button"
+              className="button button--primary"
+              onClick={saveSettings}
+              disabled={!canSave}
+            >
+              <Save size={15} />
+              {saveMutation.isPending ? '保存中…' : '保存更改'}
+            </button>
+          </div>
+        </Panel>
+      ) : null}
     </>
   );
 }
