@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from agent.exec import EnvironmentPolicy
-from agent.harness.entry import opencode
+from openlibr.agent.exec import EnvironmentPolicy
+from openlibr.agent.harness.entry import opencode
 
 
 pytestmark = pytest.mark.unit

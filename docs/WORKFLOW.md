@@ -2,9 +2,9 @@
 
 本文独立描述 OpenLibr workflow 模块：它怎样持有业务任务与进度、装配上游 Agent、在运行中消费判断并交付后续工作，以及恢复和收尾。CLI 是业务工具的交互载体，不是本模块的组织中心。系统业务原则及活动／状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行 package 的 UML 见 [AGENT.md](AGENT.md)，知识模型与存储见 [DATA.md](DATA.md)。
 
-**实现状态：** 顶层 `agent` package 已承载 Agent、上下文、提交、bootstrap、harness 与 exec；OpenLibr 通过 `openlibr.bootstrap` 转换 Config 和资源声明后调用公开入口。`native` 最小 harness 已注册为可选，默认 harness 仍是 `opencode`。本文保留当前可运行接口和应用约束。旧 AGENT 的完整接口、图源和实测原文见 [拆分前原稿](others/originals/AGENT-before-upstream-package.md)，逐章迁移表见 [AGENT 8](AGENT.md#8-原稿保留与逐节迁移)。
+**实现状态：** `openlibr.agent` 子 package 已承载 Agent、上下文、提交、上游 bootstrap、harness 与 exec；OpenLibr 通过 `openlibr.pipeline` 转换 Config 和资源声明后调用公开入口。`native` 最小 harness 已注册为可选，默认 harness 仍是 `opencode`。本文保留当前可运行接口和应用约束。旧 AGENT 的完整接口、图源和实测原文见 [拆分前原稿](others/originals/AGENT-before-upstream-package.md)，逐章迁移表见 [AGENT 8](AGENT.md#8-原稿保留与逐节迁移)。
 
-阅读顺序：第 1 节看模块职责与 UML，第 2 节看执行装配，第 3 节看上下文和任务分发，第 4 节看运行期间的工具协议，第 5 节看恢复，第 6 节看接入证据。当前实现使用上游真实 `Agent` 与 `AgentInvocation`，应用通过 bootstrap 完成 Config 转换和资源声明。
+阅读顺序：第 1 节看模块职责与 UML，第 2 节看执行装配，第 3 节看上下文和任务分发，第 4 节看运行期间的工具协议，第 5 节看恢复，第 6 节看接入证据。当前实现使用上游真实 `Agent` 与 `AgentInvocation`，应用通过 pipeline 完成 Config 转换和资源声明。
 
 ## 1. 业务入口与责任
 
@@ -45,7 +45,7 @@ Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr�
 
 ### 1.3 控制面与上游 Agent 的类关系
 
-图中的 workflow 类型均为已有类型；Agent 是上游公开类型，由应用 bootstrap 构造后交给 runner。知识库与运行日志属于应用设施，均不进入上游 package。
+图中的 workflow 类型均为已有类型；Agent 是上游公开类型，由应用 pipeline 构造后交给 runner。知识库与运行日志属于应用设施，均不进入上游 package。
 
 ```mermaid
 classDiagram
@@ -138,8 +138,8 @@ Agent 不反向持有 controller 或 WorkflowTask。业务任务经下游已提�
 
 | 接口 | 用途 | 所有权 |
 | --- | --- | --- |
-| `agent.Agent(...)`／`agent.bootstrap.bindRuntime(...)` | 构造已配置 Agent，或只取得返回全新 `HarnessRuntime` 的无参 callable | 上游执行 package |
-| `openlibr.bootstrap.createExecutor(config, name=None, *, projectDirectory, overrides, registry, assembler, environmentPolicy) -> Agent` | 复制应用 Config，转换产品设置、路径和环境，绑定 descriptor 与 assembler | OpenLibr 应用包装；返回上游 `Agent` |
+| `openlibr.agent.Agent(...)`／`openlibr.agent.bootstrap.bindRuntime(...)` | 构造已配置 Agent，或只取得返回全新 `HarnessRuntime` 的无参 callable | 上游执行 package |
+| `openlibr.pipeline.createExecutor(config, name=None, *, projectDirectory, overrides, registry, assembler, environmentPolicy) -> Agent` | 复制应用 Config，转换产品设置、路径和环境，绑定 descriptor 与 assembler | OpenLibr 应用包装；返回上游 `Agent` |
 | `validateWorkflowResources(config, materialDirectories, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检 | OpenLibr 业务装配 |
 | `createWorkflowExecutor(config, workDirectory, materialDirectories, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和 `composeStartup` 回调，要求 sandbox | OpenLibr 业务装配；调用上游公开入口 |
 
@@ -163,7 +163,7 @@ settings 的根 writable 判断配置能力及运行锁／checkpoint 保护，li
 
 预检拒绝素材与可写资源重叠，绑定目标遵循绝对路径及 HOME／WORKSPACE／RUN 占位规则。exec 在实际投影时再次检查源和目标，禁止用户挂载、素材、工作区或任务元数据暴露任何保护根或祖先。原生 requirements 只允许精确声明的必要资源例外，不开放其整个父目录。
 
-SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明文件及其旁文件，未知文件、子目录或 symlink 均拒绝。原生配置按文件挂载，不开放父目录。workflow 只投影本次素材和显式声明的客户端资源，不挂载整个仓库。`clientReadOnlyPaths` 声明解释器、库以及 `agent`／`openlibr` 包目录，`clientPythonPath` 声明子进程所需的两个包父目录；exec 不再按源码位置自动推断。
+SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明文件及其旁文件，未知文件、子目录或 symlink 均拒绝。原生配置按文件挂载，不开放父目录。workflow 只投影本次素材和显式声明的客户端资源，不挂载整个仓库。`clientReadOnlyPaths` 声明解释器、库以及 `openlibr.agent`／`openlibr` 包目录，`clientPythonPath` 声明子进程所需的包父目录；exec 不再按源码位置自动推断。
 
 素材按 add 引用目录只读投影；纯文字写到同一素材根下。Agent 不直接挂载知识库，知识内容只经受控查询读取。事实依据应用后内嵌 fact.jsonl，派生自由正文在 deriv.jsonl，不另建经验材料文件树。
 
@@ -173,7 +173,7 @@ SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明
 
 | 当前行为 | 接入方式 | 不变量 |
 | --- | --- | --- |
-| bootstrap 用 Config 构造 Agent | 应用侧转换为明确 harness 设置、环境策略与资源声明，再构造上游 Agent；`createExecutor`／`createWorkflowExecutor` 是应用适配入口 | 上游不认识库目录、日志、checkpoint 或业务配置协议 |
+| pipeline 用 Config 构造 Agent | 应用侧转换为明确 harness 设置、环境策略与资源声明，再构造上游 Agent；`createExecutor`／`createWorkflowExecutor` 是应用适配入口 | 上游不认识库目录、日志、checkpoint 或业务配置协议 |
 | runner 每次构造 AgentInvocation | 经 Agent 的统一输入规范化提供本次消息／显式启动来源及控制值 | 一套装配与执行逻辑，不维护两套 workflow |
 | profile 只声明稳定来源 | 本次 startupSource 与 startupData 单独传入，`composeStartup(template, data)` 回调由应用在构造 assembler 时绑定 | runner 只选择来源和数据，assembler 产生 blocks／manifest；业务正文不写进 runner |
 | 建通道前生成 invocationId | 原样交给 Agent 的显式调用身份入口 | channel、Runtime、观测与结果关联同一身份，不在上游再次生成 |
@@ -381,7 +381,7 @@ AGENT_SUBMISSION_TOKEN
 AGENT_INVOCATION_ID
 ```
 
-OpenLibr 的 `openlibr.cli.submit` 是下游适配器：优先使用 `AGENT_*`，缺失时从旧 `OPENLIBR_*` 业务变量补齐，再调用 `agent.submit`。workflow 的 WorkflowChannel 仍使用 `OPENLIBR_*`，但通用 `submit` 命令可兼容两类调用。当前调用示例：
+OpenLibr 的 `openlibr.cli.submit` 是下游适配器：优先使用 `AGENT_*`，缺失时从旧 `OPENLIBR_*` 业务变量补齐，再调用 `openlibr.agent.submit`。workflow 的 WorkflowChannel 仍使用 `OPENLIBR_*`，但通用 `submit` 命令可兼容两类调用。当前调用示例：
 
 ```sh
 python -m openlibr submit --json '{"result":4}'
@@ -493,13 +493,13 @@ hist @ seek --exp example    # 类型错误，列表没有接收方
 
 ### 6.1 OpenCode 接入与既有验证
 
-原生通用语义见 AGENT 6.1。当前实现为 `agent/harness/entry/opencode.py`，验证版本 1.19.4。当前 Python 接入保持如下：
+原生通用语义见 AGENT 6.1。当前实现为 `openlibr/agent/harness/entry/opencode.py`，验证版本 1.19.4。当前 Python 接入保持如下：
 
 ```python
 from pathlib import Path
-from agent import AgentInvocation
+from openlibr.agent import AgentInvocation
 from openlibr import Config
-from openlibr.bootstrap import createExecutor
+from openlibr.pipeline import createExecutor
 
 config = Config.load()
 agent = createExecutor(config, projectDirectory=Path("project"))

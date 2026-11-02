@@ -7,14 +7,14 @@ import sys
 
 import pytest
 
-from agent import (
+from openlibr.agent import (
     Agent, AgentInvocation, AlwaysOnContext, ContextAssembler, ContextManifest,
     ContextPlan, EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
     ExecutionEnvironment, HarnessDescriptor, HarnessOption, HarnessRegistry,
     HarnessRuntime, ProcessRunner, StartupMessage, SubmissionChannel,
 )
 from openlibr import Config
-from openlibr.bootstrap import (
+from openlibr.pipeline import (
     _openCodeSettings, _protectedResources, clientPythonPath, clientReadOnlyPaths,
     createExecutor, createWorkflowExecutor,
 )
@@ -253,7 +253,7 @@ def test_generic_executor_runs_development_task_without_library(tmp_path):
 
 
 def test_workflow_executor_injects_knowledge_and_sandbox_protection(tmp_path, monkeypatch):
-    from agent.harness import entry
+    from openlibr.agent.harness import entry
 
     config = Config.load(tmp_path / "config.json")
     config.update({"defaultHarness": "echo", "harnesses": {"echo": {}}})
@@ -393,7 +393,7 @@ def test_opencode_override_work_directory_keeps_old_configure_priority(tmp_path)
 
 
 def test_invalid_opencode_prompt_mode_is_rejected(tmp_path):
-    from agent.harness.entry.opencode import buildRuntime
+    from openlibr.agent.harness.entry.opencode import buildRuntime
 
     config = Config.load(tmp_path / "config.json")
     config.update({"harnesses": {"opencode": {"promptMode": "invalid"}}})
@@ -428,7 +428,7 @@ def test_opencode_agent_null_append_is_valid_and_replace_defers_to_product(tmp_p
 
 
 def test_opencode_replace_with_null_agent_is_rejected_by_product(tmp_path):
-    from agent.harness.entry.opencode import buildRuntime
+    from openlibr.agent.harness.entry.opencode import buildRuntime
 
     config = Config.load(tmp_path / "config.json")
     settings = _openCodeSettings(

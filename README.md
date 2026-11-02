@@ -42,7 +42,7 @@ Check requirements without changing packages, configuration, shell files or rece
 ./scripts/setup.sh --action uninstall --check
 ```
 
-Use `--python /path/to/python` or `PYTHON` to select an existing environment, including when uninstalling. The script supports absolute invocation paths from any directory. It does not use sudo, create another Python environment or change Git configuration. A package-manager failure stops setup with its error.
+Use `--python /path/to/python` (or `--python=/path/to/python`) or `PYTHON` to select an existing environment, including when uninstalling. The script supports absolute invocation paths from any directory. It does not use sudo, create another Python environment or change Git configuration. A package-manager failure stops setup with its error.
 
 ### Configuration and Agent readiness
 

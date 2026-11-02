@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from agent import ContextAssembler
+from openlibr.agent import ContextAssembler
 from openlibr import Config
-from openlibr.bootstrap import _openCodeSettings, composeWorkflowStartup, environmentPolicyFromConfig
+from openlibr.pipeline import _openCodeSettings, composeWorkflowStartup, environmentPolicyFromConfig
 from openlibr.cli.main import main
 from openlibr.cli.workflows import runAdd
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest
@@ -102,7 +102,7 @@ def configured(tmp_path):
 def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     added = yaml.safe_load(capsys.readouterr().out)
@@ -121,7 +121,7 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
 
 
 def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
-    from agent import EnvironmentPolicy, ExecutionEnvironment, HarnessRuntime
+    from openlibr.agent import EnvironmentPolicy, ExecutionEnvironment, HarnessRuntime
     from openlibr.storage.library import KnowledgeLibrary
 
     library = KnowledgeLibrary(tmp_path / "library")
@@ -170,7 +170,7 @@ def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, 
     def must_not_build(*args, **kwargs):
         raise AssertionError("Executor must not be built when a material overlaps the library")
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw", "--dir", str(tmp_path)]) == 1
     assert "must not overlap the knowledge library" in capsys.readouterr().err
     assert main(["--config", str(config.configFile), "add", "raw", "--dir", str(inside)]) == 1
@@ -280,7 +280,7 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
             return SimpleNamespace(status="failed", submitted=False, complete=False)
 
     monkeypatch.setattr(
-        "openlibr.bootstrap.createExecutor", lambda *args, **kwargs: StoppedExecutor(),
+        "openlibr.pipeline.createExecutor", lambda *args, **kwargs: StoppedExecutor(),
     )
     result = runAdd(
         config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
@@ -320,7 +320,7 @@ def test_workflow_rejects_host_mode_instead_of_pretending_to_isolate(tmp_path, m
     def must_not_build(*args, **kwargs):
         raise AssertionError("Host mode must be rejected before building an executor")
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
     assert "requires sandbox mode" in capsys.readouterr().err
 
@@ -332,7 +332,7 @@ def test_startup_carries_input_materials_and_readable_directory_index(tmp_path, 
     (materials / "run.log").write_text("observed output", encoding="utf-8")
     (materials / "data").mkdir()
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main([
         "--config", str(config.configFile), "add", "caller supplied wording", "--dir", str(materials),
@@ -402,7 +402,7 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
 def test_run_log_tracks_consumed_tasks_without_payloads(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
@@ -474,11 +474,11 @@ def test_replaying_an_old_task_does_not_report_the_current_task_as_consumed(tmp_
 @pytest.mark.fake_model
 def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, capsys):
     from openlibr.core import RelationType, Tag, TagAssociation
-    from agent import (
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )
-    from agent import ProcessRunner
+    from openlibr.agent import ProcessRunner
     from openlibr.storage.library import KnowledgeLibrary
 
     config = configured(tmp_path)
@@ -557,7 +557,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         captured["work"] = projectDirectory
         return SandboxCliExecutor()
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", fakeCreateExecutor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", fakeCreateExecutor)
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 0
     answer = yaml.safe_load(capsys.readouterr().out)
     assert answer == {
@@ -578,7 +578,7 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
         captured["policy"] = environmentPolicy
         return FailedExecutor()
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", fakeCreateExecutor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", fakeCreateExecutor)
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
     assert set(captured["policy"].protectedRoots) == {
         config.getPath("library").resolve(),
@@ -594,9 +594,9 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
 def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path, case):
     from dataclasses import replace
 
-    from agent import EnvironmentPolicy, EnvironmentUnavailable
-    from agent.harness.entry.opencode import buildRuntime
-    from openlibr.bootstrap import _openCodeSettings, environmentPolicyFromConfig
+    from openlibr.agent import EnvironmentPolicy, EnvironmentUnavailable
+    from openlibr.agent.harness.entry.opencode import buildRuntime
+    from openlibr.pipeline import _openCodeSettings, environmentPolicyFromConfig
 
     config = Config.load(tmp_path / "config.json")
     config.update({
@@ -636,7 +636,7 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
 def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
     from dataclasses import replace
 
-    from agent import (
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )
@@ -667,7 +667,7 @@ def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
 def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library_exists, kind):
     from dataclasses import replace
 
-    from agent import (
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment, PathBinding,
     )
@@ -747,7 +747,7 @@ def test_observer_monotonic_clocks_ignore_replayed_tasks(tmp_path, monkeypatch):
 def test_default_paths_with_a_protected_library_still_open(tmp_path):
     from dataclasses import replace
 
-    from agent import (
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )
@@ -790,11 +790,11 @@ def test_prompt_methods_follow_phase_permissions():
 
 
 def test_real_sandbox_keeps_library_hidden_and_task_metadata_writable(tmp_path):
-    from agent import (
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )
-    from agent import ProcessRunner
+    from openlibr.agent import ProcessRunner
 
     library = tmp_path / "library"
     library.mkdir()
@@ -886,7 +886,7 @@ def _gitStatus(root):
 def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
@@ -912,7 +912,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
 ):
     config = configured(tmp_path)
     failing = CliDrivingExecutor(failAtFirstCompletion=True)
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: failing)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
     state = json.loads(config.getPath("state").read_text())
@@ -922,7 +922,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     assert checkpoint["controller"]["stateEndConfirmed"] is False
 
     retry = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: retry)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: retry)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert retry.calls >= 1
@@ -944,7 +944,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
 
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     real = KnowledgeLibrary.finalizeIteration
     failed = {"once": False}
 
@@ -968,7 +968,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
     def must_not_build(*args, **kwargs):
         raise AssertionError("retry must not start another business Agent")
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert _commitCount(library) == 1
@@ -985,7 +985,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
 
     config = configured(tmp_path)
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     def crashAfterCommit(self, marker):
         raise OSError("simulated crash after commit")
@@ -1003,7 +1003,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
     def must_not_build(*args, **kwargs):
         raise AssertionError("committed retry must not run business work")
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert _commitCount(library) == 1
@@ -1015,7 +1015,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
 ):
     config = configured(tmp_path)
     failing = CliDrivingExecutor(failAtFirstCompletion=True)
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: failing)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
     state = config.getPath("state")
@@ -1024,7 +1024,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
     def must_not_build(*args, **kwargs):
         raise AssertionError("conflicting request must not start an Agent")
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 1
     assert "unfinished workflow checkpoint" in capsys.readouterr().err
     assert state.read_bytes() == before
@@ -1094,7 +1094,7 @@ def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(
     assert _commitCount(library.root) == 1
 
     executor = NoChangeMergeExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
     assert _commitCount(library.root) == 1
@@ -1136,7 +1136,7 @@ def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path,
 
     monkeypatch.setattr(KnowledgeLibrary, "lock", competingCommitBeforeLock)
     executor = NoChangeMergeExecutor()
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", lambda *args, **kwargs: executor)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
     assert _commitCount(library.root) == 2
@@ -1164,7 +1164,7 @@ def _split_host_resources(tmp_path):
 
 @pytest.mark.parametrize("resource", ["state", "logs", "database", "config"])
 def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, resource):
-    from openlibr.bootstrap import validateWorkflowResources
+    from openlibr.pipeline import validateWorkflowResources
 
     config = _split_host_resources(tmp_path)
     material = tmp_path / "material"
@@ -1186,8 +1186,8 @@ def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, 
 def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path):
     from dataclasses import replace
 
-    from openlibr.bootstrap import _protectedResources
-    from agent import (
+    from openlibr.pipeline import _protectedResources
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )
@@ -1217,12 +1217,12 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
 ):
     from dataclasses import replace
 
-    from openlibr.bootstrap import _protectedResources
-    from agent import (
+    from openlibr.pipeline import _protectedResources
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )
-    from agent import ProcessRunner
+    from openlibr.agent import ProcessRunner
 
     config = _split_host_resources(tmp_path)
     for name in ("state", "logs"):
@@ -1280,7 +1280,7 @@ def test_cli_rejects_symlinked_material_without_reading_it(tmp_path, monkeypatch
     def must_not_build(*args, **kwargs):
         raise AssertionError("symlinked material must be rejected before the Agent starts")
 
-    monkeypatch.setattr("openlibr.bootstrap.createExecutor", must_not_build)
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main([
         "--config", str(config.configFile), "add", "raw", "--dir", str(linked),
     ]) == 1
@@ -1291,8 +1291,8 @@ def test_cli_rejects_symlinked_material_without_reading_it(tmp_path, monkeypatch
 def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     from dataclasses import replace
 
-    from openlibr.bootstrap import _protectedResources
-    from agent import (
+    from openlibr.pipeline import _protectedResources
+    from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
     )

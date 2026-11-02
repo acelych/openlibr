@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from openlibr import Config
-from openlibr import bootstrap
+from openlibr import pipeline
 
 
 pytestmark = pytest.mark.unit
@@ -19,12 +19,12 @@ def test_workflow_policy_declares_python_libraries_and_packages_only(tmp_path):
         "paths": {"library": "library"},
         "executionEnvironment": {"mode": "sandbox"},
     })
-    policy = bootstrap._workflowPolicy(
+    policy = pipeline._workflowPolicy(
         config, config.getPath("library"), (),
     )
     declared = set(policy.readOnlyPaths)
-    for name in ("openlibr", "agent", "yaml"):
-        module = __import__(name)
+    for name in ("openlibr", "openlibr.agent", "yaml"):
+        module = __import__(name, fromlist=["__file__"])
         assert Path(module.__file__).resolve().parent in declared
     assert Path(sys.executable) in declared
     assert Path(sys.executable).resolve() in declared
@@ -33,7 +33,8 @@ def test_workflow_policy_declares_python_libraries_and_packages_only(tmp_path):
 
 
 def test_client_python_path_contains_package_and_dependency_parents():
-    roots = bootstrap.clientPythonPath().split(os.pathsep)
-    for name in ("openlibr", "agent", "yaml"):
-        module = __import__(name)
+    roots = pipeline.clientPythonPath().split(os.pathsep)
+    for name in ("openlibr", "yaml"):
+        module = __import__(name, fromlist=["__file__"])
         assert str(Path(module.__file__).resolve().parent.parent) in roots
+    assert str(Path(__import__("openlibr.agent", fromlist=["__file__"]).__file__).resolve().parents[2]) in roots

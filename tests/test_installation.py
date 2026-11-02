@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -13,6 +14,66 @@ import pytest
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[1]
+COMMAND_TIMEOUT = 60
+
+
+def run_bounded(command, *, input=None, timeout=COMMAND_TIMEOUT, **kwargs):
+    process = subprocess.Popen(
+        command, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True, **kwargs,
+    )
+    try:
+        stdout, stderr = process.communicate(input=input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise AssertionError(f"Command timed out after {timeout}s: {command!r}") from None
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def populate_scripts(scripts):
+    scripts.mkdir(parents=True)
+    entry = scripts / "openlibr"
+    entry.write_text('#!/bin/sh\nprintf "OpenLibr fixture entry\\n"\n')
+    entry.chmod(0o755)
+    return scripts
+
+
+def write_interpreter(tools, name, scripts):
+    python = tools / name
+    body = '''
+import json, os, pathlib, sys, sysconfig
+sys.executable = os.path.abspath(__file__)
+original_get_path = sysconfig.get_path
+sysconfig.get_path = lambda name, *a, **kw: SCRIPTS_LITERAL if name == "scripts" else original_get_path(name, *a, **kw)
+args = sys.argv[1:]
+if args[:2] == ["-m", "pip"]:
+    with open(os.environ["PIP_LOG"], "a") as stream:
+        stream.write(json.dumps(args[2:]) + "\\n")
+    if len(args) > 2 and args[2] == "install" and os.environ.get("PIP_FAIL"):
+        sys.exit(9)
+    if args[2:4] == ["show", "openlibr"] and os.environ.get("PACKAGE_MISSING"):
+        sys.exit(1)
+elif args[:1] == ["-c"]:
+    if os.environ.get("OLD_PYTHON") and "version_info" in args[1]:
+        sys.exit(1)
+    exec(args[1])
+elif args == ["-"]:
+    exec(sys.stdin.read(), {"__name__": "__main__"})
+elif args and args[0].endswith("setup.py"):
+    import runpy
+    sys.argv = args
+    runpy.run_path(args[0], run_name="__main__")
+else:
+    sys.exit(99)
+'''.replace("SCRIPTS_LITERAL", repr(str(scripts)))
+    python.write_text(f"#!{sys.executable}\n" + body)
+    python.chmod(0o755)
+    return python
 
 
 @pytest.fixture
@@ -28,47 +89,15 @@ def installation(tmp_path):
     (home / ".bashrc").write_text("# user settings\nexport USER_SENTINEL=preserved\n")
     tools = tmp_path / "tools"
     tools.mkdir()
-    scripts = tmp_path / "python environment/bin"
-    scripts.mkdir(parents=True)
-    entry = scripts / "openlibr"
-    entry.write_text('#!/bin/sh\nprintf "OpenLibr fixture entry\\n"\n')
-    entry.chmod(0o755)
+    scripts = populate_scripts(tmp_path / "python environment/bin")
     log = tmp_path / "pip.jsonl"
-    python = tools / "chosen-python"
-    python.write_text(f"#!{sys.executable}\n" + '''
-import json, os, pathlib, sys, sysconfig
-args = sys.argv[1:]
-if args[:2] == ["-m", "pip"]:
-    with open(os.environ["PIP_LOG"], "a") as stream:
-        stream.write(json.dumps(args[2:]) + "\\n")
-    if args[2] == "install" and os.environ.get("PIP_FAIL"):
-        sys.exit(9)
-    if args[2:4] == ["show", "openlibr"] and os.environ.get("PACKAGE_MISSING"):
-        sys.exit(1)
-elif args[0] == "-c":
-    if os.environ.get("OLD_PYTHON") and "version_info" in args[1]:
-        sys.exit(1)
-    exec(args[1])
-elif args == ["-"] or args[0].endswith("setup.py"):
-    original = sysconfig.get_path
-    sysconfig.get_path = lambda name, *a, **kw: os.environ["SCRIPTS_DIR"] if name == "scripts" else original(name, *a, **kw)
-    if args == ["-"]:
-        exec(sys.stdin.read(), {"__name__": "__main__"})
-    else:
-        import runpy
-        sys.argv = args
-        runpy.run_path(args[0], run_name="__main__")
-else:
-    sys.exit(99)
-''')
-    python.chmod(0o755)
+    python = write_interpreter(tools, "chosen-python", scripts)
     (tools / "dirname").symlink_to(shutil.which("dirname"))
     git = tools / "git"
     git.write_text('#!/bin/sh\nprintf "git version fixture\\n"\n')
     git.chmod(0o755)
     env = {**os.environ, "HOME": str(home), "SHELL": "/bin/bash", "PATH": str(tools),
-           "PYTHON": str(python), "PIP_LOG": str(log), "SCRIPTS_DIR": str(scripts),
-           "PYTHONPATH": str(ROOT)}
+           "PYTHON": str(python), "PIP_LOG": str(log), "PYTHONPATH": str(ROOT)}
     for key in ("OLD_PYTHON", "PIP_FAIL", "PACKAGE_MISSING", "ZDOTDIR"):
         env.pop(key, None)
     return root, home, scripts, tools, log, env
@@ -77,8 +106,8 @@ else:
 def invoke(fixture, script, *args, **overrides):
     root, _, _, _, _, env = fixture
     script = {"install.sh": "install-openlibr.sh", "uninstall.sh": "uninstall-openlibr.sh"}.get(script, script)
-    return subprocess.run(["/bin/bash", str(root / "scripts" / script), *args], cwd=root.parent,
-                          env={**env, **overrides}, text=True, capture_output=True)
+    return run_bounded(["/bin/bash", str(root / "scripts" / script), *args], cwd=root.parent,
+                       env={**env, **overrides})
 
 
 def calls(fixture):
@@ -234,15 +263,77 @@ def test_missing_python_argument_fails_without_side_effects(installation, script
     assert calls(installation) == []
 
 
-def setup(fixture, *args, input="", **overrides):
+def setup_sh(fixture, *args, input="", **overrides):
     root, _, _, _, _, env = fixture
-    return subprocess.run(["/bin/bash", str(root / "scripts/setup.sh"), "--component", "openlibr", *args],
-                          cwd=root.parent, env={**env, **overrides}, input=input,
-                          text=True, capture_output=True)
+    return run_bounded(["/bin/bash", str(root / "scripts/setup.sh"), *args],
+                       cwd=root.parent, env={**env, **overrides}, input=input)
+
+
+def setup(fixture, *args, input="", **overrides):
+    return setup_sh(fixture, "--component", "openlibr", *args, input=input, **overrides)
 
 
 def receipt(fixture):
     return fixture[2] / ".openlibr-installation.json"
+
+
+def selected_interpreter(fixture, name="selected-python"):
+    scripts = populate_scripts(fixture[0].parent / f"{name} scripts/bin")
+    return write_interpreter(fixture[3], name, scripts), scripts
+
+
+@pytest.mark.parametrize("style", ["equals", "spaced"])
+def test_python_argument_selects_manager_and_receipt_environment(installation, style):
+    selected, selected_scripts = selected_interpreter(installation)
+    if style == "equals":
+        arguments = (f"--python={selected}",)
+    else:
+        arguments = ("--python", str(selected))
+    result = setup(installation, *arguments, PACKAGE_MISSING="1")
+    assert result.returncode == 0, result.stderr
+    assert f"Python: {selected}" in result.stdout
+    assert (selected_scripts / ".openlibr-installation.json").exists()
+    assert not receipt(installation).exists()
+    assert ["install", "-e", str(installation[0])] in calls(installation)
+
+
+@pytest.mark.parametrize("arguments", [
+    ("--python=",),
+    ("--python", ""),
+    ("--python=--check",),
+    ("--python", "--check"),
+    ("--python",),
+])
+def test_empty_or_malformed_python_argument_fails_before_any_change(installation, arguments):
+    home = installation[1]
+    result = setup(installation, *arguments, PACKAGE_MISSING="1")
+    assert result.returncode != 0
+    assert "requires an interpreter path" in result.stderr
+    assert calls(installation) == []
+    assert not receipt(installation).exists()
+    assert not (home / ".config").exists()
+    assert not (home / ".local").exists()
+
+
+def test_python_from_path_is_used_without_argument_or_environment(installation):
+    tools = installation[3]
+    (tools / "python").symlink_to(tools / "chosen-python")
+    result = setup_sh(installation, "--component", "openlibr", "--check", PYTHON="", PACKAGE_MISSING="1")
+    assert result.returncode == 0, result.stderr
+    assert f"Python: {tools / 'python'}" in result.stdout
+    assert not receipt(installation).exists()
+    assert not (installation[1] / ".config").exists()
+
+
+@pytest.mark.parametrize("arguments", [
+    ("--component", "openlibr", "--check"),
+    ("--component", "openlibr", "--action", "status"),
+])
+def test_non_python_arguments_are_consumed_by_shell_preparse(installation, arguments):
+    result = setup_sh(installation, *arguments, PACKAGE_MISSING="1")
+    assert result.returncode == 0, result.stderr
+    assert not receipt(installation).exists()
+    assert not (installation[1] / ".config").exists()
 
 
 def git_commit(fixture, text):

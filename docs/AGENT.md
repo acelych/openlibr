@@ -1,8 +1,8 @@
 # Agent 执行 package：Agent、Harness 与 Execution
 
-本文先从参与者、用例和功能边界讨论通用 Agent 执行 package，再检查结构模型。它协调外部下游任务、上下文与系统提示词、模型执行和系统工具；不拥有下游的业务流程。`agent`、`harness`、`exec` 集中在同一 Python package，内部执行依赖方向为 **agent → harness → exec**；具体 harness 继承公共基类，而非公共基类依赖具体实现。
+本文先从参与者、用例和功能边界讨论通用 Agent 执行 package，再检查结构模型。它协调外部下游任务、上下文与系统提示词、模型执行和系统工具；不拥有下游的业务流程。`openlibr.agent` 下的 `agent`、`harness`、`exec` 集中在同一 Python package，内部执行依赖方向为 **agent → harness → exec**；具体 harness 继承公共基类，而非公共基类依赖具体实现。
 
-**范围与状态：本文描述顶层 `agent` package 的当前实现。** 三分区、唯一 `HarnessRuntime` 抽象基类及其公共生命周期已经实现；`Agent` 是真实工作对象，不另包一层执行器。包入口为 `agent`，不要求独立安装、独立发行或另建配置文件；OpenLibr 通过自身 bootstrap 转换 Config 和资源声明后调用该入口。`native` 是已注册的第二个最小 harness，默认 harness 仍是 `opencode`。
+**范围与状态：本文描述 `openlibr.agent` 子 package 的当前实现。** 三分区、唯一 `HarnessRuntime` 抽象基类及其公共生命周期已经实现；`Agent` 是真实工作对象，不另包一层执行器。包入口为 `openlibr.agent`，不要求独立安装、独立发行或另建配置文件；OpenLibr 通过自身 pipeline 转换 Config 和资源声明后调用该入口。`native` 是已注册的第二个最小 harness，默认 harness 仍是 `opencode`。
 
 **建模目标：提炼已调研产品的共同能力语义及扩展边界，不覆盖产品功能并集。** [调研](research/harness-products-and-modeling-evidence.md) 保存证据与差异，本文据此收敛用例和接口职责。先看第 1.0 节的产品目标与第 1.3 节的核心／扩展分界，再核对既有结构；不要求所有原生实现公开相同内部结构，也不把举例当作组成穷举。
 
@@ -157,12 +157,12 @@ flowchart TB
     end
 ```
 
-公共基类和通用 registry 不导入 OpenCode 或 NativeRuntime。具体实现依赖并继承基类；只有具体实现使用其模型服务或原生产品。普通装配／产品注册入口可以显式知道需要注册的实现，将构造 callable 交给 registry；这不等于 registry 的公共定义依赖具体产品。现有 `agent/harness/entry/__init__.py` 的内置产品注册属于装配，不并入通用 registry 职责。
+公共基类和通用 registry 不导入 OpenCode 或 NativeRuntime。具体实现依赖并继承基类；只有具体实现使用其模型服务或原生产品。普通装配／产品注册入口可以显式知道需要注册的实现，将构造 callable 交给 registry；这不等于 registry 的公共定义依赖具体产品。现有 `openlibr/agent/harness/entry/__init__.py` 的内置产品注册属于装配，不并入通用 registry 职责。
 
-三个职责集中在顶层 `agent` 包，`exec` 不再嵌套在某个 harness 内。Agent 编排代码放在根包模块中，不再造 `agent/agent/`。当前布局如下：
+三个职责集中在 `openlibr.agent` 子包，`exec` 不再嵌套在某个 harness 内。Agent 编排代码放在该子包根模块中，不再造 `openlibr/agent/agent/`。当前布局如下：
 
 ```text
-agent/
+openlibr/agent/
   __init__.py         # Agent 与明确的公共出口
   executor.py         # Agent 执行主体及内部调用／结果记录
   context.py          # 声明、装配与来源解析
@@ -179,12 +179,12 @@ agent/
 
 | 所在位置 | 可以依赖 | 不可以依赖 |
 | --- | --- | --- |
-| agent | 运行逻辑使用 HarnessRuntime、自身上下文和提交通道、标准库及显式回调；构造阶段可调用上游普通绑定函数 | 在运行逻辑中直接使用 exec 或具体产品类；下游 Config、业务 prompts、领域类型和业务 CLI |
-| harness 基类 | exec、标准库 | 具体 harness 实现、模型供应商协议、agent、ContextPlan、SubmissionReceipt、下游业务对象 |
-| 通用 registry／descriptor 定义 | HarnessRuntime 公共类型、通用选项和构造 callable | 具体实现模块及其服务客户端；产品注册由普通装配入口完成 |
-| 具体 harness | HarnessRuntime、exec、自己的配置及原生协议 | agent 类型、下游应用及其配置文件协议 |
-| exec | 标准库及明确的系统设施依赖；自身资源声明 | agent、harness 状态和原生事件、下游 Config、业务命令或源码位置 |
-| 普通运行绑定函数 | registry、选中 entry、exec 与显式设置；返回 Runtime 构造 callable | 反向导入 Agent 执行主体、创建第二个执行器、下游配置发现、业务状态和模型调用 |
+| `openlibr.agent` | 运行逻辑使用 HarnessRuntime、自身上下文和提交通道、标准库及显式回调；构造阶段可调用上游普通绑定函数 | 在运行逻辑中直接使用 exec 或具体产品类；下游 Config、业务 prompts、领域类型和业务 CLI |
+| `openlibr.agent.harness` 基类 | exec、标准库 | 具体 harness 实现、模型供应商协议、agent、ContextPlan、SubmissionReceipt、下游业务对象 |
+| `openlibr.agent.harness` 通用 registry／descriptor 定义 | HarnessRuntime 公共类型、通用选项和构造 callable | 具体实现模块及其服务客户端；产品注册由普通装配入口完成 |
+| `openlibr.agent.harness` 具体实现 | HarnessRuntime、exec、自己的配置及原生协议 | agent 类型、下游应用及其配置文件协议 |
+| `openlibr.agent.exec` | 标准库及明确的系统设施依赖；自身资源声明 | agent、harness 状态和原生事件、下游 Config、业务命令或源码位置 |
+| `openlibr.agent.bootstrap` 普通绑定函数 | registry、选中 entry、exec 与显式设置；返回 Runtime 构造 callable | 反向导入 Agent 执行主体、创建第二个执行器、下游配置发现、业务状态和模型调用 |
 | 下游应用 | package 的公开入口与值类型 | package 私有运行句柄；不得要求 package 回读自身全局设施 |
 
 descriptor 的 build 签名只接收显式 settings、projectDirectory、overrides 和可选 EnvironmentPolicy，不接收应用 Config；应用配置到这些值的转换留在下游。
@@ -210,7 +210,7 @@ descriptor 的 build 签名只接收显式 settings、projectDirectory、overrid
 
 **外部看到的是一个可配置、可复用的 Agent 执行器。** 调用方为它选择执行实现、提供指导与执行条件，再提交任务，取得结果或继续已有会话。agent／harness／exec 是内部责任划分，不是调用方必须自行协调的三套 API。
 
-顶层包名为 **`agent`**，日常根入口为 `from agent import Agent`。根包导出 `Agent`、`AgentInvocation`、`AgentResult`；上下文类型 `ContextProfile`、`ContextSource`、`ContextAssembler`、`ContextPlan`、`AlwaysOnContext`、`ContextBlock`、`StartupMessage`、`ContextManifest`、`ReferenceResolver`；提交类型 `SubmissionChannel`、`SubmissionReceipt`、`submit`、`JsonValue`；执行环境类型 `EnvironmentPolicy`、`EnvironmentRequirements`、`PathBinding`、`ExecutionEnvironment`、`ProcessRunner`、`ProcessExecution`、`EnvironmentUnavailable`；扩展面 `HarnessRuntime`、`HarnessRegistry`、`HarnessDescriptor`、`HarnessOption`。具体 `OpenCodeRuntime`／`OpenCodeConfig`、`NativeRuntime`／`NativeConfig`／`SessionStore`、`RunEnvironment` 句柄、原生事件和 `agent.harness.entry.registry` 实例不进入根导出。导入根包不加载内置产品；普通绑定入口在需要时才加载 `agent.harness.entry`。
+子包名为 **`openlibr.agent`**，日常根入口为 `from openlibr.agent import Agent`。根包导出 `Agent`、`AgentInvocation`、`AgentResult`；上下文类型 `ContextProfile`、`ContextSource`、`ContextAssembler`、`ContextPlan`、`AlwaysOnContext`、`ContextBlock`、`StartupMessage`、`ContextManifest`、`ReferenceResolver`；提交类型 `SubmissionChannel`、`SubmissionReceipt`、`submit`、`JsonValue`；执行环境类型 `EnvironmentPolicy`、`EnvironmentRequirements`、`PathBinding`、`ExecutionEnvironment`、`ProcessRunner`、`ProcessExecution`、`EnvironmentUnavailable`；扩展面 `HarnessRuntime`、`HarnessRegistry`、`HarnessDescriptor`、`HarnessOption`。具体 `OpenCodeRuntime`／`OpenCodeConfig`、`NativeRuntime`／`NativeConfig`／`SessionStore`、`RunEnvironment` 句柄、原生事件和 `openlibr.agent.harness.entry.registry` 实例不进入根导出。导入根包不加载内置产品；普通绑定入口在需要时才加载 `openlibr.agent.harness.entry`。
 
 普通调用不要求理解 Executor／Invocation／Result 类型名。`Agent` 是真实工作对象，不是大写工厂或第二层包装执行器。它持有已绑定的工作方式，直接接受任务文本并返回可读取结果。高级接入与具体实现扩展继续复用已有设施：
 
@@ -229,7 +229,7 @@ RunEnvironment 句柄、原生事件解析、产品内部历史与工具执行�
 当前调用形式如下：
 
 ```python
-from agent import Agent
+from openlibr.agent import Agent
 
 coder = Agent(
     harness="opencode",
@@ -246,7 +246,7 @@ print(result.text)
 
 `Agent` 构造时冻结工作设置：关键字参数 `harness`、`workspace`、`model`、`harnessOptions`、`environmentPolicy`、`registry`、`profile`、`assembler`、`buildRuntime`。未提供 `harness` 时使用 `opencode`；`workspace` 未提供时由绑定入口取构造时 cwd；显式 `model` 与 `harnessOptions.model` 冲突时拒绝。`profile` 与 `assembler` 作为构造输入保留，并以只读属性公开；不提供运行中原地修改设置的协议。改变绑定设置需要重新构造 Agent。
 
-`buildRuntime` 是高级入口，用于测试或自定义绑定，必须单独使用，不能与 `harness`、`workspace`、`model`、`harnessOptions`、`environmentPolicy`、`registry` 同时提供。它返回无参 callable，每次调用产生全新的 `HarnessRuntime`。普通入口 `agent.bootstrap.bindRuntime(...)` 只返回同样的 Runtime 构造 callable，不构造 Agent，也不打开运行资源。
+`buildRuntime` 是高级入口，用于测试或自定义绑定，必须单独使用，不能与 `harness`、`workspace`、`model`、`harnessOptions`、`environmentPolicy`、`registry` 同时提供。它返回无参 callable，每次调用产生全新的 `HarnessRuntime`。普通入口 `openlibr.agent.bootstrap.bindRuntime(...)` 只返回同样的 Runtime 构造 callable，不构造 Agent，也不打开运行资源。
 
 #### 2.5.1 对象语义和生命周期
 
@@ -561,9 +561,9 @@ Orchestration 是图中的职责分区名，对应包内 agent 分区，不是�
 | AgentResult | invocationId、status、text、sessionID、error、stderr、returncode、artifacts、submission、requireSubmission | 只保存普通值与副本；submitted 表示本次有效回执；complete 要求运行成功，且要求提交时有本次回执 |
 | SubmissionReceipt | invocationId、receiptId、payload；`toDict()` | 本次接受的 JSON 成果，不是领域写入授权 |
 | SubmissionChannel | `accept`、`receipt`、`environment`、进入／退出作用域 | validator 读取副本，成功返回 None、失败抛错；拒绝新提交不抹掉旧有效回执；临时服务不保存业务队列；环境键为 `AGENT_*` |
-| 普通构造入口 | `agent.bootstrap.bindRuntime(...) -> Callable[[], HarnessRuntime]`；`openlibr.bootstrap.createExecutor`／`createWorkflowExecutor` 返回 `Agent` | 上游绑定函数只返回 Runtime callable，不构造 Agent；应用负责 Config 转换和资源声明 |
+| 普通构造入口 | `openlibr.agent.bootstrap.bindRuntime(...) -> Callable[[], HarnessRuntime]`；`openlibr.pipeline.createExecutor`／`createWorkflowExecutor` 返回 `Agent` | 上游绑定函数只返回 Runtime callable，不构造 Agent；应用负责 Config 转换和资源声明 |
 
-`JsonValue` 在 `agent.submission` 定义，不从下游经验领域导入。构造与组合规则见第 2.6 节；中性提交环境键见 4.4。本机回环提交是可选机制，不是所有任务必须使用的业务协议。业务服务可以在运行期间接收成果并提供后续任务，Agent 仍只核对通用执行结果；它不认识该服务的状态机。
+`JsonValue` 在 `openlibr.agent.submission` 定义，不从下游经验领域导入。构造与组合规则见第 2.6 节；中性提交环境键见 4.4。本机回环提交是可选机制，不是所有任务必须使用的业务协议。业务服务可以在运行期间接收成果并提供后续任务，Agent 仍只核对通用执行结果；它不认识该服务的状态机。
 
 这些入口是 Python package 内的本地调用，不是远程执行服务。validator、事件回调与取消信号是本地 Python 对象，不能直接当作 JSON RPC 参数；临时回环通道只接收本次成果，不提供远程 run。若未来需要远程执行，应另行讨论序列化、取消和服务生命周期；拆分执行 package 不隐含增加该能力。
 
@@ -621,7 +621,7 @@ profile 存在时必须据它装配；显式参数与 invocation.profile 冲突�
 
 当前职责是：resolver 取得显式模板；assembler 调用构造时绑定的 `composeStartup(template, data) -> str` 普通回调并记录来源；下游组合逻辑只通过该显式回调参与，不由包导入下游实现，也不新增渲染器类。缺少回调、来源无效或结果为空时在启动前拒绝。
 
-仅引用来源的定位呈现由 `agent.prompts.reference-location.md` 提供，不读取下游辅助模板。业务状态变更应通过下游任务入口交付；不借此静默改写一次调用中固定的常驻指导。
+仅引用来源的定位呈现由 `openlibr/agent/prompts/reference-location.md` 提供，不读取下游辅助模板。业务状态变更应通过下游任务入口交付；不借此静默改写一次调用中固定的常驻指导。
 
 ## 5. 模型、系统工具与执行环境
 
@@ -751,7 +751,7 @@ Native 模型响应、工具请求、工具结果和 HTTP worker 载荷都是实
 
 临时 HOME、TMP、XDG 目录由本次作用域拥有；继承环境采用显式列表。持久目录不因调用退出删除；persistSessions=false 不可续会话。失败保留只涵盖允许的诊断和运行自有资源，不复制认证 HOME。finish 只导出允许的产物，不把失效句柄或任意宿主文件返回 Agent。
 
-exec 不读取下游 Config，不选择 `~/.config/<应用名>` 默认资源，不定位下游源码，也不为提交客户端自动投影 Python 或应用包。所需解释器、客户端与依赖由装配方或具体运行实现显式声明；OpenLibr 在自身 bootstrap 中通过 `clientReadOnlyPaths` 声明解释器、库以及 `agent`／`openlibr` 包资源。
+exec 不读取下游 Config，不选择 `~/.config/<应用名>` 默认资源，不定位下游源码，也不为提交客户端自动投影 Python 或应用包。所需解释器、客户端与依赖由装配方或具体运行实现显式声明；OpenLibr 在自身 pipeline 中通过 `clientReadOnlyPaths` 声明解释器、库以及 `agent`／`openlibr` 包资源。
 
 ### 5.4 配置对象与单次执行的生命周期
 
@@ -788,11 +788,11 @@ append 将常驻文本写入本次 AGENTS.md 并追加 instructions，保留原�
 
 V1 permissions 为 allow／deny／ask 字符串或原生对象；1.19.4 CLI 不接受 V2 action/resource/effect 数组。非交互 ask 会被拒绝；不能因为 schema 通过就宣称可运行。模型服务自身请求超时由原生配置处理，接入不新增自动重试。
 
-当前 entry 只接受显式设置、路径、资源和环境；OpenLibr 在 `openlibr.bootstrap` 中完成 Config、路径与环境的转换。历史实测、应用调用示例和来源在 [WORKFLOW 6.1](WORKFLOW.md#61-opencode-接入与既有验证) 保留。
+当前 entry 只接受显式设置、路径、资源和环境；OpenLibr 在 `openlibr.pipeline` 中完成 Config、路径与环境的转换。历史实测、应用调用示例和来源在 [WORKFLOW 6.1](WORKFLOW.md#61-opencode-接入与既有验证) 保留。
 
 ### 6.2 Native harness：最小 OpenAI-compatible 实现
 
-`NativeRuntime` 是已注册的第二个 harness，默认 harness 仍是 `opencode`。它复用公共 `HarnessRuntime.run` 和 exec，自行处理非流式 chat completions、工具往返、进程内会话和事件映射；`nativeDescriptor` 由 `agent/harness/entry/__init__.py` 注册，根包不导出具体 provider。
+`NativeRuntime` 是已注册的第二个 harness，默认 harness 仍是 `opencode`。它复用公共 `HarnessRuntime.run` 和 exec，自行处理非流式 chat completions、工具往返、进程内会话和事件映射；`nativeDescriptor` 由 `openlibr/agent/harness/entry/__init__.py` 注册，根包不导出具体 provider。
 
 `NativeConfig` 的显式设置：
 
@@ -806,7 +806,7 @@ V1 permissions 为 allow／deny／ask 字符串或原生对象；1.19.4 CLI 不�
 
 模型请求只支持非流式 OpenAI-compatible chat completions。每次请求重新发送当前 `alwaysOnText` 作为 system，并把进程内历史与本次 user/tool 消息按顺序拼接；system 不写入会话历史，续接时使用本次新 system。模型响应缺少完整 choice、合法 finish reason 或工具调用结构时直接失败，不自动重试。无 tool_calls 的最终响应必须有非空白 content；空／None／仅空白按协议缺少最终文本直接 failed，不把上一轮工具结果解释为最终文本。带 tool_calls 的中间轮 content=None 仍合法，工具结果继续进入历史。
 
-HTTP transport 是 `agent/harness/native/transport.py`，只使用标准库，由 `ProcessRunner` 作为 `python -I` 子进程在 exec 作用域内启动；请求数据经 stdin 传入，stdout 只返回一个 JSON 结果，HTTP 错误不回显响应体或认证头。模型请求和 `run_command` 始终走声明的 exec 路径：sandbox 由隔离后端落实边界，host 只是显式可信开发模式，不提供隔离。
+HTTP transport 是 `openlibr/agent/harness/native/transport.py`，只使用标准库，由 `ProcessRunner` 作为 `python -I` 子进程在 exec 作用域内启动；请求数据经 stdin 传入，stdout 只返回一个 JSON 结果，HTTP 错误不回显响应体或认证头。模型请求和 `run_command` 始终走声明的 exec 路径：sandbox 由隔离后端落实边界，host 只是显式可信开发模式，不提供隔离。
 
 `SessionStore` 由 descriptor 的注册生命周期持有，是纯进程内消息历史，不写宿主文件，也不跨进程恢复；直接调用 `buildRuntime` 且未注入 sessions 时，每次构造使用新的 store，不能跨调用续接。它不增加持久化、LRU 淘汰或 budget 机制。`commit` 只发布消息快照，不释放会话；`NativeRuntime` 在 `finally` 中唯一持有 `release`，无论发布成功或失败都解除活动标记，避免发布释放后另一 Runtime 刚 acquire 又被旧 Runtime 误释放。新 Runtime 可显式传 `sessionID` 续接；缺失、配置／策略 fingerprint 不兼容或同一会话并发运行都在模型请求前拒绝。`persistSessions=false` 不创建可恢复会话，显式 session 在启动前 `unsupported`，不会暗中续接。模型和工具私有响应对象不越过 Runtime 边界。
 
@@ -815,7 +815,7 @@ HTTP transport 是 `agent/harness/native/transport.py`，只使用标准库，�
 ```python
 import os
 from pathlib import Path
-from agent import Agent, EnvironmentPolicy
+from openlibr.agent import Agent, EnvironmentPolicy
 
 agent = Agent(
     harness="native",
@@ -844,7 +844,7 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 
 上游 package 已按以下边界实现：
 
-- `agent` 顶层包包含 agent、harness、exec 三个职责分区，包内执行依赖为 agent → harness → exec；导入根包不加载具体产品 entry。
+- `openlibr.agent` 子包包含 agent、harness、exec 三个职责分区，包内执行依赖为 agent → harness → exec；导入根包不加载具体产品 entry。
 - `Agent` 接受直接消息，默认独立调用、显式 session、默认不要求通用提交；`buildRuntime` 是高级入口，普通绑定函数只返回 Runtime callable。
 - 业务来源通过 `ContextProfile`、`ContextSource` 和独立的 `startupSource` 提供；业务组合只经受控 `composeStartup` 回调，不导入下游模块。
 - descriptor 只接收显式设置、项目目录、选项和 `EnvironmentPolicy`，不接收应用 Config；exec 不读取下游 Config、不隐式投影 Python 或应用包。

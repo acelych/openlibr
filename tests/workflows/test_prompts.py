@@ -15,8 +15,8 @@ import tomllib
 
 import pytest
 
-from agent import ContextAssembler
-from openlibr.bootstrap import composeWorkflowStartup
+from openlibr.agent import ContextAssembler
+from openlibr.pipeline import composeWorkflowStartup
 from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.prompts import (

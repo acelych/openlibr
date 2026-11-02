@@ -6,9 +6,9 @@ import sysconfig
 
 import pytest
 
-import agent.harness.native as native
-from agent.harness.entry import registry
-from agent.harness.native import NativeConfig, nativeDescriptor
+import openlibr.agent.harness.native as native
+from openlibr.agent.harness.entry import registry
+from openlibr.agent.harness.native import NativeConfig, nativeDescriptor
 
 from .support import hostPolicy
 
@@ -189,7 +189,7 @@ def test_only_the_expected_native_python_resources_are_declared(tmp_path):
     assert Path(sysconfig.get_path("stdlib")) in declared
     assert Path(sys.prefix) / "lib" not in declared
     assert Path(__file__).resolve().parents[3].joinpath(
-        "agent", "harness", "native", "transport.py"
+        "openlibr", "agent", "harness", "native", "transport.py"
     ).resolve() in declared
 
 

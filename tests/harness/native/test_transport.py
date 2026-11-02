@@ -6,9 +6,9 @@ import time
 
 import pytest
 
-from agent import Agent
-from agent.exec import EnvironmentPolicy, EnvironmentUnavailable
-from agent.harness.native.runtime import TRANSPORT_PATH
+from openlibr.agent import Agent
+from openlibr.agent.exec import EnvironmentPolicy, EnvironmentUnavailable
+from openlibr.agent.harness.native.runtime import TRANSPORT_PATH
 
 from .support import completion, hostPolicy
 

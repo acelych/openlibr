@@ -12,6 +12,13 @@ while (($#)); do
                 exit 2
             fi
             PYTHON_BIN="$2"; shift 2 ;;
+        --python=*)
+            value="${1#--python=}"
+            if [[ -z "$value" || "$value" == --* ]]; then
+                printf 'Error: --python requires an interpreter path\n' >&2
+                exit 2
+            fi
+            PYTHON_BIN="$value"; shift ;;
         *) shift ;;
     esac
 done

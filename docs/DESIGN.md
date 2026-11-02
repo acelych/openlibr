@@ -789,7 +789,7 @@ paths 支持额外的命名资源路径，值为非空路径字符串或 null；
 
 environment 按使用范围保存字符串变量。getEnvironment(scope) 先取 common，再用对应 scope 覆盖，不修改宿主 os.environ；环境层只从 executionEnvironment.inheritEnvironment 白名单继承宿主变量，再应用配置和本次调用覆盖。特殊环境变量如 `OPENCODE_DISABLE_PROJECT_CONFIG`、`OPENCODE_PURE`、`OPENCODE_CONFIG_CONTENT` 可以直接配置，没有隐藏的固定开关。变量值按原文传递，不做通用字符串模板替换。
 
-executionEnvironment 是构建时绑定的运行边界，不是每次请求的自由参数：它声明后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。ExecutionEnvironment／RunEnvironment 位于顶层 `agent/exec/`，由 HarnessRuntime 基类管理本次使用；agent、harness、exec 已集中在同一纯上游 package，依赖为 agent → harness → exec。上游默认临时根与产物根为 `~/.cache/agent`；实际文件投影、临时 HOME／TMP 和回收机制见 [AGENT 5.3](AGENT.md#53-exec-的独立接口)。应用配置转换、覆盖优先级与业务装配见 WORKFLOW 第 2 节，不进入上游。
+executionEnvironment 是构建时绑定的运行边界，不是每次请求的自由参数：它声明后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。ExecutionEnvironment／RunEnvironment 位于 `openlibr/agent/exec/`，由 HarnessRuntime 基类管理本次使用；`openlibr.agent` 下的 agent、harness、exec 已集中在同一纯上游 package，依赖为 agent → harness → exec。上游默认临时根与产物根为 `~/.cache/agent`；实际文件投影、临时 HOME／TMP 和回收机制见 [AGENT 5.3](AGENT.md#53-exec-的独立接口)。应用配置转换、覆盖优先级与业务装配见 WORKFLOW 第 2 节，不进入上游。
 
 `protectedRoots` 不是用户配置项，默认 JSON 中没有该键；workflow 装配时把知识库根、config 文件、state、日志、原生会话数据库和原生配置路径注入 EnvironmentPolicy。RunEnvironment 在每次实际 `_bind` 时同时检查 source 与 target，拒绝任何与 protected root 重叠的用户投影、素材目录、workspace 或 task 元数据目录；checkpoint 含三份 JSONL 全文，不能通过素材或普通只读挂载泄露早期派生。原生执行明确需要的 session／config 文件可以由产品 requirements 在其精确声明路径上授权读取，这不等于允许普通用户挂载整个配置、日志或会话目录。workflow 只接受 sandbox 模式，只投影本次素材和显式声明的客户端资源，不挂载整个仓库；host 模式在装配前直接拒绝。
 
@@ -816,7 +816,7 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 
 管理写入按范围分区：配置文件是否可写及运行锁／未处理 checkpoint 的全局保护决定配置保存能力；知识库初始化／重置等库操作能力另行判断。库路径未配置、库损坏、含外来条目或 symlink 指向，不阻止模型、执行环境、环境变量和无关应用设置的保存；只有本次补丁修改 `paths.library` 或原生配置路径时才验证对应路径范围。新的安全库路径可以替换旧的坏库或外来库指向，旧目录保持原样。显式把已配置库改为 null 仍拒绝；原本为 null 且本次未编辑时，通用设置保存允许。字段细节和展示 DTO 由 LibView 第 11 节说明。
 
-当前应用仍共用单一 Config 持久化入口和现有安装包，不因执行 package 独立而新增第二套应用配置 schema／文件、独立 profile 或单独安装组件。上游不消费本应用 Config，配置转换、默认路径和业务资源声明留在下游。执行 package 已在 `agent.submission` 定义 `JsonValue`，不再从 `core` 引用；领域类型别名仍只属于经验接口。上下文组合、默认值、环境命名、隐式投影及初始化链的边界见 AGENT 第 7 节。
+当前应用仍共用单一 Config 持久化入口和现有安装包，不因执行 package 独立而新增第二套应用配置 schema／文件、独立 profile 或单独安装组件。上游不消费本应用 Config，配置转换、默认路径和业务资源声明留在下游。执行 package 已在 `openlibr.agent.submission` 定义 `JsonValue`，不再从 `core` 引用；领域类型别名仍只属于经验接口。上下文组合、默认值、环境命名、隐式投影及初始化链的边界见 AGENT 第 7 节。
 
 ### 8.2 日志文件与 Config 的关系
 
@@ -864,7 +864,7 @@ executionEnvironment 是构建时绑定的运行边界，不是每次请求的�
 | --- | --- |
 | timestamp | UTC ISO 8601 时间，带毫秒及 Z；耗时使用单调时钟计算，不能用墙上时间差判断耗时或底层有界操作超时 |
 | level | DEBUG、INFO、WARNING、ERROR、CRITICAL，沿用 Python logging 语义 |
-| owner | 稳定的模块／职责名称，例如 openlibr.workflows.runner、agent.executor、agent.harness.runtime、agent.harness.entry.opencode、agent.exec.process |
+| owner | 稳定的模块／职责名称，例如 openlibr.workflows.runner、openlibr.agent.executor、openlibr.agent.harness.runtime、openlibr.agent.harness.entry.opencode、openlibr.agent.exec.process |
 | message | 面向人的简短事件说明，不靠它作为业务协议 |
 | event | 运行设施使用 run_started、state_changed、previous_state_found、run_finished；调用方可用 extra 指定自己的事件名 |
 | runId、invocationId | 顶层运行标识和可空的本次 Agent 调用标识；原生 sessionID 不代替二者 |

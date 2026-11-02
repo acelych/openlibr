@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agent.exec import EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment
-from agent.exec.process import ProcessExecution, ProcessRunner
-from agent.harness.entry.opencode import OpenCodeConfig, OpenCodeRuntime, buildRuntime
+from openlibr.agent.exec import EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment
+from openlibr.agent.exec.process import ProcessExecution, ProcessRunner
+from openlibr.agent.harness.entry.opencode import OpenCodeConfig, OpenCodeRuntime, buildRuntime
 
 
 pytestmark = pytest.mark.integration

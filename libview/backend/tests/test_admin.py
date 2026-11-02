@@ -361,8 +361,8 @@ def test_models_uses_native_output_and_hides_stderr(tmp_path):
 
 
 def test_other_registered_harness_accepts_only_its_own_transport_options(tmp_path, monkeypatch):
-    from agent.harness.entry import opencode
-    from agent.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
+    from openlibr.agent.harness.entry import opencode
+    from openlibr.agent.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
 
     registry = HarnessRegistry()
     registry.register(opencode.openCodeDescriptor())
@@ -375,7 +375,7 @@ def test_other_registered_harness_accepts_only_its_own_transport_options(tmp_pat
         ),
         description="Other adapter",
     ))
-    monkeypatch.setattr("agent.harness.entry.registry", registry)
+    monkeypatch.setattr("openlibr.agent.harness.entry.registry", registry)
 
     values = Config.defaults()
     values["paths"]["library"] = str(tmp_path / "library")
@@ -706,6 +706,293 @@ def test_native_config_resource_and_model_environment(tmp_path):
     native.symlink_to(tmp_path / "elsewhere.json")
     checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
     assert checks["sandbox.nativeConfig"]["status"] == "unavailable"
+
+
+def test_native_environment_is_redacted_and_preserved_on_valid_save(tmp_path):
+    secret = "SYNTHETIC-NATIVE-SECRET"
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "apiKeyEnv": "CUSTOM_BEARER",
+        "environment": {
+            "CUSTOM_BEARER": secret,
+            "PLAIN_SETTING": "still-environment",
+        },
+    }
+    values["environment"]["native"] = {"CUSTOM_BEARER": secret}
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+
+    payload = _settings(client)
+    assert secret not in json.dumps(payload)
+    native = payload["values"]["harnesses"]["native"]
+    assert native["environment"]["CUSTOM_BEARER"] is None
+    assert native["environment"]["PLAIN_SETTING"] is None
+    assert payload["values"]["environment"]["native"]["CUSTOM_BEARER"] is None
+    assert "harnesses.native.environment.CUSTOM_BEARER" in payload["redactedFields"]
+    assert "harnesses.native.environment.PLAIN_SETTING" in payload["redactedFields"]
+    assert "environment.native.CUSTOM_BEARER" in payload["redactedFields"]
+
+    response = client.put("/api/admin/settings", json={
+        "revision": payload["revision"],
+        "patch": {"harnesses": {"native": {"model": "local/model-2"}}},
+    })
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["values"]["harnesses"]["native"]["model"] == "local/model-2"
+    assert updated["values"]["harnesses"]["native"]["environment"]["CUSTOM_BEARER"] is None
+    assert secret not in response.text
+    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
+    assert saved["harnesses"]["native"]["model"] == "local/model-2"
+    assert saved["harnesses"]["native"]["environment"]["CUSTOM_BEARER"] == secret
+    assert saved["environment"]["native"]["CUSTOM_BEARER"] == secret
+
+
+def test_invalid_native_config_save_is_refused_without_overwrite(tmp_path):
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+    }
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    original = config.configFile.read_bytes()
+    revision = _revision(client)
+
+    for patch in (
+        {"harnesses": {"native": {"baseUrl": "ftp://example.test/v1"}}},
+        {"harnesses": {"native": {"model": ""}}},
+        {"harnesses": {"native": {"requestTimeout": 0}}},
+        {"harnesses": {"native": {"allowedTools": ["not-a-native-tool"]}}},
+    ):
+        response = client.put("/api/admin/settings", json={
+            "revision": revision, "patch": patch,
+        })
+        assert response.status_code == 422, (patch, response.text)
+        assert config.configFile.read_bytes() == original
+
+    missing = Config.defaults()
+    missing["paths"]["library"] = str(tmp_path / "missing-library")
+    missingConfig = _writeValues(tmp_path / "missing" / "config.json", missing)
+    missingClient = TestClient(create_app(missingConfig.configFile))
+    missingRevision = _revision(missingClient)
+    rejected = missingClient.put("/api/admin/settings", json={
+        "revision": missingRevision,
+        "patch": {"harnesses": {"native": {"model": "local/model"}}},
+    })
+    assert rejected.status_code == 422
+    assert "baseUrl" in rejected.json()["error"]
+    assert json.loads(
+        missingConfig.configFile.read_text(encoding="utf-8"),
+    )["harnesses"].get("native") is None
+
+
+def test_native_checks_use_native_prerequisites_without_native_binary(tmp_path, monkeypatch):
+    import libview.admin as admin_module
+
+    secret = "SYNTHETIC-NATIVE-SECRET"
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "native"
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "apiKeyEnv": "CUSTOM_BEARER",
+    }
+    values["environment"]["native"] = {"CUSTOM_BEARER": secret}
+    config = _writeValues(tmp_path / "config.json", values)
+
+    probed: list[str] = []
+    realWhich = admin_module.shutil.which
+
+    def fakeWhich(executable, *args, **kwargs):
+        probed.append(executable)
+        if executable == "opencode":
+            return None
+        return realWhich(executable, *args, **kwargs)
+
+    monkeypatch.setattr(admin_module.shutil, "which", fakeWhich)
+    client = TestClient(create_app(config.configFile))
+    response = client.get("/api/admin/checks")
+    assert response.status_code == 200, response.text
+    checks = {item["name"]: item for item in response.json()["checks"]}
+    assert checks["harness.native"]["status"] == "ready"
+    assert "no model request" in checks["harness.native"]["detail"]
+    assert "harness.opencode" not in checks
+    assert "sandbox.nativeConfig" not in checks
+    assert "sandbox.model" not in checks
+    assert checks["python"]["status"] == "ready"
+    assert "git" in checks
+    assert "native" not in probed
+    assert "opencode" not in probed
+    assert secret not in response.text
+
+
+def test_native_checks_distinguish_missing_and_invalid_settings(tmp_path):
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "missing" / "library")
+    values["defaultHarness"] = "native"
+    values["harnesses"]["native"] = {"model": "local/model"}
+    missingConfig = _writeValues(tmp_path / "missing" / "config.json", values)
+    missingClient = TestClient(create_app(missingConfig.configFile))
+    missing = {
+        item["name"]: item
+        for item in missingClient.get("/api/admin/checks").json()["checks"]
+    }
+    assert missing["harness.native"]["status"] == "missing"
+    assert "baseUrl" in missing["harness.native"]["detail"]
+
+    invalidValues = Config.defaults()
+    invalidValues["paths"]["library"] = str(tmp_path / "invalid" / "library")
+    invalidValues["defaultHarness"] = "native"
+    invalidValues["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "ftp://example.test/v1",
+    }
+    invalidConfig = _writeValues(tmp_path / "invalid" / "config.json", invalidValues)
+    invalidClient = TestClient(create_app(invalidConfig.configFile))
+    invalid = {
+        item["name"]: item
+        for item in invalidClient.get("/api/admin/checks").json()["checks"]
+    }
+    assert invalid["harness.native"]["status"] == "unavailable"
+    assert "baseUrl" in invalid["harness.native"]["detail"]
+
+
+@pytest.mark.parametrize(
+    "harnessEnvironment, environmentScopes",
+    [
+        ({}, {}),
+        ({"LIBVIEW_NATIVE_TEST_KEY": ""}, {}),
+        (
+            {"LIBVIEW_NATIVE_TEST_KEY": "nested-nonempty"},
+            {"native": {"LIBVIEW_NATIVE_TEST_KEY": ""}},
+        ),
+        (
+            {"LIBVIEW_NATIVE_TEST_KEY": "nested-nonempty"},
+            {"common": {"LIBVIEW_NATIVE_TEST_KEY": ""}},
+        ),
+    ],
+)
+def test_native_checks_require_nonempty_effective_api_key_environment(
+    tmp_path, monkeypatch, harnessEnvironment, environmentScopes,
+):
+    variable = "LIBVIEW_NATIVE_TEST_KEY"
+    monkeypatch.delenv(variable, raising=False)
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "native"
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "apiKeyEnv": variable,
+        "environment": harnessEnvironment,
+    }
+    for scope, environment in environmentScopes.items():
+        values["environment"][scope] = environment
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    response = client.get("/api/admin/checks")
+    assert response.status_code == 200, response.text
+    checks = {item["name"]: item for item in response.json()["checks"]}
+    assert checks["harness.native"]["status"] == "missing"
+    assert variable in checks["harness.native"]["detail"]
+    assert "nested-nonempty" not in response.text
+
+
+def test_native_checks_use_only_whitelisted_inherited_api_key_environment(
+    tmp_path, monkeypatch,
+):
+    variable = "LIBVIEW_INHERITED_NATIVE_KEY"
+    secret = "SYNTHETIC-INHERITED-NATIVE-SECRET"
+    monkeypatch.setenv(variable, secret)
+
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "unlisted" / "library")
+    values["defaultHarness"] = "native"
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "apiKeyEnv": variable,
+    }
+    unlisted = _writeValues(tmp_path / "unlisted" / "config.json", values)
+    unlistedClient = TestClient(create_app(unlisted.configFile))
+    unlistedResponse = unlistedClient.get("/api/admin/checks")
+    unlistedChecks = {
+        item["name"]: item for item in unlistedResponse.json()["checks"]
+    }
+    assert unlistedChecks["harness.native"]["status"] == "missing"
+    assert secret not in unlistedResponse.text
+
+    values["paths"]["library"] = str(tmp_path / "listed" / "library")
+    values["executionEnvironment"]["inheritEnvironment"] = [
+        *values["executionEnvironment"]["inheritEnvironment"],
+        variable,
+    ]
+    listed = _writeValues(tmp_path / "listed" / "config.json", values)
+    listedClient = TestClient(create_app(listed.configFile))
+    listedResponse = listedClient.get("/api/admin/checks")
+    listedChecks = {
+        item["name"]: item for item in listedResponse.json()["checks"]
+    }
+    assert listedChecks["harness.native"]["status"] == "ready"
+    assert secret not in listedResponse.text
+
+
+def test_native_checks_report_missing_worker_resource(tmp_path, monkeypatch):
+    import libview.admin as admin_module
+
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "native"
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+    }
+    config = _writeValues(tmp_path / "config.json", values)
+    monkeypatch.setattr(admin_module, "TRANSPORT_PATH", tmp_path / "missing-worker.py")
+    client = TestClient(create_app(config.configFile))
+    checks = {
+        item["name"]: item
+        for item in client.get("/api/admin/checks").json()["checks"]
+    }
+    assert checks["harness.native"]["status"] == "unavailable"
+    assert "worker" in checks["harness.native"]["detail"]
+
+
+def test_native_checks_report_unregistered_selected_harness_without_opencode_probe(
+    tmp_path, monkeypatch,
+):
+    import libview.admin as admin_module
+
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "ghost"
+    values["harnesses"]["ghost"] = {"model": "ghost/model"}
+    config = _writeValues(tmp_path / "config.json", values)
+
+    probed: list[str] = []
+    realWhich = admin_module.shutil.which
+
+    def fakeWhich(executable, *args, **kwargs):
+        probed.append(executable)
+        return realWhich(executable, *args, **kwargs)
+
+    monkeypatch.setattr(admin_module.shutil, "which", fakeWhich)
+    client = TestClient(create_app(config.configFile))
+    checks = {
+        item["name"]: item
+        for item in client.get("/api/admin/checks").json()["checks"]
+    }
+    assert checks["harness.ghost"]["status"] == "unavailable"
+    assert "not registered" in checks["harness.ghost"]["detail"]
+    assert "harness.opencode" not in checks
+    assert "sandbox.nativeConfig" not in checks
+    assert "sandbox.model" not in checks
+    assert "opencode" not in probed
 
 
 def test_invalid_config_and_patch_errors_do_not_reflect_values(tmp_path):

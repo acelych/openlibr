@@ -9,8 +9,8 @@ from threading import Event
 from time import monotonic
 from uuid import uuid4
 
-from agent import Agent, AgentInvocation, ContextProfile, ContextSource
-from ..bootstrap import clientPythonPath
+from openlibr.agent import Agent, AgentInvocation, ContextProfile, ContextSource
+from ..pipeline import clientPythonPath
 from ..logging import RunLog
 from ..prompts import PromptError, sourcePath
 from .channel import WorkflowChannel

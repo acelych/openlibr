@@ -2,8 +2,8 @@
 
 import pytest
 
-from agent.submission import SubmissionChannel, submit
-from agent.executor import AgentResult
+from openlibr.agent.submission import SubmissionChannel, submit
+from openlibr.agent.executor import AgentResult
 
 
 pytestmark = pytest.mark.integration

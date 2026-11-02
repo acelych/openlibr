@@ -32,6 +32,44 @@ def test_redaction_nulls_environment_and_credential_fields():
     assert values["environment"]["common"]["API_TOKEN"] == "secret"
 
 
+def test_redaction_covers_nested_harness_environments_and_credential_lists():
+    secret = "SYNTHETIC-NATIVE-SECRET"
+    values = {
+        "environment": {"native": {"CUSTOM_BEARER": secret}},
+        "harnesses": {
+            "native": {
+                "model": "local/model",
+                "apiKeyEnv": "CUSTOM_BEARER",
+                "environment": {
+                    "CUSTOM_BEARER": secret,
+                    "PLAIN_SETTING": "not-secret-but-still-environment",
+                },
+                "allowedTools": [
+                    "run_command",
+                    {
+                        "name": "tool",
+                        "secret": secret,
+                        "nested": [{"accessKey": secret}],
+                    },
+                ],
+            },
+        },
+    }
+    fields: list[str] = []
+    redacted = _redact(values, "", fields)
+    assert redacted["environment"]["native"]["CUSTOM_BEARER"] is None
+    assert redacted["harnesses"]["native"]["environment"]["CUSTOM_BEARER"] is None
+    assert redacted["harnesses"]["native"]["environment"]["PLAIN_SETTING"] is None
+    assert redacted["harnesses"]["native"]["allowedTools"][1]["secret"] is None
+    assert redacted["harnesses"]["native"]["allowedTools"][1]["nested"][0]["accessKey"] is None
+    assert "harnesses.native.environment.CUSTOM_BEARER" in fields
+    assert "harnesses.native.environment.PLAIN_SETTING" in fields
+    assert "harnesses.native.allowedTools.1.secret" in fields
+    assert "harnesses.native.allowedTools.1.nested.0.accessKey" in fields
+    assert values["harnesses"]["native"]["environment"]["CUSTOM_BEARER"] == secret
+    assert values["harnesses"]["native"]["allowedTools"][1]["secret"] == secret
+
+
 def test_native_model_output_is_filtered_to_identifiers_only():
     output = "\n".join([
         "openai/gpt-5.4",

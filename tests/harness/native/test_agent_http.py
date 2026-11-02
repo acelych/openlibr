@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from agent import Agent
+from openlibr.agent import Agent
 
 from .support import completion, hostPolicy, toolCall
 

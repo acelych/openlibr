@@ -12,7 +12,7 @@ import sys
 import pytest
 import yaml
 
-from agent import AgentResult, ProcessExecution, ProcessRunner, SubmissionChannel, SubmissionReceipt
+from openlibr.agent import AgentResult, ProcessExecution, ProcessRunner, SubmissionChannel, SubmissionReceipt
 from openlibr import Config
 from openlibr.cli.main import main
 from openlibr.logging import RunLog
@@ -257,8 +257,8 @@ def test_chat_only_declares_client_resources_when_submission_is_required(
         assert captured["policy"] is None
         return
     declared = set(captured["policy"].readOnlyPaths)
-    for moduleName in ("openlibr", "agent"):
-        module = __import__(moduleName)
+    for moduleName in ("openlibr", "openlibr.agent"):
+        module = __import__(moduleName, fromlist=["__file__"])
         assert Path(module.__file__).resolve().parent in declared
 
 

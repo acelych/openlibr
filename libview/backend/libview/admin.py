@@ -16,9 +16,11 @@ import stat
 import subprocess
 import sys
 
-from agent.harness.entry.opencode import OpenCodeConfig
+from openlibr.agent.harness.entry.opencode import OpenCodeConfig
+from openlibr.agent.harness.native import NativeConfig
+from openlibr.agent.harness.native.runtime import TRANSPORT_PATH
 
-from openlibr.bootstrap import environmentPolicyFromConfig, openCodeNativePaths
+from openlibr.pipeline import environmentPolicyFromConfig, openCodeNativePaths
 from openlibr.config import Config, ConfigBusyError
 from openlibr.logging import (
     RunAlreadyActive,
@@ -61,6 +63,8 @@ _REDACTED_PLACEHOLDER = re.compile(r"^(?:\*{3,}|<redacted>)$", re.IGNORECASE)
 _CHECK_STATUSES = {"ready", "missing", "unsupported", "unavailable"}
 _VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 _QUOTED_TEXT = re.compile(r"'[^']*'|\"[^\"]*\"")
+_ENVIRONMENT_PATH = re.compile(r"^(?:environment|harnesses\.[^.]+\.environment)$")
+_NATIVE_REQUIRED = ("model", "baseUrl")
 
 
 def _sanitizedMessage(error: object, limit: int = 200) -> str:
@@ -74,6 +78,35 @@ def _supportedVersion(description: str) -> str | None:
     return match.group(0) if match is not None else None
 
 
+def _isEnvironmentPath(path: str) -> bool:
+    return _ENVIRONMENT_PATH.fullmatch(path) is not None
+
+
+def _redactEnvironment(values: dict, prefix: str, fields: list[str]) -> dict:
+    result: dict = {}
+    for key, value in values.items():
+        path = f"{prefix}.{key}"
+        if isinstance(value, dict):
+            result[key] = _redactEnvironment(value, path, fields)
+        else:
+            fields.append(path)
+            result[key] = None
+    return result
+
+
+def _redactSequence(values: list, prefix: str, fields: list[str]) -> list:
+    result: list = []
+    for index, value in enumerate(values):
+        path = f"{prefix}.{index}"
+        if isinstance(value, dict):
+            result.append(_redact(value, path, fields))
+        elif isinstance(value, list):
+            result.append(_redactSequence(value, path, fields))
+        else:
+            result.append(deepcopy(value))
+    return result
+
+
 def _redact(values: dict, prefix: str = "", fields: list[str] | None = None) -> dict:
     """Return a copy with environment values and credential-like fields nulled."""
     fields = [] if fields is None else fields
@@ -85,15 +118,47 @@ def _redact(values: dict, prefix: str = "", fields: list[str] | None = None) -> 
             result[key] = None
             continue
         if isinstance(value, dict):
-            result[key] = _redact(value, path, fields)
-            continue
-        is_environment = prefix.startswith("environment") or path.startswith("environment.")
-        if is_environment:
-            fields.append(path)
-            result[key] = None
+            result[key] = (
+                _redactEnvironment(value, path, fields)
+                if _isEnvironmentPath(path)
+                else _redact(value, path, fields)
+            )
+        elif isinstance(value, list):
+            result[key] = _redactSequence(value, path, fields)
         else:
             result[key] = deepcopy(value)
     return result
+
+
+def _rejectEnvironmentPlaceholders(environment: dict, prefix: str) -> None:
+    for scope, values in environment.items():
+        if not isinstance(values, dict):
+            continue
+        for name, value in values.items():
+            if value is None or (
+                isinstance(value, str) and _REDACTED_PLACEHOLDER.fullmatch(value)
+            ):
+                raise ApiError(
+                    400,
+                    f"{prefix}.{scope}.{name} must be omitted, not sent as a "
+                    "redacted placeholder",
+                )
+
+
+def _nativeSettingsValues(settings: dict) -> dict:
+    values = deepcopy(settings)
+    workDirectory = values.get("workDirectory")
+    if workDirectory is None:
+        values.pop("workDirectory", None)
+    else:
+        if not isinstance(workDirectory, (str, Path)) or not str(workDirectory):
+            raise ValueError("workDirectory must be a nonempty path string or Path")
+        values["workDirectory"] = Path(workDirectory).expanduser()
+    return values
+
+
+def _nativeConfig(settings: dict) -> NativeConfig:
+    return NativeConfig(**_nativeSettingsValues(settings))
 
 
 def _overlaps(first: Path, second: Path) -> bool:
@@ -150,7 +215,7 @@ class AdminService:
 
     @staticmethod
     def _harnessViews() -> list[dict]:
-        from agent.harness.entry import registry
+        from openlibr.agent.harness.entry import registry
 
         return sorted(
             (
@@ -333,21 +398,10 @@ class AdminService:
                 )
         environment = patch.get("environment")
         if isinstance(environment, dict):
-            for scope, values in environment.items():
-                if not isinstance(values, dict):
-                    continue
-                for name, value in values.items():
-                    if value is None or (
-                        isinstance(value, str) and _REDACTED_PLACEHOLDER.fullmatch(value)
-                    ):
-                        raise ApiError(
-                            400,
-                            f"environment.{scope}.{name} must be omitted, not sent as a "
-                            "redacted placeholder",
-                        )
+            _rejectEnvironmentPlaceholders(environment, "environment")
         harnesses = patch.get("harnesses")
         if isinstance(harnesses, dict):
-            from agent.harness.entry import registry
+            from openlibr.agent.harness.entry import registry
 
             registered = {item["name"] for item in self._harnessViews()}
             for name, settings in harnesses.items():
@@ -355,6 +409,11 @@ class AdminService:
                     raise ApiError(400, f"harnesses.{name} is not a registered harness")
                 if not isinstance(settings, dict):
                     raise ApiError(400, f"harnesses.{name} must be an object")
+                settingsEnvironment = settings.get("environment")
+                if isinstance(settingsEnvironment, dict):
+                    _rejectEnvironmentPlaceholders(
+                        settingsEnvironment, f"harnesses.{name}.environment",
+                    )
                 allowed = set(self._editableHarnessOptions(registry.get(name)))
                 unknownSettings = set(settings) - allowed
                 if unknownSettings:
@@ -386,7 +445,7 @@ class AdminService:
 
     @classmethod
     def _validateHarnessSettings(cls, candidate: Config, changed: dict) -> None:
-        from agent.harness.entry import registry
+        from openlibr.agent.harness.entry import registry
 
         for name in changed:
             try:
@@ -397,8 +456,14 @@ class AdminService:
                 settings = candidate.getHarnessSettings(name)
             except KeyError:
                 raise ApiError(400, f"harnesses.{name} is not configured") from None
-            options = cls._editableHarnessOptions(descriptor)
-            unknown = set(settings) - set(options)
+            options = {option.name: option for option in descriptor.options}
+            editable = cls._editableHarnessOptions(descriptor)
+            # A loaded native configuration may contain runtime-owned fields
+            # such as environment or workDirectory. They remain writable only
+            # through their dedicated mappings, but must not make an otherwise
+            # valid configuration unsaveable.
+            allowed = set(options) if name == "native" else set(editable)
+            unknown = set(settings) - allowed
             if unknown:
                 raise ApiError(
                     400,
@@ -424,6 +489,24 @@ class AdminService:
                     )
                 except (ValueError, TypeError, OSError):
                     raise ApiError(422, f"Invalid harnesses.{name} settings") from None
+            elif name == "native":
+                missing = [
+                    field for field in _NATIVE_REQUIRED
+                    if settings.get(field) is None
+                ]
+                if missing:
+                    raise ApiError(
+                        422,
+                        "Invalid harnesses.native: missing required "
+                        + ", ".join(f"harnesses.native.{field}" for field in missing),
+                    )
+                try:
+                    _nativeConfig(settings)
+                except (ValueError, TypeError) as error:
+                    raise ApiError(
+                        422,
+                        f"Invalid harnesses.{name} settings: {_sanitizedMessage(error)}",
+                    ) from None
 
     @staticmethod
     def _authResources(config: Config) -> list[Path]:
@@ -699,6 +782,53 @@ class AdminService:
             "The native OpenCode configuration file is readable",
         )
 
+    @staticmethod
+    def _nativeHarnessCheck(
+        config: Config, settings: dict, policy: object | None,
+    ) -> dict:
+        name = "harness.native"
+        missing = [
+            field for field in _NATIVE_REQUIRED if settings.get(field) is None
+        ]
+        if missing:
+            return AdminService._check(
+                name, "missing",
+                "Required native settings are missing: "
+                + ", ".join(f"harnesses.native.{field}" for field in missing),
+            )
+        try:
+            native = _nativeConfig(settings)
+        except (ValueError, TypeError) as error:
+            return AdminService._check(
+                name, "unavailable",
+                f"Invalid native settings: {_sanitizedMessage(error)}",
+            )
+        if not TRANSPORT_PATH.is_file():
+            return AdminService._check(
+                name, "unavailable", "The native HTTP worker resource is missing",
+            )
+        if native.apiKeyEnv is not None:
+            effective: dict[str, str] = {
+                variable: os.environ[variable]
+                for variable in getattr(policy, "inheritEnvironment", ())
+                if variable in os.environ
+            }
+            harnessEnvironment = settings.get("environment")
+            if isinstance(harnessEnvironment, dict):
+                effective.update(harnessEnvironment)
+            effective.update(config.getEnvironment("native"))
+            if not effective.get(native.apiKeyEnv):
+                return AdminService._check(
+                    name, "missing",
+                    "Declared API key environment variable is missing or empty: "
+                    + native.apiKeyEnv,
+                )
+        return AdminService._check(
+            name, "ready",
+            "Native settings, Python HTTP worker and declared environment are valid; "
+            "no model request was made",
+        )
+
     def checks(self) -> dict:
         binding = self._binding()
         if not binding.available and not binding.missing:
@@ -717,26 +847,48 @@ class AdminService:
                 "python", "unsupported", "Python 3.11 or newer is required",
             ))
         checks.append(self._versionCheck("git", "git"))
-        for harness in self._harnessViews():
-            try:
-                settings = config.getHarnessSettings(harness["name"])
-            except KeyError:
-                continue
-            executable = settings.get("executable")
-            if not isinstance(executable, str) or not executable:
-                executable = harness["name"]
-            result = self._versionCheck(
-                f"harness.{harness['name']}",
-                executable,
-                _supportedVersion(harness["description"]),
-            )
-            if result["status"] == "ready":
-                result["detail"] += "; version check only, no model request was made"
-            checks.append(result)
         try:
             policy = environmentPolicyFromConfig(config)
         except (ValueError, TypeError, KeyError, OSError):
             policy = None
+        from openlibr.agent.harness.entry import registry
+
+        selected = config.defaultHarness
+        try:
+            descriptor = registry.get(selected)
+        except KeyError:
+            descriptor = None
+        try:
+            settings = config.getHarnessSettings(selected)
+        except KeyError:
+            settings = None
+        if descriptor is None:
+            checks.append(self._check(
+                f"harness.{selected}", "unavailable",
+                "The selected harness is not registered",
+            ))
+        elif selected == "native":
+            if settings is None:
+                checks.append(self._check(
+                    "harness.native", "missing",
+                    "The selected native harness is not configured",
+                ))
+            else:
+                checks.append(self._nativeHarnessCheck(config, settings, policy))
+        else:
+            settings = settings or {}
+            executable = settings.get("executable")
+            if not isinstance(executable, str) or not executable:
+                executable = selected
+            result = self._versionCheck(
+                f"harness.{selected}",
+                executable,
+                _supportedVersion(descriptor.description),
+            )
+            if result["status"] == "ready":
+                result["detail"] += "; version check only, no model request was made"
+            checks.append(result)
+        if policy is None:
             checks.append(self._check(
                 "executionEnvironment", "unavailable", "The execution environment is invalid",
             ))
@@ -771,9 +923,13 @@ class AdminService:
             checks.append(self._check(
                 "sandbox.paths", "unavailable", "Sandbox policy is invalid",
             ))
-        nativeCheck = self._nativeConfigCheck(config)
-        checks.append(nativeCheck)
-        if policy is not None and policy.mode == "sandbox":
+        if config.defaultHarness == "opencode":
+            nativeCheck = self._nativeConfigCheck(config)
+            checks.append(nativeCheck)
+        if (
+            policy is not None and policy.mode == "sandbox"
+            and config.defaultHarness == "opencode"
+        ):
             try:
                 settings = config.getHarnessSettings(config.defaultHarness)
             except KeyError:

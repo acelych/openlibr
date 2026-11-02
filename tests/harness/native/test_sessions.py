@@ -2,8 +2,8 @@
 
 import pytest
 
-import agent.harness.native.sessions as sessionsModule
-from agent.harness.native import SessionStore
+import openlibr.agent.harness.native.sessions as sessionsModule
+from openlibr.agent.harness.native import SessionStore
 
 
 pytestmark = pytest.mark.unit

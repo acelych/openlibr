@@ -6,8 +6,8 @@ from threading import Event, Thread
 
 import pytest
 
-from agent.exec import ProcessExecution
-from agent.harness.native import NativeRuntime, SessionStore
+from openlibr.agent.exec import ProcessExecution
+from openlibr.agent.harness.native import NativeRuntime, SessionStore
 
 from .support import (
     ScriptRunner,
@@ -63,7 +63,7 @@ def test_tool_loop_returns_final_text_events_and_replayable_history(tmp_path):
         {"role": "user", "content": "do the work"},
     ]
     assert [tool["function"]["name"] for tool in first["tools"]] == ["run_command"]
-    expectedDescription = files("agent").joinpath(
+    expectedDescription = files("openlibr.agent").joinpath(
         "prompts", "native-run-command.md",
     ).read_text(encoding="utf-8").strip()
     assert first["tools"][0]["function"]["description"] == expectedDescription

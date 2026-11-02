@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.context import (
+from openlibr.agent.context import (
     AlwaysOnContext,
     ContextAssembler,
     ContextManifest,
@@ -16,7 +16,7 @@ from agent.context import (
     ReferenceResolver,
     StartupMessage,
 )
-from agent.executor import AgentInvocation
+from openlibr.agent.executor import AgentInvocation
 
 
 pytestmark = pytest.mark.unit

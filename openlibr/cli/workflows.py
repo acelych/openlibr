@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..bootstrap import createWorkflowExecutor, validateWorkflowResources
+from ..pipeline import createWorkflowExecutor, validateWorkflowResources
 from ..config import Config
 from ..logging import RunLog
 from ..storage.library import KnowledgeLibrary, LibraryGitError

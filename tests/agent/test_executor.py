@@ -5,7 +5,7 @@ from threading import Event, Thread
 
 import pytest
 
-from agent.context import (
+from openlibr.agent.context import (
     AlwaysOnContext,
     ContextAssembler,
     ContextManifest,
@@ -14,10 +14,10 @@ from agent.context import (
     ContextSource,
     StartupMessage,
 )
-from agent.executor import Agent, AgentInvocation, AgentResult
-from agent.harness import HarnessRuntime
-from agent.harness.registry import HarnessRegistry
-from agent.exec.environment import EnvironmentPolicy, ExecutionEnvironment
+from openlibr.agent.executor import Agent, AgentInvocation, AgentResult
+from openlibr.agent.harness import HarnessRuntime
+from openlibr.agent.harness.registry import HarnessRegistry
+from openlibr.agent.exec.environment import EnvironmentPolicy, ExecutionEnvironment
 
 
 pytestmark = pytest.mark.integration

@@ -6,7 +6,7 @@ from threading import Event, Thread
 
 import pytest
 
-from agent.exec.process import ProcessRunner
+from openlibr.agent.exec.process import ProcessRunner
 
 
 pytestmark = pytest.mark.integration

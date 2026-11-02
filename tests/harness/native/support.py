@@ -6,13 +6,13 @@ import sys
 from threading import Event, Lock, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from agent.exec import (
+from openlibr.agent.exec import (
     EnvironmentPolicy,
     EnvironmentRequirements,
     ExecutionEnvironment,
     ProcessExecution,
 )
-from agent.harness.native import NativeConfig, NativeRuntime
+from openlibr.agent.harness.native import NativeConfig, NativeRuntime
 
 
 def hostPolicy(

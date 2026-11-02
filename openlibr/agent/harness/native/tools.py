@@ -40,7 +40,7 @@ _DEFINITIONS = {
 def toolDefinitions(allowedTools: tuple[str, ...]) -> list[dict]:
     if RUN_COMMAND not in allowedTools:
         return []
-    description = files("agent").joinpath(
+    description = files("openlibr.agent").joinpath(
         "prompts", "native-run-command.md",
     ).read_text(encoding="utf-8").strip()
     definition = deepcopy(_DEFINITIONS[RUN_COMMAND])

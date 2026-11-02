@@ -5,8 +5,8 @@ from threading import Event, Thread
 
 import pytest
 
-from agent.harness import HarnessRuntime
-from agent.exec import EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment, ProcessRunner
+from openlibr.agent.harness import HarnessRuntime
+from openlibr.agent.exec import EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment, ProcessRunner
 
 
 pytestmark = pytest.mark.integration

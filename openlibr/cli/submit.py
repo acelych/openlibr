@@ -8,7 +8,7 @@ only the old names are present, without teaching the harness about them.
 
 from __future__ import annotations
 
-from agent import SubmissionReceipt, submit as _submit
+from openlibr.agent import SubmissionReceipt, submit as _submit
 
 
 _VARIABLES = {

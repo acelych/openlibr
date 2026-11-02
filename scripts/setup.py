@@ -9,12 +9,31 @@ import re
 import shutil
 import subprocess
 import sys
-import sysconfig
 from tempfile import NamedTemporaryFile
 
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
+
+
+def select_interpreter(requested: str | None) -> str:
+    if requested is not None:
+        if not requested.strip():
+            raise ValueError("--python requires an interpreter path")
+        selected = requested
+    else:
+        selected = os.environ.get("PYTHON") or sys.executable
+    # Preserve the caller's lexical path; resolving a venv symlink can select its base environment.
+    return shutil.which(selected) or selected
+
+
+def interpreter_scripts(python: str) -> Path:
+    # Ask the selected environment rather than the process running this manager.
+    result = subprocess.run(
+        [python, "-c", 'import sysconfig; print(sysconfig.get_path("scripts"))'],
+        capture_output=True, text=True, check=True,
+    )
+    return Path(result.stdout.strip())
 
 
 def git(*args: str) -> subprocess.CompletedProcess[str] | None:
@@ -78,11 +97,9 @@ def main() -> int:
                         help="Explicit action for non-interactive use")
     parser.add_argument("--check", action="store_true", help="Check requirements without changing anything")
     args = parser.parse_args()
-    python = args.python or os.environ.get("PYTHON") or sys.executable
-    # Keep the caller's interpreter path: resolving a venv symlink can select its base environment.
-    python = shutil.which(python) or python
+    python = select_interpreter(args.python)
     subprocess.run([python, "-m", "pip", "--version"], check=True)
-    receipt_path = Path(sysconfig.get_path("scripts")) / ".openlibr-installation.json"
+    receipt_path = interpreter_scripts(python) / ".openlibr-installation.json"
     receipts = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.exists() else {}
     if not isinstance(receipts, dict) or any(
         key not in {"openlibr", "libview"} or not isinstance(value, dict)

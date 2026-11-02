@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from agent.bootstrap import bindRuntime
-from agent.exec import EnvironmentPolicy, ExecutionEnvironment
-from agent.harness import HarnessRuntime
-from agent.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
+from openlibr.agent.bootstrap import bindRuntime
+from openlibr.agent.exec import EnvironmentPolicy, ExecutionEnvironment
+from openlibr.agent.harness import HarnessRuntime
+from openlibr.agent.harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
 
 
 pytestmark = pytest.mark.unit
@@ -200,4 +200,4 @@ def test_numeric_product_option_requires_a_finite_value():
 def test_bind_runtime_lazily_uses_the_product_entry_registry():
     build = bindRuntime(harness="opencode", model="provider/model")
     assert callable(build)
-    assert "agent.harness.entry" in __import__("sys").modules
+    assert "openlibr.agent.harness.entry" in __import__("sys").modules

@@ -12,11 +12,11 @@ from uuid import uuid4
 
 import yaml
 
-from agent import (
+from openlibr.agent import (
     AgentInvocation, AgentResult, AlwaysOnContext, ContextBlock, ContextManifest,
     ContextPlan, EnvironmentUnavailable, StartupMessage, SubmissionReceipt,
 )
-from ..bootstrap import createExecutor, validateWorkflowResources
+from ..pipeline import createExecutor, validateWorkflowResources
 from ..config import Config
 from ..logging import RunLog
 from ..prompts import chatSubmission
@@ -608,7 +608,7 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
     environmentPolicy = None
     if args.require_submission:
         from dataclasses import replace
-        from ..bootstrap import clientReadOnlyPaths, environmentPolicyFromConfig
+        from ..pipeline import clientReadOnlyPaths, environmentPolicyFromConfig
 
         basePolicy = environmentPolicyFromConfig(config)
         environmentPolicy = replace(
@@ -642,7 +642,7 @@ def _chat(args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliErr
     # Installed deployments work without this; no native-product names appear.
     environment = {}
     if args.require_submission:
-        from ..bootstrap import clientPythonPath
+        from ..pipeline import clientPythonPath
 
         environment["PYTHONPATH"] = clientPythonPath()
     run.publish("running", activity="chat", action="executing",

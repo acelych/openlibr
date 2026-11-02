@@ -8,8 +8,8 @@ from pathlib import Path
 import sys
 from typing import Iterable
 
-import agent as agentPackage
-from agent import Agent, ContextAssembler, EnvironmentPolicy, PathBinding
+from openlibr import agent as agentPackage
+from openlibr.agent import Agent, ContextAssembler, EnvironmentPolicy, PathBinding
 
 from .config import Config
 from .prompts import composeStartup as _composePrompt
@@ -70,7 +70,6 @@ def clientPythonPath() -> str:
     roots: list[Path] = []
     packages = (
         Path(__file__).resolve().parent,
-        Path(agentPackage.__file__).resolve().parent,
         *_dependencyPackagePaths(),
     )
     for package in packages:
@@ -109,7 +108,7 @@ def createExecutor(
     assembler: ContextAssembler | None = None, environmentPolicy: EnvironmentPolicy | None = None,
 ) -> Agent:
     if registry is None:
-        from agent.harness.entry import registry
+        from openlibr.agent.harness.entry import registry
     snapshot = Config(config.configFile, config.toDict())
     descriptor = registry.get(name if name is not None else snapshot.defaultHarness)
     options = deepcopy(overrides or {})

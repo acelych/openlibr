@@ -8,10 +8,10 @@ import sys
 
 import pytest
 
-from agent.exec.environment import (
+from openlibr.agent.exec.environment import (
     EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment, EnvironmentUnavailable, PathBinding,
 )
-from agent.exec.process import ProcessRunner
+from openlibr.agent.exec.process import ProcessRunner
 
 
 pytestmark = pytest.mark.integration
@@ -314,7 +314,7 @@ def test_defaults_use_a_neutral_user_cache_and_application_conversion_is_removed
 
 @pytest.mark.unit
 def test_python_and_package_sources_are_not_projected_implicitly(tmp_path):
-    import agent.exec.environment as environmentModule
+    import openlibr.agent.exec.environment as environmentModule
 
     manager = ExecutionEnvironment(policy(tmp_path, mode="host"))
     with manager.open("explicit-resources") as scope:
@@ -367,7 +367,7 @@ def test_real_sandbox_runs_symlinked_interpreter_at_declared_path(tmp_path):
 
 @pytest.mark.unit
 def test_sandbox_probe_timeout_is_an_explicit_environment_error(tmp_path, monkeypatch):
-    import agent.exec.environment as environmentModule
+    import openlibr.agent.exec.environment as environmentModule
 
     monkeypatch.setattr(environmentModule.shutil, "which", lambda *args, **kwargs: "/bin/true")
 
