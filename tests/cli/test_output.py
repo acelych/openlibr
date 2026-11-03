@@ -19,11 +19,21 @@ pytestmark = pytest.mark.unit
                  "items": [], "nested": {}}},
     {"text": "中文\n  indented\n\n", "nel": "a\u0085b", "date": "2026-10-31",
      "boolean": "true", "number": "007", "<<": "literal key"},
+    {"line": "a\u2028b", "paragraph": "a\u2029b"},
 ])
 def test_cli_writes_yaml_without_losing_result_content(value, capsys):
     _writeTerminal(value)
     output = capsys.readouterr().out
     assert not output.startswith("{")
+    assert yaml.safe_load(output) == value
+
+
+def test_terminal_yaml_keeps_simple_fields_plain_and_instructions_multiline(capsys):
+    value = {"status": "succeeded", "说明": "第一步\n第二步\n"}
+    _writeTerminal(value)
+    output = capsys.readouterr().out
+    assert "status: succeeded\n" in output
+    assert "说明: |\n  第一步\n  第二步\n" in output
     assert yaml.safe_load(output) == value
 
 

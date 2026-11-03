@@ -1,12 +1,14 @@
 """Configuration, generic harness calls, workflow entry points and CLI clients."""
 
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 from collections.abc import Sequence
 import hashlib
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 from uuid import uuid4
 
@@ -59,6 +61,12 @@ class _Parser(ArgumentParser):
 
     _command: str | None = None
 
+    def format_help(self):
+        # Python 3.14 adds argparse colors; keep help plain in every destination.
+        if hasattr(self, "color"):
+            self.color = False
+        return super().format_help()
+
     def print_help(self, file=None):
         raise _HelpRequested(self.format_help())
 
@@ -107,7 +115,15 @@ def _addTraceArguments(parser: ArgumentParser) -> None:
 def _buildParser() -> _Parser:
     parser = _Parser(
         prog="openlibr",
-        description="OpenLibr library management; use a command's --help for details.",
+        description="OpenLibr — fact-first experience library.",
+        epilog=(
+            "Examples:\n"
+            '  openlibr add "An observation, its conditions and outcome"\n'
+            '  openlibr ask "What do we know about this problem?"\n'
+            "  openlibr config\n"
+            "\nUse 'openlibr COMMAND --help' for command details."
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
     parser.add_argument("--config", type=Path, help="OpenLibr JSON configuration")
@@ -126,7 +142,9 @@ def _buildParser() -> _Parser:
         ("trace", "Select a commit's knowledge view for a following query"),
         ("chat", "Execute through the generic harness contract"),
     ):
-        command = commands.add_parser(name, description=description, allow_abbrev=False)
+        command = commands.add_parser(
+            name, help=description, description=description, allow_abbrev=False,
+        )
         command._command = name
 
     submission = commands.choices["submit"]
@@ -386,6 +404,9 @@ def _dispatch(raw: list[str]) -> object:
             )
             return submit(dict(os.environ), json.loads(text))
         config = Config.load(args.config)
+        if args.command is None:
+            banner = _startupBanner() if not raw else ""
+            return f"{banner}{parser.format_help()}\nConfiguration: {config.configFile}\n"
         if args.command == "config":
             return config
         if args.command == "chat":
@@ -398,8 +419,6 @@ def _dispatch(raw: list[str]) -> object:
             return _add(args, config)
         if args.command == "ask":
             return _ask(args, config)
-        # No top-level command list is printed; help belongs to each command.
-        return config
     except _CliError:
         raise
     except (OSError, ValueError, KeyError, TypeError, NotImplementedError, EnvironmentUnavailable, WorkflowError) as error:
@@ -409,6 +428,30 @@ def _dispatch(raw: list[str]) -> object:
 _COMMANDS = frozenset({
     "config", "submit", "add", "ask", "task", "seek", "hist", "trace", "chat",
 })
+
+
+def _versionLabel() -> str:
+    root = Path(__file__).resolve().parents[2]
+    if (root / ".git").exists():
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(root), "describe", "--tags", "--match", "v[0-9]*", "--dirty"],
+                capture_output=True, text=True, timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        else:
+            return result.stdout.strip() if result.returncode == 0 else "unreleased"
+    try:
+        return f"v{version('openlibr')}"
+    except PackageNotFoundError:
+        return "unreleased"
+
+
+def _startupBanner() -> str:
+    from pyfiglet import figlet_format
+
+    return f"{figlet_format('OpenLibr', font='small').rstrip()}\n  {_versionLabel()}\n\n"
 
 
 def _inferCommand(raw: Sequence[str]) -> str | None:
@@ -440,11 +483,27 @@ def _terminalDocument(value):
     return value
 
 
+class _TerminalDumper(yaml.SafeDumper):
+    """Readable YAML without normalizing unusual Unicode line separators."""
+
+    def represent_str(self, value):
+        style = '"' if any(char in value for char in "\x85\u2028\u2029") else (
+            "|" if "\n" in value else None
+        )
+        return self.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_TerminalDumper.add_representer(str, _TerminalDumper.represent_str)
+
+
 def _writeTerminal(value) -> None:
-    text = yaml.safe_dump(
-        _terminalDocument(value), allow_unicode=True,
-        sort_keys=False, default_flow_style=False, default_style='"', indent=2,
-    )
+    if isinstance(value, str):
+        text = value if value.endswith("\n") else value + "\n"
+    else:
+        text = yaml.dump(
+            _terminalDocument(value), Dumper=_TerminalDumper, allow_unicode=True,
+            sort_keys=False, default_flow_style=False, indent=2,
+        )
     sys.stdout.write(text)
 
 

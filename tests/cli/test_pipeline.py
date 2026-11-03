@@ -172,15 +172,33 @@ def test_add_text_containing_at_never_enters_query_parsing(tmp_path, monkeypatch
     assert yaml.safe_load(capsys.readouterr().out) == {"text": "mail a@b"}
 
 
-def test_help_is_returned_through_the_same_terminal_sink(capsys):
-    assert main(["--help"]) == 0
-    root = capsys.readouterr()
-    assert yaml.safe_load(root.out).startswith("usage: openlibr")
-    assert root.err == ""
-    assert main(["seek", "--help"]) == 0
-    seek = capsys.readouterr()
-    assert yaml.safe_load(seek.out).startswith("usage: openlibr seek")
-    assert "db-query" not in seek.out
+@pytest.mark.parametrize("command", [
+    None, "config", "submit", "add", "ask", "task", "seek", "hist", "trace", "chat",
+])
+def test_help_is_plain_text_from_the_terminal_sink_without_loading_config(
+    command, monkeypatch, capsys,
+):
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("explicit help must not load configuration")
+
+    monkeypatch.setattr(mainModule.Config, "load", must_not_load)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    argv = [command, "--help"] if command else ["--help"]
+    assert main(argv) == 0
+    captured = capsys.readouterr()
+    prefix = f"usage: openlibr {command}" if command else "usage: openlibr"
+    assert captured.out.startswith(prefix)
+    assert captured.out.endswith("\n")
+    assert "\x1b" not in captured.out
+    assert "\\n" not in captured.out
+    assert "\\e[" not in captured.out
+    assert "db-query" not in captured.out
+    assert captured.err == ""
+    if command is None:
+        assert "Initialize configuration and print its location" in captured.out
+        assert "Find knowledge for a question" in captured.out
+        assert '  openlibr add "' in captured.out
+        assert "openlibr COMMAND --help" in captured.out
 
 
 def test_http_query_error_is_structured_and_has_no_partial_output(tmp_path, capsys):
@@ -591,13 +609,13 @@ def test_command_handlers_do_not_print_or_dump_stdout():
 
     tree = _ast_tree("openlibr/cli/main.py")
     handlers = {"_dispatch", "_taskCommand", "_add", "_ask", "_chat"}
-    safeDumpOwners = []
+    yamlDumpOwners = []
     stdoutOwners = []
     printOwners = []
     jsonDumpOwners = []
     for node, owner in _call_names(tree):
-        if isinstance(node.func, ast.Attribute) and node.func.attr == "safe_dump":
-            safeDumpOwners.append(owner)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in {"safe_dump", "dump"}:
+            yamlDumpOwners.append(owner)
         if (
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "stdout"
@@ -614,11 +632,11 @@ def test_command_handlers_do_not_print_or_dump_stdout():
             and node.func.value.id == "json"
         ):
             jsonDumpOwners.append(owner)
-    assert safeDumpOwners == ["_writeTerminal"]
+    assert yamlDumpOwners == ["_writeTerminal"]
     assert set(stdoutOwners) <= {"_writeTerminal"}
     assert set(printOwners) <= {"_writeError"}
     assert jsonDumpOwners == ["_taskDocument"]
-    assert not (handlers & (set(stdoutOwners) | set(printOwners) | set(safeDumpOwners)))
+    assert not (handlers & (set(stdoutOwners) | set(printOwners) | set(yamlDumpOwners)))
 
 
 @pytest.mark.parametrize("relative", [

@@ -1,4 +1,4 @@
-"""First startup initializes configuration; chat consumes it without installation."""
+"""First startup shows help and initializes configuration; chat consumes it."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -25,14 +25,35 @@ def test_entry_point_initializes_default_user_config(capsys, monkeypatch, tmp_pa
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert main([]) == 0
     path = tmp_path / ".config" / "openlibr" / "config.json"
-    assert str(path) in capsys.readouterr().out
+    captured = capsys.readouterr()
+    from pyfiglet import figlet_format
+
+    assert captured.out.startswith(figlet_format("OpenLibr", font="small").rstrip())
+    assert "\nusage: openlibr" in captured.out
+    assert "fact-first experience library" in captured.out
+    assert f"Configuration: {path}" in captured.out
+    assert 'openlibr add "' in captured.out
+    assert "\\n" not in captured.out
+    assert captured.err == ""
     assert path.is_file()
+
+
+def test_entry_point_shows_selected_configuration(capsys, tmp_path):
+    path = tmp_path / "custom" / "config.json"
+    assert main(["--config", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("usage: openlibr")
+    assert f"Configuration: {path}" in captured.out
+    assert captured.err == ""
+    assert json.loads(path.read_text()) == Config.defaults()
 
 
 def test_config_command_uses_selected_file(capsys, tmp_path):
     path = tmp_path / "custom" / "config.json"
     assert main(["--config", str(path), "config"]) == 0
-    result = yaml.safe_load(capsys.readouterr().out)
+    output = capsys.readouterr().out
+    assert output.startswith("configFile: ")
+    result = yaml.safe_load(output)
     assert result["configFile"] == str(path)
     assert json.loads(path.read_text()) == Config.defaults()
 
