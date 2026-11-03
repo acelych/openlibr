@@ -370,17 +370,59 @@ def test_menu_exit_and_eof_do_not_change_installation(installation):
     assert not any(call[0] in {"install", "uninstall"} for call in calls(installation))
 
 
-def test_update_compares_history_and_records_new_commit(installation):
+@pytest.mark.parametrize("tagged", [False, True])
+def test_update_compares_history_and_records_new_commit(installation, tagged):
     old = git_commit(installation, "initial")
+    if tagged:
+        subprocess.run([shutil.which("git"), "-C", str(installation[0]), "tag", "v0.1.0"],
+                       check=True, capture_output=True)
     assert setup(installation, "--action", "install").returncode == 0
     new = git_commit(installation, "newer")
     result = setup(installation, input="1\n")
     assert result.returncode == 0, result.stderr
     assert "checkout is newer (update available)" in result.stdout
     assert old in result.stdout and new in result.stdout
+    if tagged:
+        assert "Current commit: v0.1.0-1-g" in result.stdout
+        assert f"Last installed commit: v0.1.0 ({old})" in result.stdout
+    else:
+        assert f"Current commit: {new}\n" in result.stdout
+        assert f"Last installed commit: {old}\n" in result.stdout
     assert json.loads(receipt(installation).read_text())["openlibr"]["commit"] == new
     result = setup(installation, "--action", "status")
     assert result.returncode == 0 and "same commit" in result.stdout
+
+
+def test_tag_names_do_not_override_commit_ancestry(installation):
+    old = git_commit(installation, "initial")
+    subprocess.run([shutil.which("git"), "-C", str(installation[0]), "tag", "v9.0.0"],
+                   check=True, capture_output=True)
+    assert setup(installation, "--action", "install").returncode == 0
+    new = git_commit(installation, "newer")
+    subprocess.run([shutil.which("git"), "-C", str(installation[0]), "tag", "v0.1.0"],
+                   check=True, capture_output=True)
+    result = setup(installation, "--action", "update")
+    assert result.returncode == 0, result.stderr
+    assert f"Current commit: v0.1.0 ({new})" in result.stdout
+    assert f"Last installed commit: v9.0.0 ({old})" in result.stdout
+    assert "checkout is newer (update available)" in result.stdout
+    assert json.loads(receipt(installation).read_text())["openlibr"]["commit"] == new
+
+
+def test_tag_display_does_not_apply_current_repository_tags_to_another_source(installation):
+    commit = git_commit(installation, "initial")
+    subprocess.run([shutil.which("git"), "-C", str(installation[0]), "tag", "v0.1.0"],
+                   check=True, capture_output=True)
+    record = {"source": str(installation[0].parent / "another source"),
+              "commit": commit, "dirty": False}
+    receipt(installation).write_text(json.dumps({"openlibr": record}))
+    before = receipt(installation).read_bytes()
+    result = setup(installation, "--action", "status")
+    assert result.returncode == 0, result.stderr
+    assert f"Current commit: v0.1.0 ({commit})" in result.stdout
+    assert f"Last installed commit: {commit}\n" in result.stdout
+    assert "unknown (no matching installation receipt)" in result.stdout
+    assert receipt(installation).read_bytes() == before
 
 
 def test_unknown_installation_requires_explicit_reinstall(installation):

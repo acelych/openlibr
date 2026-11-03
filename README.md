@@ -18,6 +18,8 @@ Select the scope with `--component all` (default), `--component openlibr`, or `-
 
 Git ancestry determines whether the checkout is newer, older or diverged; commit hashes are not ordered numerically or by date. **Update installs the current local checkout; it does not fetch or pull.** It accepts the same commit or a descendant of the installed commit. Downgrades, diverged histories and unknown installations require an explicit reinstall selection.
 
+When tags are available, current and last-installed commits from this checkout also show `git describe --tags` labels, such as `v0.1.0` or `v0.1.0-3-gabcdef0`, alongside their full hashes. Missing tags or unavailable history fall back to hashes. Tags aid comparison; they do not change ancestry-based update decisions or the installation receipt format.
+
 `--action install` also acts as an explicit reinstall when the selected component is already installed.
 
 Installation is editable: source edits take effect immediately. The receipt records the commit and working-tree modified flag at the last successful setup, not an immutable copy of the application. Modified files are reported separately and are not represented by the commit hash. Installations made outside this manager have an unknown installed commit until successfully reinstalled here.
@@ -52,7 +54,7 @@ The default configuration is `~/.config/openlibr/config.json` (0600); knowledge 
 
 Run `openlibr` to initialize/read configuration and display command help with the configuration location. `openlibr --help` lists commands and examples without loading configuration; use `openlibr add --help` for command details. Help is plain text. `openlibr config` prints configuration locations as YAML.
 
-The bare `openlibr` command starts with a `pyfiglet` ASCII title and version. Source checkouts read their own Git release tags (`v0.1.0`, with commit distance/hash or `-dirty` when applicable); an untagged checkout shows `unreleased`. Package versions are generated from Git tags by `setuptools-scm`, so wheel installations retain their build version without requiring Git. Banners are omitted from explicit help and all subcommand output.
+The bare `openlibr` command starts with a `pyfiglet` ASCII title, followed by the version and tagline “Facts first. Knowledge that evolves.” on one line. Source checkouts read their own Git release tags (`v0.1.0`, with commit distance/hash or `-dirty` when applicable); an untagged checkout shows `unreleased`. Package versions are generated from Git tags by `setuptools-scm`, so wheel installations retain their build version without requiring Git. Banners are omitted from explicit help and all subcommand output.
 
 **Application installation and Agent readiness are reported separately.** Deterministic CLI commands do not need a model. Agent workflows use OpenCode by default and require the verified OpenCode 1.19.4 and bwrap on Linux, plus an explicit `harnesses.opencode.model` or `paths.opencodeConfig` for sandbox assembly. OpenCode manages provider, gateway and authentication; authorized native configuration, authentication and plugins must be available inside the sandbox. An optional `native` harness is also registered for OpenAI-compatible, non-streaming endpoints; it requires explicit model, base URL and tool authorization; any API key must come from a declared environment variable, and sandbox mode requires bwrap. It uses process-local sessions only. See [workflow and application integration](docs/WORKFLOW.md) and the [upstream execution package model](docs/AGENT.md).
 

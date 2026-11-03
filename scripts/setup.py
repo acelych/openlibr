@@ -49,7 +49,18 @@ def source_version() -> dict:
     if commit is not None and not re.fullmatch(r"[0-9a-f]{40,64}", commit):
         commit = None
     return {"source": str(ROOT), "commit": commit,
-            "dirty": bool(status.stdout) if status is not None and status.returncode == 0 else None}
+             "dirty": bool(status.stdout) if status is not None and status.returncode == 0 else None}
+
+
+def describe_version(record: dict | None) -> str:
+    if not record or not record.get("commit"):
+        return "unknown"
+    commit = record["commit"]
+    if record.get("source") == str(ROOT):
+        description = git("describe", "--tags", commit)
+        if description is not None and description.returncode == 0:
+            return f"{description.stdout.strip()} ({commit})"
+    return commit
 
 
 def relationship(current: dict, previous: dict | None) -> str:
@@ -116,13 +127,13 @@ def main() -> int:
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
                  for name in ("openlibr", "libview")}
     current = source_version()
-    print(f"\nPython: {python}\nCheckout: {ROOT}\nCurrent commit: {current['commit'] or 'unknown'}", flush=True)
+    print(f"\nPython: {python}\nCheckout: {ROOT}\nCurrent commit: {describe_version(current)}", flush=True)
     print(f"Working tree: {'modified' if current['dirty'] else 'clean' if current['dirty'] is False else 'unknown'}")
     print("Editable installation: source edits take effect immediately; receipts identify the last successful setup.")
     for name in components:
         previous = receipts.get(name)
         print(f"\n{name}: {'installed' if installed[name] else 'not installed'}")
-        print(f"  Last installed commit: {(previous or {}).get('commit') or 'unknown'}")
+        print(f"  Last installed commit: {describe_version(previous)}")
         if previous:
             print(f"  Installed from: {previous.get('source', 'unknown')}; modified at setup: {previous.get('dirty', 'unknown')}")
         print(f"  Version relationship: {relationship(current, previous) if installed[name] else 'not installed'}")

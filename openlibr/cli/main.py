@@ -451,7 +451,10 @@ def _versionLabel() -> str:
 def _startupBanner() -> str:
     from pyfiglet import figlet_format
 
-    return f"{figlet_format('OpenLibr', font='small').rstrip()}\n  {_versionLabel()}\n\n"
+    return (
+        f"{figlet_format('OpenLibr', font='small').rstrip()}\n\n"
+        f"{_versionLabel()} | Facts first. Knowledge that evolves.\n\n"
+    )
 
 
 def _inferCommand(raw: Sequence[str]) -> str | None:
