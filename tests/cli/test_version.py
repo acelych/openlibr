@@ -32,7 +32,7 @@ def test_source_version_comes_from_its_own_git_tags(tmp_path, monkeypatch, label
 
     monkeypatch.setattr(cli.subprocess, "run", describe)
     monkeypatch.setattr(cli, "version", lambda name: pytest.fail("must prefer Git tags"))
-    assert cli._versionLabel() == label
+    assert cli.CliApplication()._versionLabel() == label
 
 
 def test_untagged_source_is_not_mislabeled_as_an_installed_release(tmp_path, monkeypatch):
@@ -41,7 +41,7 @@ def test_untagged_source_is_not_mislabeled_as_an_installed_release(tmp_path, mon
         returncode=128, stdout="",
     ))
     monkeypatch.setattr(cli, "version", lambda name: "9.9.9")
-    assert cli._versionLabel() == "unreleased"
+    assert cli.CliApplication()._versionLabel() == "unreleased"
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError("git"), subprocess.TimeoutExpired("git", 3)])
@@ -53,7 +53,7 @@ def test_git_probe_failure_falls_back_to_distribution_metadata(tmp_path, monkeyp
 
     monkeypatch.setattr(cli.subprocess, "run", unavailable)
     monkeypatch.setattr(cli, "version", lambda name: "0.1.0")
-    assert cli._versionLabel() == "v0.1.0"
+    assert cli.CliApplication()._versionLabel() == "v0.1.0"
 
 
 def test_installed_version_uses_metadata_without_probing_unrelated_git(tmp_path, monkeypatch):
@@ -65,7 +65,7 @@ def test_installed_version_uses_metadata_without_probing_unrelated_git(tmp_path,
         return "0.1.0"
 
     monkeypatch.setattr(cli, "version", metadata)
-    assert cli._versionLabel() == "v0.1.0"
+    assert cli.CliApplication()._versionLabel() == "v0.1.0"
 
 
 def test_uninstalled_source_without_git_is_unreleased(tmp_path, monkeypatch):
@@ -75,14 +75,14 @@ def test_uninstalled_source_without_git_is_unreleased(tmp_path, monkeypatch):
         raise PackageNotFoundError(name)
 
     monkeypatch.setattr(cli, "version", missing)
-    assert cli._versionLabel() == "unreleased"
+    assert cli.CliApplication()._versionLabel() == "unreleased"
 
 
 def test_banner_uses_pyfiglet_and_the_selected_version(monkeypatch):
     from pyfiglet import figlet_format
 
-    monkeypatch.setattr(cli, "_versionLabel", lambda: "v0.1.0")
-    assert cli._startupBanner() == (
+    monkeypatch.setattr(cli.CliApplication, "_versionLabel", lambda self: "v0.1.0")
+    assert cli.CliApplication()._versionBanner() == (
         figlet_format("OpenLibr", font="small").rstrip()
         + "\n\nv0.1.0 | Facts first. Knowledge that evolves.\n\n"
     )

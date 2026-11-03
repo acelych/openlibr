@@ -47,5 +47,5 @@ def test_material_parser_accepts_mixed_absolute_file_and_directory_paths(tmp_pat
     file.write_text("input", encoding="utf-8")
     directory = tmp_path / "records"
     directory.mkdir()
-    args = cli._buildParser().parse_args([command, "caller text", str(file), str(directory)])
+    args = cli.CliParser().parse([command, "caller text", str(file), str(directory)])
     assert args.materials == [file, directory]

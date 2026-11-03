@@ -27,7 +27,7 @@
 
 Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr，不成为上游 package 的前置依赖。当前路径、默认 JSON、环境规则与日志生命周期见 DESIGN 8。
 
-顶层业务入口拥有 `RunLog`；chat 由 CLI 建立运行作用域，Python 调用方显式建立。一次 runId 可以包含多个 invocationId。Agent 与 Runtime 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Runtime／exec 内部事件尚未接入日志。
+顶层业务入口拥有 `RunLog`；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层运行作用域，`ChatInvocation` 只在该作用域内发布阶段、调用 executor 和请求结果收尾；Python 调用方显式建立。一次 runId 可以包含多个 invocationId。Agent 与 Runtime 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Runtime／exec 内部事件尚未接入日志。
 
 配置 GET 的 sourceRevision 绑定读取的原始字节。PUT 先检查 binding／请求 revision、验证候选 Config，再进入 `RunLog.maintenance` 的真实 state 锁，拒绝保留 checkpoint；`Config.save(expectedRevision)` 自行取得配置锁并在锁内复核，调用方不重复嵌套配置锁。库初始化／重置在外层配置锁内复核 revision，再取 maintenance 与同一 `.openlibr.lock`。maintenance 不创建运行、日志或 state，只允许建立锁及其父目录；活性采样不能代替真实锁。
 
@@ -39,7 +39,7 @@ Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr�
 | Agent 调用 | runner 按状态选择指导和材料，绑定调用身份、工具入口和运行约束 | 不拼装原生命令，不打开 Runtime 的沙箱，不实现模型循环 |
 | 运行中协作 | channel 将任务、查询和提交交 controller 即时处理 | 不把最后一次通用回执当成业务队列，不等 Agent 返回后才消费 |
 | 持久化与收尾 | 使用 storage 的公开知识接口和应用 checkpoint 设施；整轮成功后核验 Git | 不维护第二份 JSONL 解析，不扩大为跨文件原子事务 |
-| CLI 交互 | 薄客户端和唯一终端出口，承载 task／seek 等实际业务工具 | 不建立独立命令框架、CLI 任务数据库或平行 schema |
+| CLI 交互 | 薄客户端和唯一终端出口，由 CliApplication／WorkflowClient／WorkflowInvocation／ChatInvocation 承载 task／seek 等实际业务工具 | 不建立通用 Command 基类／框架、命令注册表、执行框架、QueryChain 执行对象、CLI 任务数据库或平行 schema |
 
 更新／整理活动图与状态转换见 DESIGN 3.3、3.5，检索状态见 DESIGN 5；本文说明这些规则如何由模块协作落实，不另定一套流程。DESIGN 3.7 的字段和答案结构继续作为协议基线，本节类图只表达对象责任。
 
@@ -143,7 +143,7 @@ Agent 不反向持有 controller 或 WorkflowTask。业务任务经下游已提�
 | `validateWorkflowResources(config, materialDirectories, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检 | OpenLibr 业务装配 |
 | `createWorkflowExecutor(config, workDirectory, materialDirectories, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和 `composeStartup` 回调，要求 sandbox | OpenLibr 业务装配；调用上游公开入口 |
 
-通用 `Agent` 不读取知识库、不创建 controller；`library` 为 None 或不可读也可运行非知识管理任务。workflow executor 要求已配置知识库，不接受 host；这些业务要求留在应用包装，不写进通用 run。
+CLI 的 workflow 预检由 `WorkflowInvocation.prepare()` 在打开 RunLog 前完成，并缓存已解析材料与请求 key；`createWorkflowExecutor` 仍在实际创建执行器、挂载材料和临时目录时独立复核隔离条件，这是执行边界的防御，不是第二套 CLI 所有权。通用 `Agent` 不读取知识库、不创建 controller；`library` 为 None 或不可读也可运行非知识管理任务。workflow executor 要求已配置知识库，不接受 host；这些业务要求留在应用包装，不写进通用 run。
 
 应用负责从 Config 解析绝对路径、合并 common／产品环境，并将普通设置交给上游。上游不接收整个应用 Config、不反查其目录，也不为提交 CLI 自动挂载下游源码。`bindRuntime` 只返回 Runtime callable，不构造 Agent。
 
@@ -284,15 +284,147 @@ profile 存在时必须装配，显式 profile 与 invocation.profile 不一致�
 
 不提供 help 子命令。`openlibr --help` 显示带说明的顶层命令清单及常用示例；具体命令帮助如 `openlibr add --help`。直接运行 `openlibr` 时初始化或读取配置，显示顶层帮助及实际配置文件位置。显式帮助不读取或创建配置，帮助经统一终端出口按无颜色的普通文本原样显示，不进行 YAML 字符串序列化。harnesses 命令已移除。
 
-`add --help` 与 `ask --help` 在参数帮助之后，分别原样附上 `openlibr/prompts/caller-add.md`、`caller-ask.md` 的英文调用方指导，与 CLI 帮助语言一致；调用方原文、证据和名称仍保留原语言。指导说明事实与解释的区别、带条件的提问／经验提交、精确材料授权及结果的适用性，不要求调用方预先归类、得出通用结论或承担内部管理员任务。正文只保存在 prompts 资源中，通过现有资源读取机制交付，不进入内部 Agent 的常驻上下文，也不授予业务权限；其他命令帮助不附加这两份指导。必需指导资源缺失时，帮助报错且 stdout 不留下部分输出。
+`add --help` 与 `ask --help` 在参数帮助之后，分别原样附上 `openlibr/prompts/caller-add.md`、`caller-ask.md` 的英文调用方指导，与 CLI 帮助语言一致；调用方原文、证据和名称仍保留原语言。指导说明事实与解释的区别、带条件的提问／经验提交、精确材料授权及结果的适用性，不要求调用方预先归类、得出通用结论或承担内部管理员任务。正文只保存在 prompts 资源中，通过现有资源读取机制交付，不进入内部 Agent 的常驻上下文，也不授予业务权限；其他命令帮助不附加这两份指导。指导由 add／ask 子 parser 实例持有，只在该命令格式化帮助时读取；顶层、查询或无关命令的帮助不读取这两份资源。必需指导资源缺失时，帮助报错且 stdout 不留下部分输出。
 
 仅无任何参数的 `openlibr` 在帮助前显示由 pyfiglet 生成的 ASCII 标题，随后同一行显示版本和简介“Facts first. Knowledge that evolves.”。源码目录从自身仓库的 `v` 前缀版本标签读取版本，可附距标签提交数、提交短哈希和 dirty 标记；无标签时显示 unreleased。发行包由 setuptools-scm 从 Git 标签生成版本，脱离源码仓库时从包元数据读取，不依赖调用方工作目录。显式帮助、带参数入口和各子命令不显示标题，不污染业务结果。
 
 所有 handler 返回已有实例，包括 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、SubmissionReceipt、Config；不 print、不拼排版、不 safe_dump。单命令也是长度 1 的执行链，唯一终端出口先完整序列化再写一次 stdout。任何段失败统一写 stderr、非零退出，标明段索引、命令、具体问题，stdout 不留部分成功结果。
 
-业务输出用 YAML／平实文本，不用 JSON。YAML 不强制为所有键和值加双引号，必要引用仍由序列化器保留以避免改变内容类型。JSON 仅用于明确标注的提交格式示例；task 示例须声明为 JSON 字符串。答案提交仍为 JSON，本机 HTTP、JSONL、日志和 config.json 仍使用内部 JSON。channel 只编码实际对象，runner／controller 不导入 YAML、不缓存终端文本，不新增 Command 框架或展示属性。
+业务输出用 YAML／平实文本，不用 JSON。YAML 不强制为所有键和值加双引号，必要引用仍由序列化器保留以避免改变内容类型。JSON 仅用于明确标注的提交格式示例；task 示例须声明为 JSON 字符串。答案提交仍为 JSON，本机 HTTP、JSONL、日志和 config.json 仍使用内部 JSON。channel 只编码实际对象，runner／controller 不导入 YAML、不缓存终端文本，不新增通用 Command 基类／框架、命令注册表、执行框架或展示属性。
 
 ask 的输出为 abstract 和 reference 数组，每项引用含 id、title、cue；适用条件和缺口在 abstract 中说明。compose_answer 提交同结构 JSON，task 接收与 ask 最终 YAML 是不同输出。字段见 DESIGN 5.4。初步贴标签的提交不意味着批准全部 graph 写入。
+
+CLI 只拥有一次调用的输入、分派和生命周期，不新增通用 Command 基类／框架、命令注册表、执行框架或 QueryChain 执行对象，也不新增平行协议。`CliApplication`、`CliParser`、`TerminalOutlet`、`WorkflowClient`、`WorkflowInvocation`、`ChatInvocation` 六个协作对象构成有界协作面；`_Parser` 是 `CliParser` 使用的私有 argparse 子类型，不是另一个命令层。
+
+- `CliApplication`：持有本次 argv／环境快照，执行显式 if/elif 分派、退出／错误翻译和命令编排，并负责版本／banner 呈现；chat 在 Config.load 后由它打开并关闭顶层 RunLog。模块级 `main(argv)` 只是薄包装。
+- `CliParser`：持有 argparse 树、材料路径校验回调、全局选项拆分、查询链语法与校验、链式帮助拒绝、查询错误段定位和命令推断；查询链解析结果保持 `list[dict]` 段描述，不包装为任何执行对象。
+- `_Parser`：只实现 argparse 帮助／错误行为，并按命令懒加载 epilog 来源；add／ask 的调用方指导由对应子 parser 实例持有，仅在该命令格式化帮助时读取。它不写 stdout／stderr。
+- `TerminalOutlet`：唯一 stdout／stderr 出口，只把已有 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、SubmissionReceipt、Config 等实例投影为 YAML／文本，并把 YAML 序列化失败转换为 CLI 自有异常；不做业务判断、不推进队列、不改写回执。
+- `WorkflowClient`：持有 task／query 的环境快照、HTTP 访问和 taskId 绑定行为；`taskGet()` 返回 WorkflowTask 或已完成 SubmissionResult，`taskSet(payload)` 返回 SubmissionResult，`runQuery(chain)` 的 chain 是 `list[dict]` 段描述、返回查询结果 dict，不返回 QueryChain 对象。
+- `WorkflowInvocation`：持有 add／ask 的 config／request／run 与 prepare／bind 生命周期；`prepare()` 在打开 RunLog 前完成资源校验并缓存已解析材料和请求 key，`bind(run)` 接收顶层运行，之后由 `runAdd()`／`runAsk()` 与 controller／runner／finalize 协作并返回 WorkflowResult。
+- `ChatInvocation`：持有 chat 的配置、上下文装配、executor 调用和结果收尾，并在 `CliApplication` 已打开的 RunLog 作用域内发布阶段，返回 AgentResult。
+
+`openlibr/cli` 不保留模块级私有 `def _xxx()`；稳定的公开模块级名字仅限 `main`（main.py）、`runAdd`／`runAsk`（workflows.py）、`taskGet`／`taskSet`／`runQuery`（knowledge.py）、`clientEnvironment`／`submit`（submit.py），它们只做薄委托或适配。`clientEnvironment`／`submit` 保持函数形态，不包装为命令对象。
+
+```mermaid
+classDiagram
+    direction TB
+    class CliApplication {
+        +argv : Sequence~str~
+        +environment : Mapping~str,str~
+        +parser : CliParser
+        +outlet : TerminalOutlet
+        +run() int
+        +dispatch() object
+        -_translateError(error) _CliError
+        -_versionBanner() str
+        -_taskCommand(args) WorkflowTask|SubmissionResult
+        -_add(args, config) WorkflowResult
+        -_ask(args, config) WorkflowResult
+        -_workflowOutcome(status) str
+        -_chat(args, config, run) AgentResult|_CliError
+    }
+    class CliParser {
+        -parser : _Parser
+        +parse(argv) Namespace
+        +formatHelp() str
+        +splitGlobals(argv) tuple
+        +inferCommand(argv) str
+        +validateChainedHelp(argv) None
+        +queryErrorLocation(argv) tuple
+        +parseQueryChain(argv) list~dict~
+        -_buildParser() _Parser
+        -_validateMaterial(value) Path
+    }
+    class _Parser {
+        -_command : str
+        -_epilogSource : Callable
+        +format_help() str
+        +print_help() None
+        +exit(status, message) None
+        +error(message) None
+    }
+    note for _Parser "add／ask 子 parser 懒加载 callerGuidance epilog；不写 stdout／stderr"
+    class TerminalOutlet {
+        +write(value) None
+        +writeError(error) None
+        -_project(value) object
+        -_render(value) str
+    }
+    class TerminalSerializationError {
+        <<exception>>
+        +problem : str
+    }
+    class WorkflowClient {
+        +environment : Mapping~str,str~
+        +taskGet() WorkflowTask|SubmissionResult
+        +taskSet(payload) SubmissionResult
+        +runQuery(chain) dict
+        -_request(path, body) dict
+    }
+    class WorkflowInvocation {
+        +config : Config
+        +request : WorkflowRequest
+        +run : Optional~RunLog~
+        +materials : List~Path~
+        +requestKey : str
+        +prepare() WorkflowInvocation
+        +bind(run) WorkflowInvocation
+        +runAdd() WorkflowResult
+        +runAsk() WorkflowResult
+        -_runUpdate(materials) WorkflowResult
+        -_run(materials) WorkflowResult
+        -_runController(controller, materials) WorkflowResult
+        -_publishFinalizing(phase) None
+    }
+    class ChatInvocation {
+        +args : Namespace
+        +config : Config
+        +log : RunLog
+        +executor : object
+        +run() AgentResult|_CliError
+        -_prepare() AgentInvocation
+        -_settle(result) AgentResult|_CliError
+    }
+    class RunLog {
+        <<external>>
+    }
+    class Config {
+        <<external>>
+    }
+    class WorkflowResult {
+        <<external>>
+    }
+    class AgentResult {
+        <<external>>
+    }
+    class WorkflowTask {
+        <<external>>
+    }
+    class SubmissionResult {
+        <<external>>
+    }
+    class AgentInvocation {
+        <<external>>
+    }
+    CliApplication --> CliParser : 解析 argv／查询链
+    CliApplication --> TerminalOutlet : 所有输出
+    TerminalOutlet ..> TerminalSerializationError : 序列化失败
+    CliApplication --> WorkflowClient : task／seek／hist／trace
+    CliApplication --> WorkflowInvocation : prepare／bind／add／ask
+    CliApplication --> ChatInvocation : chat
+    CliApplication ..> RunLog : 打开／关闭 chat 作用域
+    CliParser o-- _Parser : 构造子 parser
+    CliParser ..> _Parser : 构建／复用
+    WorkflowClient ..> WorkflowTask : task --get
+    WorkflowClient ..> SubmissionResult : task --set／完成回执
+    WorkflowInvocation --> RunLog : checkpoint／阶段发布
+    WorkflowInvocation ..> WorkflowResult : 返回实际业务结果
+    ChatInvocation --> RunLog : 作用域内阶段／收尾
+    ChatInvocation ..> AgentResult : 通用调用结果
+    ChatInvocation ..> AgentInvocation : 装配
+    CliApplication ..> Config : config／workflow 入口按需加载
+```
 
 ### 4.2 两类失败不能混用
 
@@ -440,7 +572,7 @@ CLI 的正常及恢复收尾使用同一状态发布入口：实际动作前发�
 3. 全部段先用 argparse／Namespace 校验语法和相邻输入输出类型，任一段不合法则不执行任何段。不拼 shell 命令，不 eval 或二次 shlex。全局 --config 只在整条链前指定。
 4. 从左至右传递实际 Tag、Experience 或版本上下文；末端统一渲染。提交 hash 不写进领域对象临时字段。
 
-独立 @ 与 -h／--help 同时出现时，入口统一报所在段使用错误，不执行、不读配置；帮助单独调用。语法、类型、读取、执行与序列化失败均带段索引、命令和原因，stdout 不留部分结果。普通输入可修正，致命 I/O／内部异常停止当前 Agent。实现沿用函数、Namespace 与领域对象，不新增 Command 类或管道框架。
+独立 @ 与 -h／--help 同时出现时，入口统一报所在段使用错误，不执行、不读配置；帮助单独调用。语法、类型、读取、执行与序列化失败均带段索引、命令和原因，stdout 不留部分结果。普通输入可修正，致命 I/O／内部异常停止当前 Agent。实现沿用函数、Namespace 与领域对象，不新增通用 Command 基类／框架、命令注册表、执行框架或 QueryChain 执行对象。
 
 Agent 侧是薄客户端，整链一次提交 WorkflowChannel；服务端按当前阶段过滤，实例传递不经历 JSON／YAML 往返。HTTP 只编码最终结果与来源，Agent 不直接操作库 Git。
 

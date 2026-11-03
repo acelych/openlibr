@@ -33,7 +33,8 @@
 
 ## 修改约定
 
-- 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 pipeline，实际隔离由 exec 落实。复用现有 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／SubmissionReceipt／Config 等类型；不因多个调用点就新建根目录工具模块、Command 类框架、通用基类或平行包装类型，也不给领域对象添加临时展示属性。类型别名随使用它的核心接口定义，不包装成工具类。
+- 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 pipeline，实际隔离由 exec 落实。复用现有 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／SubmissionReceipt／Config 等类型；不因多个调用点就新建根目录工具模块、通用 Command 基类／框架、命令注册表、执行框架或平行包装类型，也不给领域对象添加临时展示属性。类型别名随使用它的核心接口定义，不包装成工具类。
+- `openlibr/cli` 不得包含模块级私有 `def _xxx()`；私有行为归其所属对象。模块级只保留稳定的公开入口／适配函数，并只做薄委托或适配：`main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery`、`clientEnvironment`、`submit`。CLI 由 `CliApplication`、`CliParser`、私有 `_Parser`、`TerminalOutlet`、`WorkflowClient`、`WorkflowInvocation`、`ChatInvocation` 这些有界协作者承担；不新增通用 Command 基类／框架、命令注册表、执行框架或 QueryChain 执行对象。
 - 历史查询见 DESIGN 5.5／WORKFLOW 4.7：`--tag [TAG]` 是唯一标签参数，不带 s；`@` 是查询链内的实例传递，只有末端由统一终端出口渲染 YAML；`trace` 使用不带 # 的提交哈希，版本来源属于查询上下文，不给经验添加临时字段。`hist` 每个提交一条 `{commit: 前8, parent: 前8 或 null, changes: [...]}`，不另设 commit8／parent8。当前不存在的对象 seek 报不存在，先 hist 找旧提交再 trace 查询；历史同样执行当前阶段的派生读取限制且不改变 state。
 - 返回给命令行的内容不做 JSON：`config`、`chat`、`submit`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 优先规整排版。JSON 只用于声明或解释提交格式的示例，并须与真实输出分开标注；任务格式示例须明确声明为 JSON 字符串，命令业务输出本身不是 JSON。提交答案仍用 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 的格式不变。`ask` 的 `abstract`／`reference` 用 YAML 输出，内部 `compose_answer` 提交使用相同字段结构的 JSON。
 - 提交格式目前分散在 DESIGN 3.7／5.4 字段表、DATA 数据约束以及 `workflows/controller.py` 各 handler、`core/` 校验中，没有独立 JSON Schema 文件，也没有统一的机器可读 schema。`task --get` 按当前任务说明字段，提示词不复制 schema；不要新增平行协议或 schema 类，也不要把示例对象当成命令输出。

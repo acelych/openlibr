@@ -11,7 +11,7 @@ import yaml
 
 from openlibr.cli import main as mainModule
 from openlibr.cli.knowledge import WorkflowClientError, runQuery
-from openlibr.cli.main import _taskCommand, main
+from openlibr.cli.main import CliApplication, main
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
 from openlibr.workflows.channel import WorkflowChannel
@@ -158,14 +158,14 @@ def test_tag_at_is_a_literal_tag_while_standalone_at_separates(monkeypatch, caps
 def test_add_text_containing_at_never_enters_query_parsing(tmp_path, monkeypatch, capsys):
     seen = {}
 
-    def fakeAdd(args, config):
+    def fakeAdd(self, args, config):
         seen["text"] = args.text
         return {"text": args.text}
 
     def must_not_query(*args, **kwargs):
         raise AssertionError("add must not enter the query pipeline")
 
-    monkeypatch.setattr(mainModule, "_add", fakeAdd)
+    monkeypatch.setattr(mainModule.CliApplication, "_add", fakeAdd)
     monkeypatch.setattr(mainModule, "runQuery", must_not_query)
     config = tmp_path / "config.json"
     assert main(["--config", str(config), "add", "mail a@b"]) == 0
@@ -220,8 +220,12 @@ def test_business_help_appends_its_english_caller_resource(command, monkeypatch,
     assert captured.err == ""
 
 
-@pytest.mark.parametrize("argv", [["--help"], ["chat", "--help"]])
-def test_other_help_does_not_read_caller_resources(argv, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("argv", [
+    ["--help"], ["chat", "--help"], ["seek", "--help"], ["task", "--help"],
+])
+def test_other_help_neither_reads_nor_includes_caller_guidance(
+    argv, tmp_path, monkeypatch, capsys,
+):
     import openlibr.prompts as prompts
 
     monkeypatch.setattr(prompts, "_SOURCE_ROOT", tmp_path)
@@ -235,6 +239,8 @@ def test_other_help_does_not_read_caller_resources(argv, tmp_path, monkeypatch, 
 def test_missing_caller_help_resource_fails_without_partial_output(tmp_path, monkeypatch, capsys):
     import openlibr.prompts as prompts
 
+    source = Path(mainModule.__file__).resolve().parents[1] / "prompts" / "caller-add.md"
+    (tmp_path / "caller-add.md").write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(prompts, "_SOURCE_ROOT", tmp_path)
     assert main(["ask", "--help"]) == 1
     captured = capsys.readouterr()
@@ -523,9 +529,10 @@ def test_task_handler_returns_domain_types(tmp_path, monkeypatch):
     with WorkflowChannel("invocation", controller) as channel:
         for name, value in channel.environment().items():
             monkeypatch.setenv(name, value)
-        task = _taskCommand(Namespace(get=True, set=None))
+        application = CliApplication()
+        task = application._taskCommand(Namespace(get=True, set=None))
         assert isinstance(task, WorkflowTask)
-        receipt = _taskCommand(Namespace(
+        receipt = application._taskCommand(Namespace(
             get=False,
             set=json.dumps({"abstract": "Answer.", "reference": []}),
         ))
@@ -625,60 +632,137 @@ def _ast_tree(relative):
     return ast.parse((root / relative).read_text(encoding="utf-8"))
 
 
-def _call_names(tree):
+_ALLOWED_MODULE_FUNCTIONS = {
+    "__init__.py": set(),
+    "knowledge.py": {"taskGet", "taskSet", "runQuery"},
+    "main.py": {"main"},
+    "submit.py": {"clientEnvironment", "submit"},
+    "workflows.py": {"runAdd", "runAsk"},
+}
+
+
+def _parent_map(tree):
     import ast
 
     parents = {}
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parents[child] = node
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    return parents
 
-    def owner(node):
-        while node in parents:
-            node = parents[node]
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return node.name
-        return None
 
+def _locate_owner(tree, node):
+    import ast
+
+    parents = _parent_map(tree)
+    className = None
+    function = None
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, ast.ClassDef) and className is None:
+            className = node.name
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and function is None:
+            function = node
+    return className, function
+
+
+def _inside_class(parents, node, className):
+    import ast
+
+    current = parents.get(node)
+    while current is not None:
+        if isinstance(current, ast.ClassDef) and current.name == className:
+            return True
+        current = parents.get(current)
+    return False
+
+
+def _module_level_function_names(tree):
+    import ast
+
+    parents = _parent_map(tree)
+    names = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            yield node, owner(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        current = parents.get(node)
+        while current is not None:
+            if isinstance(current, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                break
+            current = parents.get(current)
+        else:
+            names.add(node.name)
+    return names
 
 
 @pytest.mark.unit
-def test_command_handlers_do_not_print_or_dump_stdout():
+def test_cli_module_function_ownership_is_exact():
     import ast
+    from pathlib import Path
 
-    tree = _ast_tree("openlibr/cli/main.py")
-    handlers = {"_dispatch", "_taskCommand", "_add", "_ask", "_chat"}
-    yamlDumpOwners = []
-    stdoutOwners = []
-    printOwners = []
-    jsonDumpOwners = []
-    for node, owner in _call_names(tree):
-        if isinstance(node.func, ast.Attribute) and node.func.attr in {"safe_dump", "dump"}:
-            yamlDumpOwners.append(owner)
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "stdout"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "sys"
+    root = Path(__file__).resolve().parents[2] / "openlibr" / "cli"
+    found = {}
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = _module_level_function_names(tree)
+        assert not any(name.startswith("_") for name in names), path
+        found[path.name] = names
+    assert found == _ALLOWED_MODULE_FUNCTIONS
+
+
+@pytest.mark.unit
+def test_only_terminal_outlet_writes_or_serializes_yaml():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "openlibr" / "cli"
+    yamlFiles = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents = _parent_map(tree)
+        if any(
+            (
+                isinstance(node, ast.Import)
+                and any(alias.name == "yaml" for alias in node.names)
+            ) or (
+                isinstance(node, ast.ImportFrom) and node.module == "yaml"
+            )
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Import, ast.ImportFrom))
         ):
-            stdoutOwners.append(owner)
-        if isinstance(node.func, ast.Name) and node.func.id == "print":
-            printOwners.append(owner)
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "dumps"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "json"
-        ):
-            jsonDumpOwners.append(owner)
-    assert yamlDumpOwners == ["_writeTerminal"]
-    assert set(stdoutOwners) <= {"_writeTerminal"}
-    assert set(printOwners) <= {"_writeError"}
-    assert jsonDumpOwners == ["_taskDocument"]
-    assert not (handlers & (set(stdoutOwners) | set(printOwners) | set(yamlDumpOwners)))
+            yamlFiles.append(path.name)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "yaml"
+            ):
+                assert _inside_class(parents, node, "TerminalOutlet"), (
+                    path, node.lineno,
+                )
+            sensitive = False
+            if isinstance(node, ast.Attribute):
+                if node.attr in {"safe_dump", "dump"}:
+                    sensitive = True
+                if (
+                    node.attr in {"stdout", "stderr"}
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "sys"
+                ):
+                    sensitive = True
+                if (
+                    path.name == "main.py"
+                    and node.attr == "dumps"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "json"
+                ):
+                    sensitive = True
+            elif isinstance(node, ast.Name) and node.id == "print":
+                sensitive = True
+            if sensitive:
+                className, _function = _locate_owner(tree, node)
+                assert className == "TerminalOutlet", (path, node.lineno)
+    assert yamlFiles == ["main.py"]
 
 
 @pytest.mark.parametrize("relative", [

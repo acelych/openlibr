@@ -309,8 +309,8 @@ def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, 
 
     config = Config.load(tmp_path / "config.json")
     monkeypatch.setattr(
-        "openlibr.cli.main.runAdd",
-        lambda *args, **kwargs: WorkflowResult(status, "initialize_experience", "prepare_input"),
+        "openlibr.cli.main.WorkflowInvocation.runAdd",
+        lambda self: WorkflowResult(status, "initialize_experience", "prepare_input"),
     )
     assert main(["--config", str(config.configFile), "add", "raw"]) == (
         0 if outcome == "succeeded" else 1
@@ -320,6 +320,39 @@ def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, 
     final = json.loads(log.read_text().splitlines()[-1])
     assert final["event"] == "run_finished"
     assert final["data"]["to"]["status"] == outcome
+
+
+def test_ask_succeeded_without_an_answer_is_incomplete(tmp_path, capsys):
+    from openlibr.cli.main import CliApplication
+    from openlibr.workflows.runner import WorkflowResult
+
+    class AnswerlessInvocation:
+        def __init__(self):
+            self.run = None
+
+        def prepare(self):
+            return self
+
+        def bind(self, run):
+            self.run = run
+            return self
+
+        def runAsk(self):
+            return WorkflowResult("succeeded", "ask", "compose_answer", None, {}, None)
+
+    config = Config.load(tmp_path / "config.json")
+    application = CliApplication(
+        ["--config", str(config.configFile), "ask", "question"],
+        workflowFactory=lambda config, request: AnswerlessInvocation(),
+    )
+    assert application.run() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "ask incomplete: no answer submitted" in captured.err
+    log = next(config.getPath("logs").glob("*.log"))
+    final = json.loads(log.read_text().splitlines()[-1])
+    assert final["event"] == "run_finished"
+    assert final["data"]["to"]["status"] == "incomplete"
 
 
 def test_chat_native_uses_configured_http_endpoint_and_yaml_output(

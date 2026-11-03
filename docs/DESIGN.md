@@ -425,7 +425,9 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 
 `seek` 不提供解除派生禁读或扩大范围的参数。禁读阶段由主程序裁掉派生正文、标题、cue、摘要和转述；拒绝信息也不能回显。`seek --tag TAG` 返回 title、cue 时同样按阶段过滤，不能先返回再让 Agent 忽略。经验的内容与引用保留 DATA 的 toText 契约，管道查询的末端 YAML 和参数解析见 5.5。
 
-CLI 的终端输出只由一个统一出口负责：handler 返回现有的 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、SubmissionReceipt、Config 等实例，不自行 print、safe_dump 或组织排版；查询链的 `@` 把实例传给下游，没有下游时由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途任一段失败都写 stderr 并以非零退出，信息带命令段索引、命令和具体问题，stdout 不保留部分成功结果。channel 只把实际对象编码为 HTTP JSON，runner／controller 不导入 YAML、不拼终端文本；服务端的查询链在段间保持同一批实例，不经过 YAML／JSON 往返。命令行业务输出不做 JSON：`config`、`chat`、`submit`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 采用规整缩进。JSON 只用于明确标注的提交格式说明；`task --get` 的示例必须以明确的 JSON 字符串声明，不能把示例对象伪装成命令输出。提交答案仍为 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 内部仍是 JSON。`ask` 的 `abstract`／`reference` 以 YAML 输出，内部 `compose_answer` 的提交使用相同字段结构的 JSON。复用现有类型，不新增 Command 类框架、根目录输出模块或临时业务属性；PyYAML 为正式运行时依赖，只在终端出口使用。
+CLI 的终端输出只由一个统一出口负责：handler 返回现有的 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、SubmissionReceipt、Config 等实例，不自行 print、safe_dump 或组织排版；查询链的 `@` 把实例传给下游，没有下游时由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途任一段失败都写 stderr 并以非零退出，信息带命令段索引、命令和具体问题，stdout 不保留部分成功结果。channel 只把实际对象编码为 HTTP JSON，runner／controller 不导入 YAML、不拼终端文本；服务端的查询链在段间保持同一批实例，不经过 YAML／JSON 往返。命令行业务输出不做 JSON：`config`、`chat`、`submit`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 采用规整缩进。JSON 只用于明确标注的提交格式说明；`task --get` 的示例必须以明确的 JSON 字符串声明，不能把示例对象伪装成命令输出。提交答案仍为 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 内部仍是 JSON。`ask` 的 `abstract`／`reference` 以 YAML 输出，内部 `compose_answer` 的提交使用相同字段结构的 JSON。复用现有类型，不新增通用 Command 基类／框架、命令注册表、执行框架、根目录输出模块或临时业务属性；PyYAML 为正式运行时依赖，只在终端出口使用。
+
+CLI 由有界协作者承担，不建立命令类族或执行框架：`CliApplication` 持有本次 argv／环境快照、显式分派、退出／错误翻译、命令编排及版本／banner 呈现；`CliParser` 持有 argparse 树、材料路径校验回调、全局选项拆分、查询链语法／校验、链式帮助与错误段定位及命令推断；私有 `_Parser` 只实现 argparse 帮助／错误和按命令懒加载的 epilog 来源，不写终端流；`TerminalOutlet` 是唯一 stdout／stderr 出口，只做 YAML／文本投影并在序列化失败时抛出 CLI 自有异常，不做业务判断；`WorkflowClient` 持有 task／查询的环境快照、HTTP 访问和 taskId 绑定；`WorkflowInvocation` 持有 add／ask 的 prepare／bind 生命周期，在打开 RunLog 前完成资源校验并缓存已解析材料与请求 key，再与 controller、runner、finalize 协作；`ChatInvocation` 持有 chat 的上下文装配、executor 调用、作用域内 RunLog 阶段发布和结果收尾。`CliApplication` 在 Config.load 后打开并关闭顶层 chat RunLog，`ChatInvocation` 不建立该作用域。`openlibr/cli` 不保留模块级私有 `def _xxx()`，模块级只允许 `main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery`、`clientEnvironment`、`submit` 这些稳定的薄入口／适配函数。查询链在进程内以 `list[dict]` 段描述传递，不包装成 QueryChain 对象。CLI 仍是薄客户端，业务状态、队列、权限和提交校验归控制面，终端只经唯一出口输出。
 
 检索复用同一控制面：`task --get` 返回 `answer_question / compose_answer`；`seek` 只读；`task --set` 只提交一次最终 `abstract`／`reference` 回答。`locate_entry`、`explore`、`compose_answer` 表示同一 Agent 的认知方法顺序，不是三个可分别提交的控制面任务，也不要求中间提交。检索没有队列，完成一次有效提交后即告知任务完成。
 
@@ -650,7 +652,7 @@ reference:
 | `trace HASH @ seek --tag TAG` | 在指定提交的知识图中查询标签 |
 | `trace HASH @ seek --exp EXP-ID @ hist [n]` | 在指定提交定位经验，再从该版本向前回溯 |
 
-所有查询共享同一输出规则：`@` 传递实例，中间结果不打印，只有查询链末端由统一终端出口渲染 YAML；命令 handler 不自行打印或排版，中途任一段失败写 stderr、以非零退出并标明段索引与命令，stdout 不留部分结果。这不属于某个单独命令的输出特例。
+所有查询共享同一输出规则：`@` 传递实例，中间结果不打印，只有查询链末端由统一终端出口渲染 YAML；命令 handler 不自行打印或排版，中途任一段失败写 stderr、以非零退出并标明段索引与命令，stdout 不留部分结果。这不属于某个单独命令的输出特例。查询链的段描述始终是 `list[dict]`，由 `CliParser` 解析、`WorkflowClient` 传输，不引入 QueryChain 或独立执行对象；历史查询不改变薄客户端与控制面的边界。
 
 `hist` 每个提交返回一条记录：`{commit: 提交前八位, parent: 父提交前八位或 null, changes: [{kind: "experience", id, change} | {kind: "tag", id, name, change}]}`，其中 `change` 为 `created`、`updated` 或 `deleted`。提交来源只用 `commit`／`parent`，不另设 `commit8`／`parent8` 双协议；同一提交的多个可见对象变更合并在该条 `changes` 中。
 
@@ -991,12 +993,14 @@ state.json 的发布是单文件原子替换：先在同目录写临时文件、
 
 | 接入位置 | 职责与实现状态 |
 | --- | --- |
-| 顶层 CLI／Python 业务入口 | chat 由 CLI 在 Config.load 后建立 RunLog，记录调用前后的元数据并根据 AgentResult 请求结束及相应结果；Python 调用方显式建立作用域。配置加载前的错误输出 stderr |
+| 顶层 CLI／Python 业务入口 | `CliApplication` 持有 argv／环境快照并编排命令，输出只经 `TerminalOutlet`；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层 RunLog，`ChatInvocation` 只在该作用域内发布阶段、调用 executor 并根据 AgentResult 请求结束及相应结果；Python 调用方显式建立作用域。配置加载前的错误输出 stderr |
 | 业务控制流 | 已由 `workflows/runner.py` 依据活动图发布 activity、action、当前工作项与进度；在 CLI 请求路径消费任务后实时记录，确认实际应用后才推进，不用读取日志来调度。controller 的 checkpoint 经 `run.setCheckpoint` 写入 state.json |
 | 知识库存储与收尾 | `storage/library.py` 用非阻塞仓库内锁串行写入，竞争时立即 LibraryBusyError；取得锁后重新读取再确定基线。阶段 save 只改工作区，未变文件保留原始字节；整轮成功由 `finalizeIteration` 核对基线和自身仓库根后提交一次 Git 版本。失败不提交、不 reset；已有匹配提交时在有限祖先中按 message、parent 和 Git clean／filter blob oid 只验证不重建。工作区外变检测仍比较原始文本；提交验证使用 Git clean／filter 结果，支持 autocrlf 和 gitattributes。Git 尊重用户 hooks／GPG／全局配置，身份只在单次命令参数中提供 |
 | Agent／SubmissionChannel | 内部事件尚未接入；接入时只记录调用与有效提交的元数据，不记录提交正文、不替代回执。workflow 的任务消费由 runner 观察 WorkflowChannel 的提交并写日志 |
 | HarnessRuntime／entry／exec | 内部事件尚未接入；后续使用运行绑定的命名 logger，不认识业务活动转换、不读写 state.json |
 | core／Config | core 保持无 I/O；Config 只管理资源设置，不因 load／getPath 自动启动日志运行 |
+
+CLI 的接入面限于 `CliApplication`、`CliParser`、私有 `_Parser`、`TerminalOutlet`、`WorkflowClient`、`WorkflowInvocation`、`ChatInvocation`；其中 `_Parser` 是 `CliParser` 使用的 argparse 私有子类型。`submit.py` 的 `clientEnvironment`／`submit` 等公开适配函数保持模块级薄边界。终端输出仍只由 `TerminalOutlet` 负责，业务判断仍归控制面。
 
 RunLog.open(config, operation, *, checkpointKey=None) 构造上下文管理器，进入时取得运行锁并发布 initializing 执行描述；遗留 checkpoint 的 key 与本次不同或已断损时抛出 RunCheckpointConflict，不覆盖。logger(owner, invocationId=None) 返回运行绑定的 LoggerAdapter；publish(status, *, activity, action, current, progress, reason, trigger) 发布完整快照，其中 trigger 必填，其他关键字参数默认为 None。checkpointKey 返回本次请求标识；setCheckpoint(dict|None) 持久化业务 checkpoint 并立即发布快照；previousCheckpoint／checkpoint 返回独立副本。finish(outcome, reason=None) 请求结束并以 finalizing 描述收尾，退出作用域时才发布结束描述；未请求结果记为 incomplete，KeyboardInterrupt 记为 cancelled，其他异常记为 failed。state 返回最后成功发布快照的独立副本。记录故障抛出 RunLogError，保留诊断快照并释放锁。调用方负责业务条件与资源回收，publish 不执行 graph 操作，Git 收尾也不进入 RunLog。
 
