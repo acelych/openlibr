@@ -6,7 +6,7 @@ Turn this round's supplied material into locatable factual experience candidates
 
 ## Reading and material completeness
 
-- Run `task --get` first to confirm the material scope, work item, and submission entry. Material directories are read-only. Index supplied directories, then read the sources actually needed to describe the current fact; an existing path is not proof that its content was read.
+- Run `task --get` first to confirm the material scope, work item, and submission entry. Material files and directories are read-only. Index supplied directories, then read the supplied files and sources actually needed to describe the current fact; an existing path is not proof that its content was read.
 - Use all supplied context that bears on the current fact. Do not silently drop relevant material, read only its opening, replace it with a summary, or skip a difficult source.
 - Exhaustively scanning every unrelated file is not required. You may omit a clearly irrelevant source, and you do not need to report every such omission. If an omission could affect completeness, explain it in ordinary session text; there is no disposition field, and do not put such explanations into fact fields.
 - If a relevant source cannot be read, or required context cannot fit, stop and report the work as incomplete. Do not submit a silently trimmed version.

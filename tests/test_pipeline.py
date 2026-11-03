@@ -491,7 +491,7 @@ def test_workflow_materials_cannot_overlap_the_artifact_directory(tmp_path):
     })
     with pytest.raises(ValueError, match="overlap"):
         createWorkflowExecutor(
-            config, tmp_path / "work", materialDirectories=(tmp_path,),
+            config, tmp_path / "work", materialPaths=(tmp_path,),
         )
 
 

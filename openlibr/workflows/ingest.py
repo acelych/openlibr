@@ -3,9 +3,9 @@
 from .controller import WorkflowRequest
 
 
-def addRequest(text: str, directories=()) -> WorkflowRequest:
-    """Build an ingest request; directories are read-only material references."""
-    return WorkflowRequest(operation="add", text=text, materials=tuple(str(path) for path in directories))
+def addRequest(text: str, materials=()) -> WorkflowRequest:
+    """Build an ingest request with read-only file or directory references."""
+    return WorkflowRequest(operation="add", text=text, materials=tuple(str(path) for path in materials))
 
 
 def mergeRequest(expIds) -> WorkflowRequest:

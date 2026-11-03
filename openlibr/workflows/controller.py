@@ -83,20 +83,28 @@ def _materialManifest(request: "WorkflowRequest") -> list[dict]:
     """Hash every regular material file without following symlinks."""
     manifests: list[dict] = []
     for value in request.materials:
-        root = pathlib.Path(value).expanduser()
+        root = pathlib.Path(value)
+        if not root.is_absolute():
+            raise ValueError(f"Material path must be absolute: {value}")
         try:
             metadata = root.lstat()
-            for parent in root.parents:
+            for index in range(1, len(root.parts)):
+                parent = pathlib.Path(*root.parts[:index])
                 if stat.S_ISLNK(parent.lstat().st_mode):
                     raise ValueError(
                         f"Material path traverses a symbolic link: {parent}"
                     )
         except FileNotFoundError as error:
-            raise ValueError(f"Material directory does not exist: {value}") from error
+            raise ValueError(f"Material path does not exist: {value}") from error
         if stat.S_ISLNK(metadata.st_mode):
-            raise ValueError(f"Material directory must not be a symbolic link: {value}")
+            raise ValueError(f"Material path must not be a symbolic link: {value}")
+        if stat.S_ISREG(metadata.st_mode):
+            manifests.append({
+                "path": str(value), "size": metadata.st_size, "sha256": _hashFile(root),
+            })
+            continue
         if not stat.S_ISDIR(metadata.st_mode):
-            raise ValueError(f"Material entry is not a directory: {value}")
+            raise ValueError(f"Material path must be a regular file or directory: {value}")
         entries: list[dict] = []
 
         def walk(directory: pathlib.Path, relative: pathlib.PurePosixPath) -> None:
@@ -162,6 +170,8 @@ class WorkflowRequest:
             raise ValueError("merge requires at least one experience id")
         if self.operation == "merge" and self.text:
             raise ValueError("merge does not accept material text")
+        if self.operation == "merge" and self.materials:
+            raise ValueError("merge does not accept material paths")
         if self.operation == "ask" and not (self.question or "").strip():
             raise ValueError("ask requires a nonempty question")
 

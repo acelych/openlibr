@@ -14,7 +14,7 @@
 
 ## Locating an entry
 
-- Extract conditions, objects, failure symptoms, and tried methods from the question, goals, constraints, project background, and reference directories. Do not assume the caller supplied the answer's keywords.
+- Extract conditions, objects, failure symptoms, and tried methods from the question, goals, constraints, project background, and read-only reference files or directories. Do not assume the caller supplied the answer's keywords.
 - Choose tags or experiences that can explain those conditions as entry points. Prefer entries with factual members and specific association reasons over names that merely look similar.
 - A cue is a selection clue, not lossless prose. Compare several entries instead of stopping at the first similar result.
 

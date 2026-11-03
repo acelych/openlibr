@@ -3,6 +3,7 @@
 from argparse import Namespace
 from copy import deepcopy
 import json
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -199,6 +200,47 @@ def test_help_is_plain_text_from_the_terminal_sink_without_loading_config(
         assert "Find knowledge for a question" in captured.out
         assert '  openlibr add "' in captured.out
         assert "openlibr COMMAND --help" in captured.out
+
+
+@pytest.mark.parametrize("command", ["add", "ask"])
+def test_business_help_appends_its_english_caller_resource(command, monkeypatch, capsys):
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("help must not load configuration or start a workflow")
+
+    monkeypatch.setattr(mainModule.Config, "load", must_not_load)
+    resource = Path(mainModule.__file__).resolve().parents[1] / "prompts" / f"caller-{command}.md"
+    guidance = resource.read_text(encoding="utf-8").strip()
+    assert main([command, "--help"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"usage: openlibr {command}")
+    assert captured.out.endswith(guidance + "\n")
+    assert captured.out.count(guidance) == 1
+    assert "existing absolute" in guidance
+    assert not any("\u3400" <= char <= "\u9fff" for char in captured.out)
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["chat", "--help"]])
+def test_other_help_does_not_read_caller_resources(argv, tmp_path, monkeypatch, capsys):
+    import openlibr.prompts as prompts
+
+    monkeypatch.setattr(prompts, "_SOURCE_ROOT", tmp_path)
+    assert main(argv) == 0
+    captured = capsys.readouterr()
+    assert "## Recording experience" not in captured.out
+    assert "## Finding relevant experience" not in captured.out
+    assert captured.err == ""
+
+
+def test_missing_caller_help_resource_fails_without_partial_output(tmp_path, monkeypatch, capsys):
+    import openlibr.prompts as prompts
+
+    monkeypatch.setattr(prompts, "_SOURCE_ROOT", tmp_path)
+    assert main(["ask", "--help"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "caller-ask.md" in captured.err
+    assert "第 1 段 ask" in captured.err
 
 
 def test_http_query_error_is_structured_and_has_no_partial_output(tmp_path, capsys):

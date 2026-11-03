@@ -587,10 +587,12 @@ def test_early_initialize_checkpoint_cannot_claim_derived_visibility(tmp_path):
         )
 
 
-def test_material_changes_are_rejected_by_direct_controller_recovery(tmp_path):
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_material_changes_are_rejected_by_direct_controller_recovery(tmp_path, kind):
     materials = tmp_path / "materials"
-    materials.mkdir()
-    source = materials / "run.log"
+    if kind == "directory":
+        materials.mkdir()
+    source = materials / "run.log" if kind == "directory" else materials
     source.write_text("first batch", encoding="utf-8")
     request = WorkflowRequest("add", text="raw", materials=(str(materials),))
     library = KnowledgeLibrary(tmp_path / "library")
@@ -614,12 +616,34 @@ def test_material_changes_are_rejected_by_direct_controller_recovery(tmp_path):
             persist=persist, checkpointKey=oldKey,
         )
 
-    (materials / "second.log").write_text("added", encoding="utf-8")
+    if kind == "directory":
+        (materials / "second.log").write_text("added", encoding="utf-8")
     with pytest.raises(WorkflowError, match="[Mm]aterial"):
         WorkflowController.recover(
             KnowledgeLibrary(tmp_path / "library"), request, checkpoint,
             persist=persist,
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("operation", ["add", "ask"])
+def test_file_material_identity_tracks_content_and_entry_type(tmp_path, operation):
+    from openlibr.workflows.controller import requestKey
+
+    material = tmp_path / "observation.txt"
+    material.write_text("first", encoding="utf-8")
+    request = WorkflowRequest(
+        operation, text="input" if operation == "add" else None,
+        question="question" if operation == "ask" else None, materials=(str(material),),
+    )
+    original = requestKey(request)
+    material.write_text("other", encoding="utf-8")
+    changed = requestKey(request)
+    assert changed != original
+    material.unlink()
+    material.mkdir()
+    (material / material.name).write_text("other", encoding="utf-8")
+    assert requestKey(request) != changed
 
 
 @pytest.mark.unit
@@ -643,6 +667,9 @@ def test_material_manifest_rejects_symlinks_and_unknown_entries(tmp_path):
     linked.symlink_to(materials)
     with pytest.raises(ValueError, match="must not be a symbolic link"):
         requestKey(WorkflowRequest("add", text="raw", materials=(str(linked),)))
+    traversed = str(linked / ".." / outside.name)
+    with pytest.raises(ValueError, match="symbolic link"):
+        requestKey(WorkflowRequest("add", text="raw", materials=(traversed,)))
 
 
 def _question_state_with_derived(tmp_path):

@@ -1,4 +1,4 @@
-"""Compose prompt sources for one already-authorized workflow action.
+"""Provide caller guidance and compose already-authorized workflow prompts.
 
 The workflow controller is the only authority for legal activity/action pairs
 and derived visibility. This package maps actions and data to resource files
@@ -118,6 +118,13 @@ def systemSource() -> tuple[str, str, str]:
     return _source("system.md")
 
 
+def callerGuidance(command: str) -> str:
+    """Read usage guidance without granting workflow permissions."""
+    if command not in {"add", "ask"}:
+        raise PromptError(f"No caller guidance is mapped for command: {command}")
+    return _readSource(f"caller-{command}.md")
+
+
 def stageMethod(action: str, derivedVisible: bool) -> tuple[str, str, str]:
     """Return the single method source for an already-authorized action."""
     filename = _methodFile(action)
@@ -203,28 +210,29 @@ def _materialSections(data: Mapping[str, object]) -> str:
             _readSource("auxiliary/material-work.md"),
             {"path": data["workDirectory"]},
         ).strip())
-    directories = data.get("materialDirectories") or ()
-    if directories:
+    materials = data.get("materialPaths") or ()
+    if materials:
         entryTemplate = _readSource("auxiliary/material-entry.md")
         moreTemplate = _readSource("auxiliary/material-more.md")
         unreadable = _readSource("auxiliary/material-unreadable.md").strip()
-        directoryTemplate = _readSource("auxiliary/material-directories.md")
-        for directory in directories:
+        materialTemplate = _readSource("auxiliary/material-paths.md")
+        for material in materials:
             entries: list[str] = []
-            if directory.get("unreadable"):
+            if material.get("unreadable"):
                 entries.append(unreadable)
             else:
-                for entry in directory.get("entries") or ():
+                for entry in material.get("entries") or ():
                     entries.append(renderStartup(entryTemplate, {
                         "name": entry["name"],
                         "suffix": entry.get("suffix", ""),
                     }))
-                if directory.get("more"):
+                if material.get("more"):
                     entries.append(renderStartup(
-                        moreTemplate, {"count": directory["more"]},
+                        moreTemplate, {"count": material["more"]},
                     ))
-            parts.append(renderStartup(directoryTemplate, {
-                "path": directory["path"],
+            parts.append(renderStartup(materialTemplate, {
+                "path": material["path"],
+                "kind": material["kind"],
                 "entries": "\n".join(entries),
             }).strip())
     template = _readSource("auxiliary/materials.md")

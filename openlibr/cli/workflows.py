@@ -39,7 +39,7 @@ def runAdd(config: Config, request: WorkflowRequest, run: RunLog) -> WorkflowRes
 
 
 def runAsk(config: Config, request: WorkflowRequest, run: RunLog) -> WorkflowResult:
-    return _run(config, request, run, materials=[])
+    return _run(config, request, run, materials=[Path(path) for path in request.materials])
 
 
 def _runUpdate(
@@ -185,15 +185,15 @@ def _runController(
         )
         return WorkflowRunner(
             controller, taskDirectory=taskDirectory, materialsFile=materialsFile,
-            materialDirectories=tuple(resolvedMaterials), workDirectory=work,
+            materialPaths=tuple(resolvedMaterials), workDirectory=work,
         ).run(executor, run)
 
 
 def _resolveMaterials(materials: list[Path]) -> list[Path]:
     resolved = []
     for material in materials:
-        path = material.expanduser().resolve()
-        if not path.is_dir():
-            raise ValueError(f"Material directory is not a directory: {material}")
+        path = material.resolve()
+        if not (path.is_file() or path.is_dir()):
+            raise ValueError(f"Material path must be a regular file or directory: {material}")
         resolved.append(path)
     return resolved

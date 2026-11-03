@@ -294,11 +294,11 @@ def _openCodeSettings(
 
 def validateWorkflowResources(
     config: Config,
-    materialDirectories: Iterable[Path] = (),
+    materialPaths: Iterable[Path] = (),
     protectedRoot: Path | None = None,
 ) -> None:
     libraryRoot = _protectedRoot(config, protectedRoot)
-    materials = _resolveMaterials(materialDirectories)
+    materials = _resolveMaterials(materialPaths)
     _assertWorkflowIsolation(
         config, libraryRoot, _workflowPolicy(config, libraryRoot, materials), materials,
     )
@@ -307,12 +307,12 @@ def validateWorkflowResources(
 def createWorkflowExecutor(
     config: Config,
     workDirectory: Path,
-    materialDirectories: Iterable[Path] = (),
+    materialPaths: Iterable[Path] = (),
     taskDirectory: Path | None = None,
     protectedRoot: Path | None = None,
 ) -> Agent:
     libraryRoot = _protectedRoot(config, protectedRoot)
-    materials = _resolveMaterials(materialDirectories)
+    materials = _resolveMaterials(materialPaths)
     policy = _workflowPolicy(config, libraryRoot, materials, taskDirectory)
     _assertWorkflowIsolation(
         config, libraryRoot, policy, materials,
@@ -367,8 +367,8 @@ def _protectedResources(config: Config, libraryRoot: Path) -> tuple[Path, ...]:
     return tuple(unique)
 
 
-def _resolveMaterials(materialDirectories: Iterable[Path]) -> tuple[Path, ...]:
-    return tuple(Path(path).expanduser().resolve() for path in materialDirectories)
+def _resolveMaterials(materialPaths: Iterable[Path]) -> tuple[Path, ...]:
+    return tuple(Path(path).expanduser().resolve() for path in materialPaths)
 
 
 def _protectedRoot(config: Config, protectedRoot: Path | None) -> Path:
@@ -405,7 +405,7 @@ def _assertWorkflowIsolation(
         if target is not None:
             _assertOutsideRoots("binding target", target, roots, libraryRoot)
     for material in materials:
-        _assertOutsideRoots("Material directory", material, roots, libraryRoot)
+        _assertOutsideRoots("Material path", material, roots, libraryRoot)
         _assertNotWithin("Temporary directory", policy.tempRoot, material)
         _assertDisjoint("Artifact directory", policy.artifactDirectory, material)
         for path in policy.writablePaths:

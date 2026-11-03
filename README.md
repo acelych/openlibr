@@ -54,6 +54,15 @@ The default configuration is `~/.config/openlibr/config.json` (0600); knowledge 
 
 Run `openlibr` to initialize/read configuration and display command help with the configuration location. `openlibr --help` lists commands and examples without loading configuration; use `openlibr add --help` for command details. Help is plain text. `openlibr config` prints configuration locations as YAML.
 
+`openlibr add --help` includes guidance on preserving conditions, observations and evidence; `openlibr ask --help` explains how to start from an unclear situation and use conditional findings. Both guides are English prompt resources under `openlibr/prompts/caller-*.md`, appended to the corresponding command's help.
+
+`ask` and `add` accept the same material arguments: put existing absolute file or directory paths after the question/text. The CLI detects each path's type and mounts it read-only for that invocation. A single file does not expose its parent directory. Relative paths, missing paths, symlinks and unsupported file types are rejected. `ask` does not ingest these materials into the library.
+
+```bash
+openlibr ask "Find experiences relevant to this observation" /absolute/path/report.txt /absolute/path/project
+openlibr add "Record this observation and its conditions" /absolute/path/report.txt /absolute/path/project
+```
+
 The bare `openlibr` command starts with a `pyfiglet` ASCII title, followed by the version and tagline “Facts first. Knowledge that evolves.” on one line. Source checkouts read their own Git release tags (`v0.1.0`, with commit distance/hash or `-dirty` when applicable); an untagged checkout shows `unreleased`. Package versions are generated from Git tags by `setuptools-scm`, so wheel installations retain their build version without requiring Git. Banners are omitted from explicit help and all subcommand output.
 
 **Application installation and Agent readiness are reported separately.** Deterministic CLI commands do not need a model. Agent workflows use OpenCode by default and require the verified OpenCode 1.19.4 and bwrap on Linux, plus an explicit `harnesses.opencode.model` or `paths.opencodeConfig` for sandbox assembly. OpenCode manages provider, gateway and authentication; authorized native configuration, authentication and plugins must be available inside the sandbox. An optional `native` harness is also registered for OpenAI-compatible, non-streaming endpoints; it requires explicit model, base URL and tool authorization; any API key must come from a declared environment variable, and sandbox mode requires bwrap. It uses process-local sessions only. See [workflow and application integration](docs/WORKFLOW.md) and the [upstream execution package model](docs/AGENT.md).

@@ -813,7 +813,7 @@ def test_finish_only_context_omits_completed_methods_materials_and_tasks(tmp_pat
 
     plan = assembleInvocation(captureInvocation(WorkflowRunner(
         controller, materialsFile=materialFile,
-        materialDirectories=(materialDirectory,),
+        materialPaths=(materialDirectory,),
     )))
     references = sourceReferences(plan)
     expected = [sourcePath("system.md"), sourcePath("auxiliary/tools.md")]

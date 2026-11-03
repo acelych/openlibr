@@ -101,23 +101,49 @@ def configured(tmp_path):
 @pytest.mark.fake_model
 def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
+    materialFile = tmp_path / "input report.txt"
+    materialFile.write_text("original observation", encoding="utf-8")
+    materialDirectory = tmp_path / "supporting material"
+    materialDirectory.mkdir()
+    (materialDirectory / "trace.log").write_text("trace", encoding="utf-8")
+    paths = [str(materialFile), str(materialDirectory)]
+    policies = []
     executor = CliDrivingExecutor()
-    monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
-    assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
+    def build(*args, **kwargs):
+        policies.append(kwargs["environmentPolicy"])
+        return executor
+
+    monkeypatch.setattr("openlibr.pipeline.createExecutor", build)
+
+    assert main(["--config", str(config.configFile), "add", "raw material", *paths]) == 0
     added = yaml.safe_load(capsys.readouterr().out)
     assert added["status"] == "succeeded"
     assert executor.calls == 5
     library = config.getPath("library")
     assert all((library / name).is_file() for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl"))
+    before = {name: (library / name).read_bytes() for name in ("tag.jsonl", "fact.jsonl", "deriv.jsonl")}
 
-    assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 0
+    assert main(["--config", str(config.configFile), "ask", "what applies?", *paths]) == 0
     answer = yaml.safe_load(capsys.readouterr().out)
     assert answer == {
         "abstract": "The fact applies under its recorded condition.",
         "reference": [{"id": executor.factualId, "title": "T", "cue": "C"}],
     }
     assert not config.getPath("state").exists()
+    assert all((library / name).read_bytes() == content for name, content in before.items())
+    assert len(policies) == 2
+    for policy in policies:
+        assert materialFile in policy.readOnlyPaths
+        assert materialDirectory in policy.readOnlyPaths
+        assert tmp_path not in policy.readOnlyPaths
+        assert materialFile not in policy.writablePaths
+        assert materialDirectory not in policy.writablePaths
+    for invocation in (executor.invocations[0], executor.invocations[-1]):
+        startup = ContextAssembler(composeStartup=composeWorkflowStartup).assemble(invocation).startupMessage.content
+        assert str(materialFile) in startup and str(materialDirectory) in startup
+        assert "Readable material file" in startup and "Readable material directory" in startup
+        assert "trace.log" in startup
 
 
 def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
@@ -161,7 +187,8 @@ def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
     assert not controller.stateComplete
 
 
-def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("operation", ["add", "ask"])
+def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, monkeypatch, capsys, operation):
     config = configured(tmp_path)
     library = config.getPath("library")
     inside = library / "notes"
@@ -171,9 +198,9 @@ def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, 
         raise AssertionError("Executor must not be built when a material overlaps the library")
 
     monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
-    assert main(["--config", str(config.configFile), "add", "raw", "--dir", str(tmp_path)]) == 1
+    assert main(["--config", str(config.configFile), operation, "raw", str(tmp_path)]) == 1
     assert "must not overlap the knowledge library" in capsys.readouterr().err
-    assert main(["--config", str(config.configFile), "add", "raw", "--dir", str(inside)]) == 1
+    assert main(["--config", str(config.configFile), operation, "raw", str(inside)]) == 1
     assert "must not overlap the knowledge library" in capsys.readouterr().err
 
 
@@ -335,7 +362,7 @@ def test_startup_carries_input_materials_and_readable_directory_index(tmp_path, 
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main([
-        "--config", str(config.configFile), "add", "caller supplied wording", "--dir", str(materials),
+        "--config", str(config.configFile), "add", "caller supplied wording", str(materials),
     ]) == 0
     first = executor.invocations[0]
     assert first.contextPlan is None
@@ -805,12 +832,22 @@ def test_real_sandbox_keeps_library_hidden_and_task_metadata_writable(tmp_path):
     taskDirectory = work / "task"
     taskDirectory.mkdir()
     taskFile = taskDirectory / "current.task"
+    materialFile = tmp_path / "report.txt"
+    materialFile.write_text("file input")
+    materialDirectory = tmp_path / "inputs"
+    materialDirectory.mkdir()
+    (materialDirectory / "trace.txt").write_text("directory input")
+    sibling = tmp_path / "not-submitted.txt"
+    sibling.write_text("not authorized")
     try:
         manager = ExecutionEnvironment(EnvironmentPolicy(
             tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
             workspaceAccess="read-only", writablePaths=(taskDirectory,),
-            readOnlyPaths=(work,), network=True,
-        ), EnvironmentRequirements(workDirectory=work, executable=sys.executable))
+            readOnlyPaths=(work, materialFile, materialDirectory), network=True,
+        ), EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
+        ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     code = f'''
@@ -818,7 +855,18 @@ import json, pathlib
 task = pathlib.Path({str(taskFile)!r})
 task.write_text("task metadata")
 library = pathlib.Path({str(library)!r})
-print(json.dumps({{"libraryExists": library.exists()}}))
+inputs = [pathlib.Path({str(materialFile)!r}), pathlib.Path({str(materialDirectory / 'trace.txt')!r})]
+contents = [path.read_text() for path in inputs]
+readOnly = []
+for path in inputs:
+    try:
+        path.write_text("must not write")
+    except OSError:
+        readOnly.append(True)
+    else:
+        readOnly.append(False)
+print(json.dumps({{"libraryExists": library.exists(), "contents": contents,
+                  "readOnly": readOnly, "siblingExists": pathlib.Path({str(sibling)!r}).exists()}}))
 '''
     with manager.open("sandbox-test") as scope:
         execution = ProcessRunner().run(
@@ -826,7 +874,10 @@ print(json.dumps({{"libraryExists": library.exists()}}))
             environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
         )
     assert execution.status == "exited" and execution.returncode == 0, execution.stderr
-    assert json.loads(execution.stdout) == {"libraryExists": False}
+    assert json.loads(execution.stdout) == {
+        "libraryExists": False, "contents": ["file input", "directory input"],
+        "readOnly": [True, True], "siblingExists": False,
+    }
     assert taskFile.read_text() == "task metadata"
 
 
@@ -1419,7 +1470,7 @@ def test_cli_rejects_symlinked_material_without_reading_it(tmp_path, monkeypatch
 
     monkeypatch.setattr("openlibr.pipeline.createExecutor", must_not_build)
     assert main([
-        "--config", str(config.configFile), "add", "raw", "--dir", str(linked),
+        "--config", str(config.configFile), "add", "raw", str(linked),
     ]) == 1
     assert "symbolic link" in capsys.readouterr().err
     assert not config.getPath("state").exists()

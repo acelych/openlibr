@@ -1,6 +1,6 @@
 """Configuration, generic harness calls, workflow entry points and CLI clients."""
 
-from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
+from argparse import ArgumentParser, ArgumentTypeError, Namespace, RawDescriptionHelpFormatter
 from collections.abc import Sequence
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
@@ -21,9 +21,9 @@ from openlibr.agent import (
 from ..pipeline import createExecutor, validateWorkflowResources
 from ..config import Config
 from ..logging import RunLog
-from ..prompts import chatSubmission
+from ..prompts import PromptError, callerGuidance, chatSubmission
 from ..workflows.controller import (
-    SubmissionResult, WorkflowError, WorkflowTask, requestKey,
+    SubmissionResult, WorkflowError, WorkflowRequest, WorkflowTask, requestKey,
 )
 from ..workflows.ingest import addRequest, mergeRequest
 from ..workflows.retrieve import askRequest
@@ -65,7 +65,10 @@ class _Parser(ArgumentParser):
         # Python 3.14 adds argparse colors; keep help plain in every destination.
         if hasattr(self, "color"):
             self.color = False
-        return super().format_help()
+        text = super().format_help()
+        if self._command in {"add", "ask"}:
+            text += "\n" + callerGuidance(self._command).strip() + "\n"
+        return text
 
     def print_help(self, file=None):
         raise _HelpRequested(self.format_help())
@@ -112,6 +115,26 @@ def _addTraceArguments(parser: ArgumentParser) -> None:
     parser.add_argument("hash", metavar="HASH", help="Commit hash without #")
 
 
+def _materialPath(value: str) -> Path:
+    path = Path(value)
+    if not path.is_absolute():
+        raise ArgumentTypeError(f"Material path must be absolute: {value}")
+    if path.is_symlink():
+        raise ArgumentTypeError(f"Material path must not be a symbolic link: {value}")
+    if not path.exists():
+        raise ArgumentTypeError(f"Material path does not exist: {value}")
+    if not (path.is_file() or path.is_dir()):
+        raise ArgumentTypeError(f"Material path must be a regular file or directory: {value}")
+    return path
+
+
+def _addMaterialArguments(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "materials", nargs="*", type=_materialPath, metavar="PATH",
+        help="Read-only material files or directories (existing absolute paths)",
+    )
+
+
 def _buildParser() -> _Parser:
     parser = _Parser(
         prog="openlibr",
@@ -134,7 +157,7 @@ def _buildParser() -> _Parser:
     for name, description in (
         ("config", "Initialize configuration and print its location"),
         ("submit", "Submit to the current invocation's validation channel"),
-        ("add", "Ingest text and referenced directories, or organize existing facts"),
+        ("add", "Ingest text and referenced files or directories, or organize existing facts"),
         ("ask", "Find knowledge for a question"),
         ("task", "Read or submit the current Agent task"),
         ("seek", "Read-only knowledge queries for the current Agent stage"),
@@ -154,11 +177,12 @@ def _buildParser() -> _Parser:
 
     add = commands.choices["add"]
     add.add_argument("text", nargs="?", help="Text material to ingest")
-    add.add_argument("--dir", action="append", default=[], metavar="PATH", help="Read-only material directory (repeatable)")
+    _addMaterialArguments(add)
     add.add_argument("--merge", nargs="+", metavar="EXP-ID", help="Organize existing factual experiences instead of ingesting text")
 
     ask = commands.choices["ask"]
     ask.add_argument("question")
+    _addMaterialArguments(ask)
 
     task = commands.choices["task"]
     taskAction = task.add_mutually_exclusive_group(required=True)
@@ -361,7 +385,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "无法将命令结果序列化为 YAML", stage=stage, command=command,
         ))
         return 1
-    except (OSError, ValueError, KeyError, TypeError, NotImplementedError, EnvironmentUnavailable, WorkflowError) as error:
+    except (OSError, ValueError, KeyError, TypeError, NotImplementedError, EnvironmentUnavailable, WorkflowError, PromptError) as error:
         _writeError(_CliError(str(error), command=_inferCommand(raw)))
         return 1
 
@@ -603,19 +627,12 @@ def _add(args: Namespace, config: Config) -> WorkflowResult:
     if bool(args.text) == bool(args.merge):
         raise ValueError("add requires either text or --merge EXP-ID...")
     operation = "merge" if args.merge else "add"
-    if operation == "merge" and args.dir:
-        raise ValueError("--dir is only valid when ingesting text")
-    request = mergeRequest(args.merge) if operation == "merge" else addRequest(args.text, args.dir)
-    materials = sorted(
-        (Path(os.path.abspath(Path(path).expanduser())) for path in request.materials),
-        key=lambda path: str(path),
-    )
-    if operation == "add":
-        request = type(request)(operation="add", text=request.text,
-                                materials=tuple(str(path) for path in materials))
-    validateWorkflowResources(config, materials, config.getPath("library"))
+    if operation == "merge" and args.materials:
+        raise ValueError("merge does not accept material paths")
+    request = mergeRequest(args.merge) if operation == "merge" else addRequest(args.text, args.materials)
+    key = _validateWorkflowRequest(config, request)
     failure: _CliError | None = None
-    with RunLog.open(config, operation, checkpointKey=requestKey(request)) as run:
+    with RunLog.open(config, operation, checkpointKey=key) as run:
         result = runAdd(config, request, run)
         outcome = _workflowOutcome(result.status)
         run.finish(
@@ -633,8 +650,8 @@ def _add(args: Namespace, config: Config) -> WorkflowResult:
 
 
 def _ask(args: Namespace, config: Config) -> WorkflowResult:
-    request = askRequest(args.question)
-    validateWorkflowResources(config, protectedRoot=config.getPath("library"))
+    request = askRequest(args.question, args.materials)
+    _validateWorkflowRequest(config, request)
     failure: _CliError | None = None
     with RunLog.open(config, "ask") as run:
         result = runAsk(config, request, run)
@@ -648,6 +665,13 @@ def _ask(args: Namespace, config: Config) -> WorkflowResult:
         )
     assert failure is not None
     raise failure
+
+
+def _validateWorkflowRequest(config: Config, request: WorkflowRequest) -> str:
+    validateWorkflowResources(
+        config, (Path(path) for path in request.materials), config.getPath("library"),
+    )
+    return requestKey(request)
 
 
 def _workflowOutcome(status: str) -> str:

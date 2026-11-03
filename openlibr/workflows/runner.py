@@ -34,14 +34,14 @@ class WorkflowRunner:
         *,
         taskDirectory: Path | None = None,
         materialsFile: Path | None = None,
-        materialDirectories: tuple[Path, ...] = (),
+        materialPaths: tuple[Path, ...] = (),
         workDirectory: Path | None = None,
         pythonPath: Path | None = None,
     ) -> None:
         self.controller = controller
         self.taskDirectory = taskDirectory
         self.materialsFile = materialsFile
-        self.materialDirectories = tuple(materialDirectories)
+        self.materialPaths = tuple(materialPaths)
         self.workDirectory = workDirectory
         self.pythonPath = pythonPath
 
@@ -228,9 +228,9 @@ class WorkflowRunner:
             data["materialsFile"] = str(self.materialsFile)
         if self.workDirectory is not None:
             data["workDirectory"] = str(self.workDirectory)
-        if self.materialDirectories:
-            data["materialDirectories"] = [
-                _directoryData(directory) for directory in self.materialDirectories
+        if self.materialPaths:
+            data["materialPaths"] = [
+                _materialData(path) for path in self.materialPaths
             ]
         return data
 
@@ -393,13 +393,15 @@ def _elapsed(started: float | None, observedAt: float) -> float:
     return 0.0 if started is None else max(0.0, observedAt - started)
 
 
-def _directoryData(directory: Path) -> dict:
+def _materialData(path: Path) -> dict:
+    if path.is_file():
+        return {"path": str(path), "kind": "file", "entries": [], "unreadable": False}
     try:
-        entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+        entries = sorted(path.iterdir(), key=lambda entry: entry.name)
     except OSError:
-        return {"path": str(directory), "entries": [], "unreadable": True}
+        return {"path": str(path), "kind": "directory", "entries": [], "unreadable": True}
     return {
-        "path": str(directory),
+        "path": str(path), "kind": "directory",
         "entries": [
             {"name": entry.name, "suffix": "/" if entry.is_dir() else ""}
             for entry in entries[:50]
@@ -411,4 +413,3 @@ def _directoryData(directory: Path) -> dict:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
