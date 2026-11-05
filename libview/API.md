@@ -36,7 +36,9 @@ iteration 为 checkpoint.baseKnowledge → checkpoint.knowledge；working 为 HE
 
 ## GET /api/graph?snapshot=ID[&focus=RESOURCE_ID][&offset=0&limit=100]
 
-`{snapshotId, nodes: [{id, kind, title}], links: [{source: experienceId, target: tagId, relation, reason}], total: number, truncated: boolean}`。nodes 按 offset/limit 分页，标签与经验稳定交错排序；focus 节点置首。links 为至少一端在该页的候选边，每条边归属于其较早端点所在页，仅返回一次，防止跨页关系丢失。前端累计节点和候选边后，只画两个端点均已加载的边。focus 表示所选节点的一跳邻域；total 为候选节点总数，范围截断需标明。可选 `version=COMMIT` 查询历史图，并返回由该版本派生的 snapshotId。
+`{snapshotId, nodes: [{id, kind, title}], links: [{source: experienceId, target: tagId, relation, reason}], memberships: [{experience: {id, kind: "fact"|"derived", title}, associations: [{tag: {id, kind: "tag", title}, relation, reason}]}], total: number, truncated: boolean}`。nodes 按 offset/limit 分页，标签与经验稳定交错排序；focus 节点置首。links 为至少一端在该页的候选边，每条边归属于其较早端点所在页，仅返回一次，防止跨页关系丢失。前端累计节点和候选边后，只画两个端点均已加载的边。focus 表示所选节点的一跳邻域；total 为候选节点总数，范围截断需标明。可选 `version=COMMIT` 查询历史图，并返回由该版本派生的 snapshotId。
+
+memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一次，associations 来自该经验的完整标签关联，即使标签不在当前页或 focus 邻域内；按 tag id／relation／reason 稳定排序并去重。无标签经验返回空 associations，用于识别未归类经验；标签节点不返回 membership。分页累计时每个经验恰好出现一次，focus 标签或经验时保留各自完整关联，避免窗口截断把经验误并为当前可见标签集合。
 
 ## GET /api/resources/{id}?snapshot=ID
 

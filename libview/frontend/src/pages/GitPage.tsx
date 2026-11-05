@@ -108,10 +108,13 @@ export function GitPage(): JSX.Element {
               </button>
               <a
                 className="button button--ghost button--small"
-                href={pageHref('knowledge', { version: selectedHash })}
+                href={pageHref('knowledge', {
+                  version: selectedHash,
+                  view: 'graph',
+                })}
               >
                 <Network size={14} />
-                浏览该版本资源
+                在网络图中查看该版本
               </a>
             </>
           }

@@ -1,6 +1,7 @@
 import type { JsonValue, Resource } from '../api/types';
 import { formatJsonish } from '../lib/format';
 import { kindLabel, kindTone } from '../lib/status';
+import { relationLabel } from '../lib/relations';
 import { Chip } from './Chip';
 import { IdValue } from './IdValue';
 
@@ -63,15 +64,6 @@ function isTagAssociationRow(
   return isRecord(value);
 }
 
-const relationLabels: Record<string, string> = {
-  Dependency: '依赖',
-  Association: '关联',
-};
-
-function relationText(value: string): string {
-  return relationLabels[value] ?? value;
-}
-
 function tagAssociationRows(
   value: JsonValue,
 ): { tag: string; name: string; relation: string; reason: string }[] | null {
@@ -81,7 +73,7 @@ function tagAssociationRows(
   return value.map((row) => ({
     tag: typeof row.tag === 'string' ? row.tag : '—',
     name: typeof row.name === 'string' ? row.name : '—',
-    relation: typeof row.relation === 'string' ? relationText(row.relation) : '—',
+    relation: typeof row.relation === 'string' ? relationLabel(row.relation) : '—',
     reason:
       typeof row.reason === 'string'
         ? row.reason
@@ -110,7 +102,7 @@ function tagRelationRows(value: JsonValue): TagRelationRow[] | null {
       experience: row.experience,
       relation:
         typeof row.relation === 'string'
-          ? relationText(row.relation)
+          ? relationLabel(row.relation)
           : '—',
       reason:
         typeof row.reason === 'string'

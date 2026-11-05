@@ -737,6 +737,44 @@ class MonitorService:
             nodes.append({"id": resource.id, "kind": kind, "title": title})
         links = []
         seen = set()
+        memberships = []
+        for resource in page:
+            if isinstance(resource, Tag):
+                continue
+            if not isinstance(resource, (FactualExperience, DerivedExperience)):
+                continue
+            associations = []
+            associationKeys = set()
+            for association in resource.tagAssociations:
+                key = (
+                    association.tag.id,
+                    association.relation.value,
+                    association.reason,
+                )
+                if key in associationKeys:
+                    continue
+                associationKeys.add(key)
+                associations.append({
+                    "tag": {
+                        "id": association.tag.id,
+                        "kind": "tag",
+                        "title": association.tag.name,
+                    },
+                    "relation": association.relation.value,
+                    "reason": association.reason,
+                })
+            associations.sort(key=lambda item: (
+                item["tag"]["id"], item["relation"], item["reason"] or "",
+            ))
+            kind = "fact" if isinstance(resource, FactualExperience) else "derived"
+            memberships.append({
+                "experience": {
+                    "id": resource.id,
+                    "kind": kind,
+                    "title": resource.title,
+                },
+                "associations": associations,
+            })
         for resource in ordered:
             if not isinstance(resource, (FactualExperience, DerivedExperience)):
                 continue
@@ -770,6 +808,7 @@ class MonitorService:
             "snapshotId": snapshot.id,
             "nodes": nodes,
             "links": links,
+            "memberships": memberships,
             "total": total,
             "truncated": pageEnd < total,
         }

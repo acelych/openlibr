@@ -188,10 +188,22 @@ export interface GraphLink {
   reason: string | null;
 }
 
+export interface GraphAssociation {
+  tag: { id: string; kind: "tag"; title: string };
+  relation: string;
+  reason: string | null;
+}
+
+export interface GraphMembership {
+  experience: { id: string; kind: "fact" | "derived"; title: string };
+  associations: GraphAssociation[];
+}
+
 export interface GraphResponse {
   snapshotId: string | null;
   nodes: GraphNode[];
   links: GraphLink[];
+  memberships: GraphMembership[];
   total: number;
   truncated: boolean;
 }

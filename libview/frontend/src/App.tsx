@@ -22,6 +22,7 @@ const queryClient = new QueryClient({
 function RoutedApp(): JSX.Element {
   const route = useHashRoute();
   const version = route.params.get('version');
+  const view = route.params.get('view');
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -33,7 +34,7 @@ function RoutedApp(): JSX.Element {
       page = <ChangesPage />;
       break;
     case 'knowledge':
-      page = <KnowledgePage version={version} />;
+      page = <KnowledgePage version={version} view={view} />;
       break;
     case 'git':
       page = <GitPage />;

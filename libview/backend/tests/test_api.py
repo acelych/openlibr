@@ -111,10 +111,23 @@ def test_overview_and_detail_follow_shared_contract(tmp_path):
     graph = client.get("/api/graph", params={"snapshot": snapshotId})
     assert graph.status_code == 200
     graphPayload = graph.json()
-    assert set(graphPayload) == {"snapshotId", "nodes", "links", "total", "truncated"}
+    assert set(graphPayload) == {
+        "snapshotId", "nodes", "links", "memberships", "total", "truncated",
+    }
     assert graphPayload["total"] == 3
     assert all(set(node) == {"id", "kind", "title"} for node in graphPayload["nodes"])
     assert all(set(link) == {"source", "target", "relation", "reason"} for link in graphPayload["links"])
+    assert all(
+        set(membership) == {"experience", "associations"}
+        and set(membership["experience"]) == {"id", "kind", "title"}
+        and all(
+            set(association) == {"tag", "relation", "reason"}
+            and set(association["tag"]) == {"id", "kind", "title"}
+            for association in membership["associations"]
+        )
+        for membership in graphPayload["memberships"]
+    )
+    assert {membership["experience"]["id"] for membership in graphPayload["memberships"]} == set(expIds)
     focused = client.get("/api/graph", params={"snapshot": snapshotId, "focus": tagId}).json()
     assert focused["total"] == 3
     assert {node["id"] for node in focused["nodes"]} == {tagId, *expIds}
@@ -393,11 +406,19 @@ def test_graph_pages_accumulate_all_nodes_and_edges_without_loss(tmp_path):
         for experience in graph.getExperiences()
         for association in experience.tagAssociations
     }
+    expectedMemberships = {
+        experience.id: {
+            (association.tag.id, association.relation.value, association.reason)
+            for association in experience.tagAssociations
+        }
+        for experience in graph.getExperiences()
+    }
     total = len(expectedNodes)
     assert total == 10
 
     accumulatedNodes = []
     accumulatedLinks = []
+    accumulatedMemberships = {}
     seenNodes = set()
     offset = 0
     while offset < total:
@@ -422,6 +443,28 @@ def test_graph_pages_accumulate_all_nodes_and_edges_without_loss(tmp_path):
             pageLinks.append(key)
         assert len(pageLinks) == len(set(pageLinks))
         accumulatedLinks.extend(pageLinks)
+        pageMemberships = {
+            membership["experience"]["id"]: membership
+            for membership in payload["memberships"]
+        }
+        assert len(pageMemberships) == len(payload["memberships"])
+        for experienceId, membership in pageMemberships.items():
+            assert experienceId in pageIds
+            assert experienceId not in accumulatedMemberships
+            assert membership["experience"]["kind"] == "derived"
+            associationKeys = [
+                (
+                    association["tag"]["id"],
+                    association["relation"],
+                    association["reason"],
+                )
+                for association in membership["associations"]
+            ]
+            assert associationKeys == sorted(
+                associationKeys, key=lambda key: (key[0], key[1], key[2] or ""),
+            )
+            assert len(associationKeys) == len(set(associationKeys))
+            accumulatedMemberships[experienceId] = set(associationKeys)
         if offset == 0:
             assert {node["kind"] for node in payload["nodes"]} == {"tag", "derived"}
             assert payload["links"]
@@ -431,6 +474,77 @@ def test_graph_pages_accumulate_all_nodes_and_edges_without_loss(tmp_path):
     assert seenNodes == expectedNodes
     assert len(accumulatedLinks) == len(expectedEdges)
     assert set(accumulatedLinks) == expectedEdges
+    assert set(accumulatedMemberships) == set(expectedMemberships)
+    assert accumulatedMemberships == expectedMemberships
+
+
+def test_focused_graph_memberships_keep_complete_tag_associations(tmp_path):
+    seed = KnowledgeLibrary(tmp_path / "seedFocus")
+    focus = seed.graph.createTag("focus")
+    alpha = seed.graph.createTag("alpha")
+    beta = seed.graph.createTag("beta")
+    builder = seed.graph.createExperienceBuilder()
+
+    def create(title, associations):
+        return builder.createDerived(
+            None,
+            {
+                "title": title,
+                "cue": "cue",
+                "conclusion": "conclusion",
+                "desc": "description",
+                "tagAsso": [
+                    {"tag": tag.name, "relation": "Association", "reason": reason}
+                    for tag, reason in associations
+                ],
+            },
+        )
+
+    first = create("first", [(focus, "shared"), (alpha, "first only")])
+    second = create("second", [(focus, "shared"), (beta, "second only")])
+    unlabelled = create("unlabelled", [])
+    contents = seed.serialize()
+    library = tmp_path / "library"
+    writeLibrary(library, contents)
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
+    snapshotId = client.get("/api/overview").json()["snapshotId"]
+
+    def associationsOf(payload, experienceId):
+        memberships = [
+            membership for membership in payload["memberships"]
+            if membership["experience"]["id"] == experienceId
+        ]
+        assert len(memberships) == 1
+        return {
+            (association["tag"]["id"], association["relation"], association["reason"])
+            for association in memberships[0]["associations"]
+        }
+
+    focusedTag = client.get(
+        "/api/graph", params={"snapshot": snapshotId, "focus": focus.id},
+    ).json()
+    assert {node["id"] for node in focusedTag["nodes"]} == {focus.id, first.id, second.id}
+    assert associationsOf(focusedTag, first.id) == {
+        (focus.id, "Association", "shared"),
+        (alpha.id, "Association", "first only"),
+    }
+    assert associationsOf(focusedTag, second.id) == {
+        (focus.id, "Association", "shared"),
+        (beta.id, "Association", "second only"),
+    }
+    assert associationsOf(focusedTag, first.id) != associationsOf(focusedTag, second.id)
+
+    focusedExperience = client.get(
+        "/api/graph", params={"snapshot": snapshotId, "focus": first.id},
+    ).json()
+    assert associationsOf(focusedExperience, first.id) == {
+        (focus.id, "Association", "shared"),
+        (alpha.id, "Association", "first only"),
+    }
+
+    full = client.get("/api/graph", params={"snapshot": snapshotId}).json()
+    assert associationsOf(full, unlabelled.id) == set()
 
 
 def _writeWorkLog(config, records):

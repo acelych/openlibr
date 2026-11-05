@@ -254,20 +254,6 @@
   flex: 1 1 520px;
 }
 
-.library-page .knowledge-graph {
-  margin-top: 10px;
-  background: var(--surface);
-}
-
-.library-page .knowledge-node {
-  background: var(--surface);
-  box-shadow: none;
-}
-
-.library-page .knowledge-node--tag {
-  background: var(--surface);
-}
-
 .library-page .search-results {
   background: var(--surface);
 }

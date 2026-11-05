@@ -3,9 +3,10 @@ import { pageHref, parseHash } from './routes';
 
 describe('hash routes', () => {
   it('parses a page and version parameter', () => {
-    const route = parseHash('#/knowledge?version=abc123');
+    const route = parseHash('#/knowledge?version=abc123&view=graph');
     expect(route.page).toBe('knowledge');
     expect(route.params.get('version')).toBe('abc123');
+    expect(route.params.get('view')).toBe('graph');
   });
 
   it('falls back to overview for unknown routes', () => {
@@ -18,6 +19,9 @@ describe('hash routes', () => {
     expect(pageHref('settings')).toBe('#/settings');
     expect(pageHref('knowledge', { version: 'abc', empty: null })).toBe(
       '#/knowledge?version=abc',
+    );
+    expect(pageHref('knowledge', { version: 'abc', view: 'graph' })).toBe(
+      '#/knowledge?version=abc&view=graph',
     );
   });
 
