@@ -22,7 +22,6 @@ from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.prompts import (
     PromptError,
     alwaysOnSources,
-    chatSubmission,
     composeStartup,
     renderStartup,
     sourcePath,
@@ -80,7 +79,7 @@ class CapturingExecutor:
 
     def run(self, invocation, *, onEvent=None):
         self.invocations.append(invocation)
-        return SimpleNamespace(status="failed", submitted=False, complete=False)
+        return SimpleNamespace(status="failed", complete=False)
 
 
 def captureInvocation(runner):
@@ -156,14 +155,6 @@ def test_task_instruction_is_composed_from_resources():
     assert f"sha256:{boundaryRevision}" in instruction
     assert "prompts/boundaries/prepare_input.md" in instruction
     assert "prompts/methods/tag.md" not in instruction
-
-
-@pytest.mark.unit
-def test_chat_submission_guidance_is_a_resource():
-    command = "python -m openlibr submit --json '{}'"
-    text = chatSubmission(command)
-    assert text.startswith("Before finishing, submit your JSON result using ")
-    assert command in text
 
 
 @pytest.mark.unit
@@ -860,7 +851,7 @@ class PromptDrivingExecutor:
             task = taskGet(environment)
             if isinstance(task, SubmissionResult):
                 assert task.stateComplete
-                return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+                return SimpleNamespace(status="succeeded", complete=True)
             self.tasks.append((invocation.id, task))
             receipt = taskSet(environment, self._payload(task))
             self.receipts.append((invocation.id, task, receipt))

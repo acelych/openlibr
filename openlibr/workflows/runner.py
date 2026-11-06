@@ -125,7 +125,6 @@ class WorkflowRunner:
                     profile=profile,
                     startupSource=startupSource,
                     startupData=startupData,
-                    requireSubmission=False,
                     requiredCapabilities=frozenset({"loopback"}),
                     cancellation=cancellation,
                     environment=environment,
@@ -139,7 +138,7 @@ class WorkflowRunner:
                 # channel failure after the Agent has already stopped.
                 observer.publish(
                     "agent_state_finished", runtimeStatus=result.status,
-                    submitted=result.submitted, complete=result.complete,
+                    complete=result.complete,
                 )
         return result, fatal
 
@@ -337,7 +336,7 @@ class _RunObserver:
 
     def publish(
         self, trigger: str, *, runtimeStatus: str = "running",
-        submitted: bool | None = None, complete: bool | None = None,
+        complete: bool | None = None,
         lastTaskId: str | None = None, lastItemId: str | None = None,
         itemConsumed: bool = False,
     ) -> None:
@@ -362,8 +361,6 @@ class _RunObserver:
             current["lastTaskId"] = lastTaskId
         if lastItemId is not None:
             current["lastItemId"] = lastItemId
-        if submitted is not None:
-            current["submitted"] = submitted
         if complete is not None:
             current["complete"] = complete
         self.run.publish(

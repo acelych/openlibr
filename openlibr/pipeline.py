@@ -83,8 +83,8 @@ def clientReadOnlyPaths() -> tuple[Path, ...]:
     """Declare the interpreter, its libraries and the two package resources.
 
     The upstream exec layer no longer projects Python or a source tree
-    implicitly. Workflow Agents and chat calls that use the submission CLI must
-    request these paths explicitly; a source checkout is not mounted whole.
+    implicitly. Workflow Agents that use the task CLI must request these paths
+    explicitly; a source checkout is not mounted whole.
     """
     candidates = (
         Path(sys.executable),

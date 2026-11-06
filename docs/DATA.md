@@ -168,7 +168,7 @@ Experience 声明 id、title、cue、conclusion 和标签关联，两个子类�
 
 所有当前及非 live 预留的完整 id 对任何新资源都不可复用，因此已删除或只出现在旧版本中的 id 不会被重新分配；显式提供的 id 也必须满足同一条件。删除经验时图会把其 id 加入非 live 预留；库 reload 会重新读取所有可到达历史提交的三份 JSONL 资源键和提交消息 trailer 中的预留 id。workflow checkpoint 另以 `controller.reservedResourceIds` 保存完整的非 live 预留集合，包括历史已记录 id 和本轮尚未提交的删除；只有已经进入历史记录（blob 键或 trailer）的 id 能在新进程重新打开库时重新建立；未提交删除在 checkpoint 清理前只由当前 live graph／checkpoint 保留，同一实例 reload 会保留该内存预留。改名、创建和删除都通过 graph 接口完成，不新增单独的 CLI rename action。id 生成只影响新资源的选择，不改变统一资源索引、历史、checkpoint、`tag.jsonl` 记录结构或 CLI 输入。
 
-字段在图中表示内容及其读取视图，不表示调用方可直接赋值绕过接口。事实固定字段只读；可编辑字段通过规定操作修改。`JsonObject` 表示 `Map<String, JsonValue>`，不是新增业务类；当前领域类型别名随 Experience 接口定义在 core/experience.py 中，不单建根目录类型工具模块。上游执行 package 已在 `openlibr.agent.submission` 定义自己的 `JsonValue`，不从本领域模块反向导入；边界见 AGENT 7，不改变本节数据协议。Reference 指第 5 节的内嵌依据形式，不预先新增一组内容 OOP 类。
+字段在图中表示内容及其读取视图，不表示调用方可直接赋值绕过接口。事实固定字段只读；可编辑字段通过规定操作修改。`JsonObject` 表示 `Map<String, JsonValue>`，不是新增业务类；当前领域类型别名随 Experience 接口定义在 core/experience.py 中，不单建根目录类型工具模块。上游执行 package 已在 `openlibr.agent.context` 定义自己的 `JsonValue`，不从本领域模块反向导入；边界见 AGENT 7，不改变本节数据协议。Reference 指第 5 节的内嵌依据形式，不预先新增一组内容 OOP 类。
 
 ### 1.4 阶段与通用图
 

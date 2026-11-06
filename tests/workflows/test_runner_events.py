@@ -70,7 +70,7 @@ FACT = {
 ANSWER = {"abstract": "Only under the recorded condition.", "reference": []}
 
 
-def test_work_completed_uses_receipt_summary_once_without_payload(tmp_path):
+def test_work_completed_uses_receipt_summary_once_without_full_payload(tmp_path):
     config = configured(tmp_path)
     controller = addController(tmp_path)
     payload = {"facts": [dict(FACT, title="Sensitive title", cue="Sensitive cue")]}
@@ -93,7 +93,7 @@ def test_work_completed_uses_receipt_summary_once_without_payload(tmp_path):
         "action": "prepare_input",
         "itemId": None,
     }
-    assert "Sensitive title" not in log.read_text(encoding="utf-8")
+    assert "Sensitive title" in completed[0]["message"]
     assert "Sensitive cue" not in log.read_text(encoding="utf-8")
 
 
@@ -131,7 +131,7 @@ def test_state_completed_logged_after_normal_confirmation(tmp_path):
                 "payload": ANSWER,
                 "taskId": task["taskId"],
             })
-            return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+            return SimpleNamespace(status="succeeded", complete=True)
 
     with RunLog.open(config, "ask") as run:
         result = WorkflowRunner(controller).run(AskExecutor(), run)
@@ -158,7 +158,7 @@ def test_state_completed_logged_on_finish_only_confirmation(tmp_path):
 
     class FinishExecutor:
         def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+            return SimpleNamespace(status="succeeded", complete=True)
 
     with RunLog.open(config, "ask") as run:
         result = WorkflowRunner(controller).run(FinishExecutor(), run)
@@ -179,7 +179,7 @@ def test_agent_success_without_state_completion_does_not_log_state_completed(tmp
 
     class SuccessfulButIdleExecutor:
         def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="succeeded", submitted=False, complete=False)
+            return SimpleNamespace(status="succeeded", complete=False)
 
     with RunLog.open(config, "add") as run:
         result = WorkflowRunner(controller).run(SuccessfulButIdleExecutor(), run)
@@ -204,7 +204,7 @@ def test_confirmation_persistence_failure_does_not_log_state_completed(tmp_path)
 
     class FinishExecutor:
         def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+            return SimpleNamespace(status="succeeded", complete=True)
 
     with pytest.raises(OSError, match="disk full"):
         with RunLog.open(config, "ask") as run:

@@ -7,12 +7,14 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from dataclasses import dataclass, field
 
-from .submission import JsonValue
 
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
 
 LoadMode = Literal["full", "reference"] | tuple[Literal["excerpt"], int, int]
 

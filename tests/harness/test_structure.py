@@ -46,7 +46,7 @@ def test_upstream_dependencies_and_construction_boundary():
     root = Path(__file__).resolve().parents[2] / "openlibr" / "agent"
     downstream = (
         "openlibr.agent.executor", "openlibr.agent.context",
-        "openlibr.agent.submission", "openlibr.agent.bootstrap",
+        "openlibr.agent.bootstrap",
         "openlibr.agent.prompts",
     )
     for file in root.rglob("*.py"):

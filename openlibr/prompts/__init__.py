@@ -251,10 +251,3 @@ def composeStartup(
     values = dict(data)
     values["materials"] = _materialSections(data)
     return renderStartup(template, values).strip()
-
-
-def chatSubmission(command: str) -> str:
-    """Render the generic chat submission guidance for one command string."""
-    return renderStartup(
-        _readSource("auxiliary/chat-submission.md"), {"command": command},
-    ).strip()

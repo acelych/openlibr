@@ -1,27 +1,20 @@
 """Downstream Config conversion, resource freezing and workflow assembly."""
 
-import os
 from pathlib import Path
-import subprocess
-import sys
 
 import pytest
 
 from openlibr.agent import (
     Agent, AgentInvocation, AlwaysOnContext, ContextAssembler, ContextManifest,
-    ContextPlan, EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
+    ContextPlan, EnvironmentPolicy, EnvironmentRequirements,
     ExecutionEnvironment, HarnessDescriptor, HarnessOption, HarnessRegistry,
-    HarnessRuntime, ProcessRunner, StartupMessage, SubmissionChannel,
+    HarnessRuntime, StartupMessage,
 )
 from openlibr import Config
 from openlibr.pipeline import (
-    _openCodeSettings, _protectedResources, clientPythonPath, clientReadOnlyPaths,
+    _openCodeSettings, _protectedResources,
     createExecutor, createWorkflowExecutor,
 )
-
-
-ROOT = Path(__file__).resolve().parents[1]
-
 
 pytestmark = pytest.mark.integration
 
@@ -84,12 +77,12 @@ def test_registry_assembles_one_new_runtime_per_call_without_native_branch(tmp_p
     executor = createExecutor(config, registry=registry, overrides={"answer": "value:"})
     events = []
     result = executor.run(
-        AgentInvocation("current", contextPlan=context(), requireSubmission=False),
+        AgentInvocation("current", contextPlan=context()),
         onEvent=lambda *event: events.append(event),
     )
-    assert result.complete and not result.submitted and result.text == "value:hello"
+    assert result.complete and result.text == "value:hello"
     assert events == [("text", "value:hello")]
-    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    executor.run(AgentInvocation("current", contextPlan=context()))
     assert len(instances) == 2 and instances[0] is not instances[1]
     assert not hasattr(result, "execution")
     with pytest.raises(ValueError, match="Unknown echo option"):
@@ -108,7 +101,7 @@ def test_executor_freezes_settings_environment_and_override_values(tmp_path):
     executor = createExecutor(config, registry=registry, overrides=options)
     config.update({"environment": {"common": {"PREFIX": "changed"}}})
     options["answer"] = "changed"
-    result = executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    result = executor.run(AgentInvocation("current", contextPlan=context()))
     assert result.text == "original:hello"
     settings, _project, overrides, policy = builds[0]
     assert settings["environment"]["PREFIX"] == "original"
@@ -127,7 +120,7 @@ def test_override_work_directory_is_the_final_directory_passed_to_descriptor(tmp
         config, registry=registry, projectDirectory=project,
         overrides={"workDirectory": str(override)},
     )
-    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    executor.run(AgentInvocation("current", contextPlan=context()))
     _settings, projectDirectory, _overrides, _policy = builds[0]
     assert projectDirectory == override.resolve()
 
@@ -151,7 +144,7 @@ def test_generic_environment_layers_harness_then_scope_then_overrides(tmp_path):
         overrides={"environment": {"COMMON": "run", "RUN": "run"}},
     )
     executor.run(AgentInvocation(
-        "current", contextPlan=context(), requireSubmission=False,
+        "current", contextPlan=context(),
     ))
     settings, _project, overrides, _policy = builds[0]
     assert settings["environment"] == {
@@ -175,7 +168,7 @@ def test_generic_work_directory_priority_and_normalization(tmp_path, monkeypatch
 
     builds = []
     executor = createExecutor(config, registry=registryFor(tmp_path, [], builds))
-    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    executor.run(AgentInvocation("current", contextPlan=context()))
     settings, project, _overrides, _policy = builds[0]
     assert project == configured.resolve()
     assert settings["workDirectory"] == configured.resolve()
@@ -186,7 +179,7 @@ def test_generic_work_directory_priority_and_normalization(tmp_path, monkeypatch
     executor = createExecutor(
         config, projectDirectory=explicit, registry=registryFor(tmp_path, [], builds),
     )
-    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    executor.run(AgentInvocation("current", contextPlan=context()))
     settings, project, _overrides, _policy = builds[0]
     assert project == explicit.resolve()
     assert settings["workDirectory"] == explicit.resolve()
@@ -198,7 +191,7 @@ def test_generic_work_directory_priority_and_normalization(tmp_path, monkeypatch
         config, projectDirectory=explicit, registry=registryFor(tmp_path, [], builds),
         overrides={"workDirectory": override},
     )
-    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    executor.run(AgentInvocation("current", contextPlan=context()))
     settings, project, overrides, _policy = builds[0]
     assert project == override.resolve()
     assert settings["workDirectory"] == override.resolve()
@@ -241,7 +234,7 @@ def test_generic_executor_runs_development_task_without_library(tmp_path):
     executor = createExecutor(config, registry=registry)
     result = executor.run(
         AgentInvocation(
-            "development", message="hello", requireSubmission=False,
+            "development", message="hello",
         ),
     )
 
@@ -270,7 +263,7 @@ def test_workflow_executor_injects_knowledge_and_sandbox_protection(tmp_path, mo
     monkeypatch.setattr(entry, "registry", registry)
     executor = createWorkflowExecutor(config, work)
     result = executor.run(
-        AgentInvocation("workflow", contextPlan=context("workflow"), requireSubmission=False),
+        AgentInvocation("workflow", contextPlan=context("workflow")),
     )
 
     assert result.complete
@@ -505,122 +498,6 @@ def test_generic_product_directory_is_frozen_at_construction(tmp_path, monkeypat
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    executor.run(AgentInvocation("current", contextPlan=context(), requireSubmission=False))
+    executor.run(AgentInvocation("current", contextPlan=context()))
     _settings, projectDirectory, _overrides, _policy = builds[0]
     assert projectDirectory == expected
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_submit_cli_rejects_invalid_payload_then_accepts_valid(tmp_path, legacy):
-    def validate(value):
-        if value != {"result": 4}:
-            raise ValueError("Expected result=4")
-
-    with SubmissionChannel("current", validate) as channel:
-        environment = {**os.environ}
-        channelEnvironment = channel.environment()
-        if legacy:
-            for key in channelEnvironment:
-                environment.pop(key, None)
-            environment.update({
-                key.replace("AGENT_", "OPENLIBR_"): value
-                for key, value in channelEnvironment.items()
-            })
-        else:
-            environment.update(channelEnvironment)
-
-        wrong = subprocess.run(
-            [
-                sys.executable, "-m", "openlibr", "submit", "--json",
-                '{"wrong": 1}',
-            ],
-            cwd=ROOT, env=environment, capture_output=True, text=True, timeout=20,
-        )
-        assert wrong.returncode == 1, (wrong.stdout, wrong.stderr)
-        assert channel.receipt is None
-
-        good = subprocess.run(
-            [
-                sys.executable, "-m", "openlibr", "submit", "--json",
-                '{"result": 4}',
-            ],
-            cwd=ROOT, env=environment, capture_output=True, text=True, timeout=20,
-        )
-        assert good.returncode == 0, (good.stdout, good.stderr)
-        assert channel.receipt is not None
-        assert channel.receipt.payload == {"result": 4}
-
-
-def test_real_sandbox_submission_uses_declared_client_resources(tmp_path):
-    try:
-        manager = ExecutionEnvironment(
-            EnvironmentPolicy(
-                mode="sandbox", tempRoot=tmp_path / "tmp",
-                artifactDirectory=tmp_path / "artifacts",
-                readOnlyPaths=clientReadOnlyPaths(),
-            ),
-            EnvironmentRequirements(executable=sys.executable),
-        )
-    except EnvironmentUnavailable as error:
-        pytest.skip(str(error))
-
-    class ActionRuntime(HarnessRuntime):
-        def __init__(self):
-            super().__init__(
-                manager,
-                features={"alwaysOn", "scopedEnvironment", "streaming"},
-            )
-
-        def _executeNative(self):
-            scope = self._runEnvironment
-            process = ProcessRunner().run(
-                [sys.executable, "-u", "-c", self._message],
-                cwd=scope.workDirectory,
-                environment=scope.environment(self._variables),
-                input=self._alwaysOnText,
-                cancellation=self._cancelled,
-                onLine=lambda line: self._emit("text", line.rstrip("\n")),
-                runEnvironment=scope,
-            )
-            self._text = process.stdout.strip()
-            self._stderr = process.stderr
-            self._returncode = process.returncode
-            self._error = process.error
-            self._status = (
-                "succeeded" if process.returncode == 0 else "failed"
-            ) if process.status == "exited" else process.status
-
-    code = """import subprocess, sys
-wrong = subprocess.run(
-    [sys.executable, "-m", "openlibr", "submit", "--json", '{"wrong":1}'],
-    capture_output=True, text=True,
-)
-assert wrong.returncode == 1, wrong.stderr
-good = subprocess.run(
-    [sys.executable, "-m", "openlibr", "submit", "--json", '{"result":4}'],
-    capture_output=True, text=True,
-)
-assert good.returncode == 0, good.stderr
-print("4")
-"""
-    plan = ContextPlan(
-        "sandbox", "ready", AlwaysOnContext(()), StartupMessage(code),
-        ContextManifest((), (), ()),
-    )
-
-    def validate(value):
-        if value != {"result": 4}:
-            raise ValueError("Expected result=4")
-
-    agent = Agent(
-        assembler=ContextAssembler(),
-        buildRuntime=lambda: ActionRuntime(),
-    )
-    result = agent.run(AgentInvocation(
-        "sandbox", contextPlan=plan, requireSubmission=True,
-        validateSubmission=validate,
-        environment={"PYTHONPATH": clientPythonPath()},
-    ))
-    assert result.status == "succeeded", (result.error, result.stderr)
-    assert result.text == "4"
-    assert result.complete and result.submission.payload == {"result": 4}

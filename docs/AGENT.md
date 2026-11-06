@@ -83,7 +83,7 @@ context 不能写成 always-on 与多轮内容两项相加的定义，也不预�
 | 执行系统工具 | ProcessRunner、原生工具事件 | Native 只提供显式授权的 `run_command`；工具执行进入 exec 约束范围，OpenCode 继续使用其原生工具 |
 | 沙箱及资源回收 | EnvironmentPolicy、EnvironmentRequirements、ExecutionEnvironment、RunEnvironment | 上游只消费显式策略；应用默认路径、Config 读取和客户端自动投影已移出 |
 | 会话恢复 | sessionID、persistSessions、原生数据库 | 保持调用与会话的区别；Native 会话是 descriptor 进程内历史，仅显式 session 续接 |
-| 验证任务成果 | SubmissionChannel、SubmissionReceipt、validator、complete | 通用回执可选并使用中性 `AGENT_*` 协议；不承担业务推进 |
+| 验证任务成果 | 下游任务通道（如 `task --set`） | 业务成果由下游控制面验证和推进 |
 
 ### 1.2 保持不变的设计约束
 
@@ -116,7 +116,7 @@ context 不能写成 always-on 与多轮内容两项相加的定义，也不预�
 | 指导与材料的装配 | ContextAssembler／ReferenceResolver；业务组合经显式 `composeStartup` 回调接入 | 不为所有产品统一技能系统、记忆系统或完整历史格式 |
 | 模型与工具的接入 | 具体 harness 的构造与原生扩展机制；NativeRuntime 内部提供最小模型循环与工具执行 | 不要求外部产品接受统一 provider 客户端或任意本地执行函数 |
 | 执行资源与隔离 | EnvironmentPolicy／Requirements／RunEnvironment 的声明与执行 | 不重新包装一套环境框架，也不将原生工具审批当作系统隔离 |
-| 运行期间协作 | 现有事件回调、可选 validator／SubmissionChannel；下游业务入口显式提供 | 不让上游解释业务任务状态机，不建立通用工作流／插件平台 |
+| 运行期间协作 | 现有事件回调；下游业务入口显式提供 | 不让上游解释业务任务状态机，不建立通用工作流／插件平台 |
 
 记忆、子 agent、hooks、会话分支、调度、消息网关等可以帮助判断扩展位置，但不因为出现在样本产品中就进入公共核心。也不为每项预建空接口：真实接入需要时，先判断能否使用已有边界。
 
@@ -131,7 +131,7 @@ context 不能写成 always-on 与多轮内容两项相加的定义，也不预�
 ```mermaid
 flowchart TB
     subgraph P[同一个执行 package]
-        A[agent：调用、上下文、提交与结果]
+        A[agent：调用、上下文与结果]
         B[普通绑定函数：只绑定设置与构造 callable]
         subgraph H[harness]
             R[公共 HarnessRuntime 基类]
@@ -166,7 +166,6 @@ openlibr/agent/
   __init__.py         # Agent 与明确的公共出口
   executor.py         # Agent 执行主体及内部调用／结果记录
   context.py          # 声明、装配与来源解析
-  submission.py       # 可选的通用成果接收
   bootstrap.py        # 上游普通绑定函数，不读取应用 Config
   harness/            # runtime、registry、entry/opencode、native
   exec/               # environment、process 及系统执行机制
@@ -179,8 +178,8 @@ openlibr/agent/
 
 | 所在位置 | 可以依赖 | 不可以依赖 |
 | --- | --- | --- |
-| `openlibr.agent` | 运行逻辑使用 HarnessRuntime、自身上下文和提交通道、标准库及显式回调；构造阶段可调用上游普通绑定函数 | 在运行逻辑中直接使用 exec 或具体产品类；下游 Config、业务 prompts、领域类型和业务 CLI |
-| `openlibr.agent.harness` 基类 | exec、标准库 | 具体 harness 实现、模型供应商协议、agent、ContextPlan、SubmissionReceipt、下游业务对象 |
+| `openlibr.agent` | 运行逻辑使用 HarnessRuntime、自身上下文、标准库及显式回调；构造阶段可调用上游普通绑定函数 | 在运行逻辑中直接使用 exec 或具体产品类；下游 Config、业务 prompts、领域类型和业务 CLI |
+| `openlibr.agent.harness` 基类 | exec、标准库 | 具体 harness 实现、模型供应商协议、agent、ContextPlan、下游业务对象 |
 | `openlibr.agent.harness` 通用 registry／descriptor 定义 | HarnessRuntime 公共类型、通用选项和构造 callable | 具体实现模块及其服务客户端；产品注册由普通装配入口完成 |
 | `openlibr.agent.harness` 具体实现 | HarnessRuntime、exec、自己的配置及原生协议 | agent 类型、下游应用及其配置文件协议 |
 | `openlibr.agent.exec` | 标准库及明确的系统设施依赖；自身资源声明 | agent、harness 状态和原生事件、下游 Config、业务命令或源码位置 |
@@ -189,7 +188,7 @@ openlibr/agent/
 
 descriptor 的 build 签名只接收显式 settings、projectDirectory、overrides 和可选 EnvironmentPolicy，不接收应用 Config；应用配置到这些值的转换留在下游。
 
-调用方注入 validator 或提示词组合回调不意味着上游可以导入该调用方。接口只要求通用参数和返回值；业务含义由回调闭包及其拥有者解释。
+调用方注入提示词组合回调不意味着上游可以导入该调用方。接口只要求通用参数和返回值；业务含义由回调闭包及其拥有者解释。
 
 ### 2.3 协调责任
 
@@ -198,7 +197,7 @@ descriptor 的 build 签名只接收显式 settings、projectDirectory、overrid
 | 参与者 | 提供或决定 | 不承担 |
 | --- | --- | --- |
 | 外部下游任务 | 目标、业务提示词、材料、可用业务入口、确定性验证与业务完成条件 | 拼装原生命令、解析原生事件 |
-| Agent | 持有已绑定的工作方式，接收任务，协调上下文与 Runtime，管理可选提交并关联结果 | 模型供应商协议、系统工具的宿主执行、下游状态推进 |
+| Agent | 持有已绑定的工作方式，接收任务，协调上下文与 Runtime | 模型供应商协议、系统工具的宿主执行、下游状态推进与业务提交 |
 | ContextAssembler | 来源解析、always-on 与启动消息装配、顺序及 manifest | 业务阶段判定、隐式扫描；不能将装配计划冒称完整的多轮 context |
 | HarnessRuntime | 公共运行、功能与策略适配、取消、结束状态和作用域所有权 | 业务成功判定、解释领域答案 |
 | 具体 harness | 原生提示词交付、模型响应、工具请求／反馈、会话标识和产品内部历史 | 改变调用方授权、私自扩大挂载或把内部对象传给 Agent |
@@ -210,7 +209,7 @@ descriptor 的 build 签名只接收显式 settings、projectDirectory、overrid
 
 **外部看到的是一个可配置、可复用的 Agent 执行器。** 调用方为它选择执行实现、提供指导与执行条件，再提交任务，取得结果或继续已有会话。agent／harness／exec 是内部责任划分，不是调用方必须自行协调的三套 API。
 
-子包名为 **`openlibr.agent`**，日常根入口为 `from openlibr.agent import Agent`。根包导出 `Agent`、`AgentInvocation`、`AgentResult`；上下文类型 `ContextProfile`、`ContextSource`、`ContextAssembler`、`ContextPlan`、`AlwaysOnContext`、`ContextBlock`、`StartupMessage`、`ContextManifest`、`ReferenceResolver`；提交类型 `SubmissionChannel`、`SubmissionReceipt`、`submit`、`JsonValue`；执行环境类型 `EnvironmentPolicy`、`EnvironmentRequirements`、`PathBinding`、`ExecutionEnvironment`、`ProcessRunner`、`ProcessExecution`、`EnvironmentUnavailable`；扩展面 `HarnessRuntime`、`HarnessRegistry`、`HarnessDescriptor`、`HarnessOption`。具体 `OpenCodeRuntime`／`OpenCodeConfig`、`NativeRuntime`／`NativeConfig`／`SessionStore`、`RunEnvironment` 句柄、原生事件和 `openlibr.agent.harness.entry.registry` 实例不进入根导出。导入根包不加载内置产品；普通绑定入口在需要时才加载 `openlibr.agent.harness.entry`。
+子包名为 **`openlibr.agent`**，日常根入口为 `from openlibr.agent import Agent`。根包导出 `Agent`、`AgentInvocation`、`AgentResult`；上下文类型 `ContextProfile`、`ContextSource`、`ContextAssembler`、`ContextPlan`、`AlwaysOnContext`、`ContextBlock`、`StartupMessage`、`ContextManifest`、`ReferenceResolver`；`JsonValue`；执行环境类型 `EnvironmentPolicy`、`EnvironmentRequirements`、`PathBinding`、`ExecutionEnvironment`、`ProcessRunner`、`ProcessExecution`、`EnvironmentUnavailable`；扩展面 `HarnessRuntime`、`HarnessRegistry`、`HarnessDescriptor`、`HarnessOption`。具体 `OpenCodeRuntime`／`OpenCodeConfig`、`NativeRuntime`／`NativeConfig`／`SessionStore`、`RunEnvironment` 句柄、原生事件和 `openlibr.agent.harness.entry.registry` 实例不进入根导出。导入根包不加载内置产品；普通绑定入口在需要时才加载 `openlibr.agent.harness.entry`。
 
 普通调用不要求理解 Executor／Invocation／Result 类型名。`Agent` 是真实工作对象，不是大写工厂或第二层包装执行器。它持有已绑定的工作方式，直接接受任务文本并返回可读取结果。高级接入与具体实现扩展继续复用已有设施：
 
@@ -220,7 +219,6 @@ descriptor 的 build 签名只接收显式 settings、projectDirectory、overrid
 | 声明指导与材料 | ContextProfile、ContextSource、ContextAssembler | 提供显式来源及必要组合逻辑，不要求应用手工管理 Runtime 上下文 |
 | 使用显式装配计划 | ContextPlan 及其现有内容类型 | 保留已解析 plan 路径；不把它当作原生会话历史或完整模型请求 |
 | 设置执行约束 | EnvironmentPolicy、PathBinding | 调用方声明资源与边界，不管理本次沙箱的打开／关闭 |
-| 配置通用成果接收 | SubmissionReceipt | 在确有需要时消费已有有效成果；validator 沿用调用参数，不新增提交配置类 |
 | 接入新 harness（扩展面） | HarnessRuntime、HarnessRegistry、HarnessDescriptor、HarnessOption | 实现基类、提供普通构造入口并显式注册，不改变普通任务 API |
 | 声明具体实现所需设施（扩展面） | EnvironmentRequirements、ExecutionEnvironment、ProcessRunner | 供具体实现构造和执行使用，不作为 Agent 调用结果返回 |
 
@@ -253,11 +251,11 @@ print(result.text)
 | 对象／概念 | 语义 | 不等同于 |
 | --- | --- | --- |
 | Agent | 已配置的工作主体：绑定所选 harness／模型、工作区、指导与材料装配规则、工具设置及执行约束；可以承担多次任务 | 某个业务 controller、一次 Runtime、默认唯一会话或整个知识库 |
-| 一次调用 | 当前任务消息、实际使用的来源与控制值，以及调用身份、执行和提交记录 | Agent 的全部工作配置；调用输入也不强制要求预先装配完整 plan |
+| 一次调用 | 当前任务消息、实际使用的来源与控制值，以及调用身份和执行记录 | Agent 的全部工作配置；调用输入也不强制要求预先装配完整 plan |
 | 原生会话 | 由具体 harness 保存和解释的历史工作基础，用标识定位并检查恢复条件 | Runtime 对象或跨 harness 可交换的标准历史 |
 | Runtime／RunEnvironment | 本次实际执行对象和运行作用域；每次创建、结束回收 | 随 Agent 对象常驻的进程、可复用沙箱句柄或业务 checkpoint |
 
-`Agent.run(message)` 发起独立调用，不自动续用上次历史；需要延续时显式指定 `session`。`session` 由已绑定的 harness 和会话存储解释，不能跨实现或无条件恢复。同一实例串行调用，重叠调用在建立通道或 Runtime 前拒绝。Agent 不因保存了执行配置就自动拥有全部历史。
+`Agent.run(message)` 发起独立调用，不自动续用上次历史；需要延续时显式指定 `session`。`session` 由已绑定的 harness 和会话存储解释，不能跨实现或无条件恢复。同一实例串行调用，重叠调用在建立 Runtime 前拒绝。Agent 不因保存了执行配置就自动拥有全部历史。
 
 ```python
 first = coder.run("检查登录流程")
@@ -266,7 +264,7 @@ second = coder.run("按刚才的结论继续修改", session=first.sessionID)
 
 #### 2.5.2 构造与输入默认值
 
-- 普通消息直接作为本次任务，不要求 profile、plan 或磁盘模板；`requireSubmission` 默认 false，未要求成果时不创建通用 SubmissionChannel。
+- 普通消息直接作为本次任务，不要求 profile、plan 或磁盘模板。
 - 构造 `profile` 提供默认稳定来源；直接消息路径的 `run(profile=...)` 本次覆盖，显式 `profile=None` 清空构造默认。存在有效 profile 时必须按它装配；`AgentInvocation.profile=None` 仍会套用构造默认。
 - `AgentInvocation` 是高级标准化调用记录，可直接传给 `run`；此时不能同时传入其他 run 控制参数（`onEvent` 观察除外）。其 `profile` 为 None 时套用构造 profile。
 - `AgentInvocation` 的第二个字段是 `message`；文档示例一律使用关键字字段，不为旧的 `AgentInvocation(id, plan)` 位置调用保留兼容层。
@@ -280,7 +278,7 @@ second = coder.run("按刚才的结论继续修改", session=first.sessionID)
 
 构造路径可以使用 registry 和 exec；**Agent 的执行逻辑仍以 HarnessRuntime 为唯一运行通信对象**。具体产品判断留在构造和具体实现中，不进入运行方法。原生产品注册不进入基类或通用 registry。
 
-运行时只有一条实际路径：本次消息及可选控制值规范化 → assembler 装配／校验 → 构造全新 Runtime → 按需建立通用提交通道 → 公共 run → 身份与已有成果关联 → 返回结果。构造 Runtime 只绑定设置和本次对象，不打开运行资源；运行作用域由公共 run 打开和回收。低层兼容调用也必须进入这条路径，不能保留两套不同校验和默认行为的执行器。
+运行时只有一条实际路径：本次消息及可选控制值规范化 → assembler 装配／校验 → 构造全新 Runtime → 公共 run → 身份与结果关联 → 返回结果。构造 Runtime 只绑定设置和本次对象，不打开运行资源；运行作用域由公共 run 打开和回收。低层兼容调用也必须进入这条路径，不能保留两套不同校验和默认行为的执行器。
 
 构造与默认值还需满足：不读取下游 Config；不自动装载业务指导；资源默认值归上游或由调用方显式传入；沙箱不可用时仍按已确认规则失败，不因简洁调用而静默 host。工具选择和扩展由选中实现检查支持，公共构造不能假装所有 harness 都接受任意 Python 工具。
 
@@ -299,8 +297,7 @@ OpenLibr 的 Config 转换、业务保护根、素材和客户端资源声明、
 | Agent 构造 | buildRuntime | 高级入口，返回无参 Runtime 构造 callable；不能与 harness 绑定设置同时提供 |
 | run | message、session | message 为直接消息或 AgentInvocation；session 为显式恢复定位，默认不续会话；模板或显式 plan 模式可以不提供直接消息 |
 | run 的显式上下文控制 | profile、contextPlan、startupSource、startupData | 本次 profile 覆盖构造默认，显式 None 清空默认；contextPlan 是候选或显式计划；startupSource 单独声明本次模板，startupData 只供该显式组合使用 |
-| run 的协作控制 | invocationId、requiredCapabilities、environment、cancellation、onEvent | 身份缺省自动生成，显式身份原样关联通道和结果；能力要求只增加需求，不放宽绑定策略。environment 不能改挂载／网络策略；取消和事件保持既有契约 |
-| run 的成果控制 | requireSubmission、validateSubmission | 普通调用 requireSubmission 默认 false；要求通用成果时启用现有通道与即时 validator。业务自有通道不冒充通用成果 |
+| run 的协作控制 | invocationId、requiredCapabilities、environment、cancellation、onEvent | 身份缺省自动生成，显式身份原样关联结果；能力要求只增加需求，不放宽绑定策略。environment 不能改挂载／网络策略；取消和事件保持既有契约 |
 
 `ContextProfile` 的 `alwaysOnSources` 不再接受 `purpose=startup`；本次模板通过独立的 `startupSource` 输入。
 
@@ -313,7 +310,7 @@ OpenLibr 的 Config 转换、业务保护根、素材和客户端资源声明、
 
 内部 AgentInvocation 保留身份与控制值，并区分尚待组合的消息／来源；startupData 要求字符串键的有限 JSON 值映射，拒绝循环、非 JSON 值及 NaN／Infinity。最终可执行消息以 ContextPlan.startupMessage 为准，不把内部记录当作第二份会话历史。run 返回既有 AgentResult 语义，不再包装新 Result。
 
-通用 SubmissionChannel 只在 `requireSubmission=true` 时建立，环境键为 `AGENT_SUBMISSION_URL`、`AGENT_SUBMISSION_TOKEN`、`AGENT_INVOCATION_ID`；下游需要旧入口时在自己的客户端适配。exec 默认资源目录为 `~/.cache/agent`；Python 解释器、包资源和业务客户端路径由下游显式声明，不由 exec 按源码位置推断。
+任务成果由下游控制面通过自己的 CLI／通道验证和推进。exec 默认资源目录为 `~/.cache/agent`；Python 解释器、包资源和业务客户端路径由下游显式声明，不由 exec 按源码位置推断。
 
 根入口导出公共契约不能触发下游加载，也不因此强制导入所有产品和可选依赖；内置产品的发现／注册归普通装配入口，具体实现按选择装配。下游只依赖根公共面，包内仍按第 2.2 节的直接依赖规则导入，不能为方便而从根入口循环导入整个包。
 
@@ -344,8 +341,6 @@ classDiagram
             +startupData : Mapping
             +sessionID : Optional~String~
             +requiredCapabilities : Set~String~
-            +requireSubmission : bool = false
-            +validateSubmission : Optional~Callable~
             +cancellation : Optional~Event~
             +environment : Mapping
         }
@@ -358,9 +353,6 @@ classDiagram
             +stderr : String
             +returncode : Optional~int~
             +artifacts : Mapping
-            +submission : Optional~SubmissionReceipt~
-            +requireSubmission : bool
-            +submitted : bool
             +complete : bool
         }
         class ContextAssembler {
@@ -409,16 +401,6 @@ classDiagram
             +sourceStates : Tuple
             +loadDecisions : Tuple
             +unresolvedReferences : Tuple
-        }
-        class SubmissionChannel {
-            +accept(invocationId, payload) SubmissionReceipt
-            +receipt : Optional~SubmissionReceipt~
-            +environment() Mapping
-        }
-        class SubmissionReceipt {
-            +invocationId : String
-            +receiptId : String
-            +payload : JsonValue
         }
     }
     namespace Harness {
@@ -517,7 +499,6 @@ classDiagram
     Agent --> HarnessRuntime : 本次调用唯一运行通信对象
     Agent ..> AgentInvocation : 内部规范化
     Agent ..> AgentResult
-    Agent ..> SubmissionChannel : 可选通用提交
     AgentInvocation --> ContextPlan : 可选显式计划
     AgentInvocation --> ContextProfile : 可选来源声明
     AgentInvocation --> ContextSource : 可选本次启动模板
@@ -531,8 +512,6 @@ classDiagram
     ContextPlan *-- StartupMessage
     ContextPlan *-- ContextManifest
     AlwaysOnContext *-- ContextBlock : 有序 blocks
-    SubmissionChannel --> SubmissionReceipt : 已接受成果
-    AgentResult --> SubmissionReceipt : 可选值快照
     OpenCodeRuntime --|> HarnessRuntime
     NativeRuntime --|> HarnessRuntime
     OpenCodeRuntime --> OpenCodeConfig
@@ -556,16 +535,14 @@ Orchestration 是图中的职责分区名，对应包内 agent 分区，不是�
 
 | 类型／入口 | 当前接口 | 契约 |
 | --- | --- | --- |
-| AgentInvocation | `id`、`message`、`contextPlan`、`profile`、`startupSource`、`startupData`、`sessionID`、`requiredCapabilities`、`requireSubmission=false`、`validateSubmission`、`cancellation`、`environment` | 高级标准化调用记录；可直接传给 `run`，不能与其他 run 控制参数混用（`onEvent` 除外）。`profile` 为 None 时套用构造 profile；`startupSource` 与 `startupData` 只用于显式模板组合 |
-| Agent | 构造参数见 2.6；`run(message, *, session, profile, contextPlan, startupSource, startupData, invocationId, requiredCapabilities, environment, cancellation, onEvent, requireSubmission, validateSubmission) -> AgentResult` | 持有已绑定工作设置和 Runtime callable，每次调用创建新 Runtime；普通调用自动生成身份；串行调用，重叠在建立通道／Runtime 前拒绝 |
-| AgentResult | invocationId、status、text、sessionID、error、stderr、returncode、artifacts、submission、requireSubmission | 只保存普通值与副本；submitted 表示本次有效回执；complete 要求运行成功，且要求提交时有本次回执 |
-| SubmissionReceipt | invocationId、receiptId、payload；`toDict()` | 本次接受的 JSON 成果，不是领域写入授权 |
-| SubmissionChannel | `accept`、`receipt`、`environment`、进入／退出作用域 | validator 读取副本，成功返回 None、失败抛错；拒绝新提交不抹掉旧有效回执；临时服务不保存业务队列；环境键为 `AGENT_*` |
+| AgentInvocation | `id`、`message`、`contextPlan`、`profile`、`startupSource`、`startupData`、`sessionID`、`requiredCapabilities`、`cancellation`、`environment` | 高级标准化调用记录；可直接传给 `run`，不能与其他 run 控制参数混用（`onEvent` 除外）。`profile` 为 None 时套用构造 profile；`startupSource` 与 `startupData` 只用于显式模板组合 |
+| Agent | 构造参数见 2.6；`run(message, *, session, profile, contextPlan, startupSource, startupData, invocationId, requiredCapabilities, environment, cancellation, onEvent) -> AgentResult` | 持有已绑定工作设置和 Runtime callable，每次调用创建新 Runtime；普通调用自动生成身份；串行调用，重叠在建立 Runtime 前拒绝 |
+| AgentResult | invocationId、status、text、sessionID、error、stderr、returncode、artifacts | 只保存普通值与副本；complete 表示运行成功 |
 | 普通构造入口 | `openlibr.agent.bootstrap.bindRuntime(...) -> Callable[[], HarnessRuntime]`；`openlibr.pipeline.createExecutor`／`createWorkflowExecutor` 返回 `Agent` | 上游绑定函数只返回 Runtime callable，不构造 Agent；应用负责 Config 转换和资源声明 |
 
-`JsonValue` 在 `openlibr.agent.submission` 定义，不从下游经验领域导入。构造与组合规则见第 2.6 节；中性提交环境键见 4.4。本机回环提交是可选机制，不是所有任务必须使用的业务协议。业务服务可以在运行期间接收成果并提供后续任务，Agent 仍只核对通用执行结果；它不认识该服务的状态机。
+`JsonValue` 在包内中性模块定义，不从下游经验领域导入。构造与组合规则见第 2.6 节。业务成果由下游控制面验证和推进。
 
-这些入口是 Python package 内的本地调用，不是远程执行服务。validator、事件回调与取消信号是本地 Python 对象，不能直接当作 JSON RPC 参数；临时回环通道只接收本次成果，不提供远程 run。若未来需要远程执行，应另行讨论序列化、取消和服务生命周期；拆分执行 package 不隐含增加该能力。
+这些入口是 Python package 内的本地调用，不是远程执行服务。事件回调与取消信号是本地 Python 对象，不能直接当作 JSON RPC 参数。若未来需要远程执行，应另行讨论序列化、取消和服务生命周期；拆分执行 package 不隐含增加该能力。
 
 ### 3.2 Runtime 通信契约
 
@@ -579,7 +556,7 @@ Orchestration 是图中的职责分区名，对应包内 agent 分区，不是�
 | `_executeNative` | 唯一抽象步骤，更新受保护状态并返回 None；产品不能重写公共 run |
 | `onEvent(kind, content)` | 两个字符串；text、reasoning、tool、step_start、step_finish、error、native；tool 诊断内容是含 name、status、arguments、output、error 的 JSON 文本，不是执行接口 |
 
-事件不承担工具调度或成果接受。回调异常导致本次失败并停止实际执行；已接受的成果保留。运行对象没有 timed_out 状态：单次版本探测、HTTP 请求、环境探测或回收可以有确定性操作超时，实际 Agent 会话没有总 deadline。
+事件不承担工具调度。回调异常导致本次失败并停止实际执行；运行状态保留。运行对象没有 timed_out 状态：单次版本探测、HTTP 请求、环境探测或回收可以有确定性操作超时，实际 Agent 会话没有总 deadline。
 
 ## 4. 下游任务、系统提示词与上下文
 
@@ -637,7 +614,7 @@ sequenceDiagram
     participant O as OpenCode 原生执行
     participant M as Native 模型 HTTP worker
     participant T as 工具命令进程
-    participant B as 下游业务入口或可选提交
+    participant B as 下游业务入口
     D->>A: run(message, 显式来源与本次可选控制值)
     A->>A: 规范化本次输入；采用显式身份或生成新身份
     A->>C: assemble(invocation, profile)
@@ -654,7 +631,7 @@ sequenceDiagram
     alt 装配不可执行
         A-->>D: 具体来源或组合错误，不创建 Runtime
     else 计划可执行
-    A->>A: buildRuntime() 得到全新 Runtime；按需建立通用提交通道
+    A->>A: buildRuntime() 得到全新 Runtime
     A->>R: run(id, 常驻文本, 用户任务, 本次控制值)
     R->>R: 参数、能力、取消与策略检查
     opt 指定 session
@@ -668,7 +645,7 @@ sequenceDiagram
             R->>X: 通过作用域启动原生命令
             X->>O: 原生配置、上下文与任务
             O->>O: 原生模型与工具往返
-            opt 下游业务操作或通用提交
+            opt 下游业务操作
                 O->>B: 调用显式提供的入口
                 B-->>O: 结果、拒绝或后续任务
             end
@@ -700,7 +677,6 @@ sequenceDiagram
     end
     R-->>A: run 返回 void
     A->>R: 读取状态、文本、会话及产物的值快照
-    A->>A: 关联本次有效提交，关闭自己的通道
     A-->>D: AgentResult
     D->>D: 判断业务完成及后续动作
     end
@@ -744,14 +720,14 @@ Native 模型响应、工具请求、工具结果和 HTTP worker 载荷都是实
 | workspaceAccess | none／read-only／read-write；工作目录不等于访问边界 |
 | readOnlyPaths／writablePaths／bindings | 按声明目标投影；可写绑定须显式声明；target 支持 HOME／WORKSPACE／RUN 占位并禁止父目录跳转 |
 | runtimePaths | 默认只暴露系统运行路径，不暴露宿主 HOME、/var 或任意祖先 |
-| network | false 时 sandbox 切断网络；host 不提供隔离或网络限制，Native 在 host + `network=false` 时拒绝构建；回环提交通道需求在启动前检查 |
+| network | false 时 sandbox 切断网络；host 不提供隔离或网络限制，Native 在 host + `network=false` 时拒绝构建；回环任务通道需求在启动前检查 |
 | persistSessions／retainOnFailure | persistSessions=false 不持久绑定；retainOnFailure 只保留 context 与运行自有 work |
 
 保护根同时检查投影的源和目标；精确声明的原生资源例外不能扩大为整个受保护父目录。状态文件旁文件的现有专用目录检查继续保留。
 
 临时 HOME、TMP、XDG 目录由本次作用域拥有；继承环境采用显式列表。持久目录不因调用退出删除；persistSessions=false 不可续会话。失败保留只涵盖允许的诊断和运行自有资源，不复制认证 HOME。finish 只导出允许的产物，不把失效句柄或任意宿主文件返回 Agent。
 
-exec 不读取下游 Config，不选择 `~/.config/<应用名>` 默认资源，不定位下游源码，也不为提交客户端自动投影 Python 或应用包。所需解释器、客户端与依赖由装配方或具体运行实现显式声明；OpenLibr 在自身 pipeline 中通过 `clientReadOnlyPaths` 声明解释器、库以及 `agent`／`openlibr` 包资源。
+exec 不读取下游 Config，不选择 `~/.config/<应用名>` 默认资源，不定位下游源码，也不为任务客户端自动投影 Python 或应用包。所需解释器、客户端与依赖由装配方或具体运行实现显式声明；OpenLibr 在自身 pipeline 中通过 `clientReadOnlyPaths` 声明解释器、库以及 `agent`／`openlibr` 包资源。
 
 ### 5.4 配置对象与单次执行的生命周期
 
@@ -763,11 +739,11 @@ stateDiagram-v2
     [*] --> Ready: 构造校验与绑定成功
     Ready --> Preparing: run
     Preparing --> Ready: 输入、来源、组合或 Runtime 构造失败
-    Preparing --> Running: 计划可执行，构造 Runtime 并按需建立通道
+    Preparing --> Running: 计划可执行，构造 Runtime
     Running --> Ready: 成功、失败、取消或不支持；完成本次清理
 ```
 
-此图表达 Agent 对象与单次调用的生命周期，不新增 Agent.status 字段、后台 job 或第二份状态机存储。Ready 不代表业务完成或原生会话已清除；每次 Running 都使用全新的 Runtime，历史仅在显式指定 session 时参与。计划可执行后先构造本次 Runtime，再按需建立通用提交通道并进入公共 run；构造本身不打开运行资源，作用域由公共 run 打开和回收。重叠 run 在进入本次资源作用域前拒绝。输入错误、执行错误与取消均释放本次 Agent 所拥有的通道／调用资源，Runtime 回收自身作用域；不互相关闭，也不删除调用方持久资源。构造失败时不返回可用 Agent，不能假报 Ready。
+此图表达 Agent 对象与单次调用的生命周期，不新增 Agent.status 字段、后台 job 或第二份状态机存储。Ready 不代表业务完成或原生会话已清除；每次 Running 都使用全新的 Runtime，历史仅在显式指定 session 时参与。计划可执行后先构造本次 Runtime，再进入公共 run；构造本身不打开运行资源，作用域由公共 run 打开和回收。重叠 run 在进入本次资源作用域前拒绝。输入错误、执行错误与取消均释放本次调用的资源，Runtime 回收自身作用域；不删除调用方持久资源。构造失败时不返回可用 Agent，不能假报 Ready。
 
 ## 6. 两个实现与会话边界
 
@@ -845,10 +821,9 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 上游 package 已按以下边界实现：
 
 - `openlibr.agent` 子包包含 agent、harness、exec 三个职责分区，包内执行依赖为 agent → harness → exec；导入根包不加载具体产品 entry。
-- `Agent` 接受直接消息，默认独立调用、显式 session、默认不要求通用提交；`buildRuntime` 是高级入口，普通绑定函数只返回 Runtime callable。
+- `Agent` 接受直接消息，默认独立调用、显式 session；`buildRuntime` 是高级入口，普通绑定函数只返回 Runtime callable。
 - 业务来源通过 `ContextProfile`、`ContextSource` 和独立的 `startupSource` 提供；业务组合只经受控 `composeStartup` 回调，不导入下游模块。
 - descriptor 只接收显式设置、项目目录、选项和 `EnvironmentPolicy`，不接收应用 Config；exec 不读取下游 Config、不隐式投影 Python 或应用包。
-- 通用 SubmissionChannel 使用 `AGENT_*` 环境键；OpenLibr 的 `openlibr.cli.submit` 负责把旧 `OPENLIBR_*` 业务变量适配到中性客户端。
 - exec 未配置时的临时根和产物根为 `~/.cache/agent/tmp` 与 `~/.cache/agent/artifacts`；解释器、包资源和业务客户端由下游显式声明。
 - `NativeRuntime` 由 `nativeDescriptor` 注册，默认 harness 仍是 `opencode`；它提供非流式 OpenAI-compatible 请求、`run_command` 和 descriptor 进程内会话，不导出具体 provider 类型。
 
@@ -872,7 +847,7 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 | 2.2 公共流程 | 本文 1.2、3.2、5；不改变资源所有权 |
 | 2.3 构造与选择 | 本文 2.4—2.6、3.1、6—7；应用优先级、管理 UI 与 CLI 归 WORKFLOW 2 |
 | 2.4 通信对象 | 本文 3.1—3.2 |
-| 2.5 生命周期与提交 | 本文 3、5；旧应用命名传输的兼容归 WORKFLOW 4.4 |
+| 2.5 生命周期 | 本文 3、5 |
 | 2.6 调用边界与旧结构迁移表 | 本文 2—3、7；已删除三件套的逐项迁移证据完整保留在原稿 2.6，旧图继续保留既有归档 |
 | 2.7 执行设施 | 本文 5.3—5.4；业务保护、原生 state 例外、素材投影归 WORKFLOW 2—3 |
 | 3.1 常驻与启动 | 本文 4；应用特定投放归 WORKFLOW 3.1、3.4 |
@@ -884,7 +859,7 @@ sessionID 标识某个 harness 的原生会话，不是跨 harness 可交换历�
 | 4.1 操作范围 | WORKFLOW 4.1 |
 | 4.2 两类失败 | WORKFLOW 4.2；通用 complete 仍见本文 3.1 |
 | 4.3 调用时序 | 本文 5.1 的上游时序；WORKFLOW 4.3 的应用时序；原全展开查询时序保存在原稿 4.3，规则见 WORKFLOW 4.7 |
-| 4.4 本次提交通道 | 本文 3.1；当前客户端、环境键和示例归 WORKFLOW 4.4 |
+| 4.4 业务提交 | 归 WORKFLOW 4.4 |
 | 4.5 完成状态 | 本文 3.1、3.2；应用完成矩阵归 WORKFLOW 4.5 |
 | 4.6 workflow 命令接入 | WORKFLOW 4.6 |
 | 4.7 查询管道与历史 | WORKFLOW 4.7，保留命令、实例传递、格式与例子 |

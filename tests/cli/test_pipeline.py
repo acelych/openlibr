@@ -174,7 +174,7 @@ def test_add_text_containing_at_never_enters_query_parsing(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("command", [
-    None, "config", "submit", "add", "ask", "task", "seek", "hist", "trace", "chat",
+    None, "config", "add", "ask", "task", "seek", "hist", "trace", "chat",
 ])
 def test_help_is_plain_text_from_the_terminal_sink_without_loading_config(
     command, monkeypatch, capsys,
@@ -636,7 +636,6 @@ _ALLOWED_MODULE_FUNCTIONS = {
     "__init__.py": set(),
     "knowledge.py": {"taskGet", "taskSet", "runQuery"},
     "main.py": {"main"},
-    "submit.py": {"clientEnvironment", "submit"},
     "workflows.py": {"runAdd", "runAsk"},
 }
 

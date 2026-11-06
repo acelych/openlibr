@@ -51,8 +51,8 @@ class CliDrivingExecutor:
             if "当前状态工作完成" in text or "任务完成" in text:
                 if self.failAtFirstCompletion and not self.failedOnce:
                     self.failedOnce = True
-                    return SimpleNamespace(status="failed", submitted=False, complete=False)
-                return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+                    return SimpleNamespace(status="failed", complete=False)
+                return SimpleNamespace(status="succeeded", complete=True)
             task = yaml.safe_load(text)["任务"]
             action = task["action"]
             payload = self._payload(action, task)
@@ -176,7 +176,7 @@ def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
         assert invocation.contextPlan is None
         startup = ContextAssembler(composeStartup=composeWorkflowStartup).assemble(invocation).startupMessage.content
         instance.run(invocation.id, "", startup)
-        return SimpleNamespace(status=instance.status, submitted=False, complete=False)
+        return SimpleNamespace(status=instance.status, complete=False)
 
     executor.run = run
     result = WorkflowRunner(controller).run(executor)
@@ -304,7 +304,7 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
 
     class StoppedExecutor:
         def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="failed", submitted=False, complete=False)
+            return SimpleNamespace(status="failed", complete=False)
 
     monkeypatch.setattr(
         "openlibr.pipeline.createExecutor", lambda *args, **kwargs: StoppedExecutor(),
@@ -395,7 +395,7 @@ def test_runner_uses_a_private_task_file_and_declares_loopback(tmp_path):
             captured["taskFile"] = taskFile
             taskFile.write_text("task metadata", encoding="utf-8")
             captured["content"] = taskFile.read_text(encoding="utf-8")
-            return SimpleNamespace(status="failed", submitted=False, complete=False)
+            return SimpleNamespace(status="failed", complete=False)
 
     result = WorkflowRunner(controller, taskDirectory=taskDirectory).run(FakeExecutor())
     assert result.status == "failed"
@@ -419,7 +419,7 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
 
     class FakeExecutor:
         def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status=runtimeStatus, submitted=False, complete=False)
+            return SimpleNamespace(status=runtimeStatus, complete=False)
 
     result = WorkflowRunner(controller).run(FakeExecutor())
     assert result.status == expected
@@ -567,7 +567,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                 receipt = yaml.safe_load(cli("task", "--set", json.dumps(answer)))
                 assert receipt["回执"]
                 assert receipt["状态"] == "当前状态工作完成。"
-            return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+            return SimpleNamespace(status="succeeded", complete=True)
 
     def cli_code(process, scope, code):
         execution = process.run(
@@ -599,7 +599,7 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
 
     class FailedExecutor:
         def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="failed", submitted=False, complete=False)
+            return SimpleNamespace(status="failed", complete=False)
 
     def fakeCreateExecutor(configArg, *args, projectDirectory=None, environmentPolicy=None, **kwargs):
         captured["policy"] = environmentPolicy
@@ -1242,7 +1242,7 @@ class NoChangeMergeExecutor(CliDrivingExecutor):
             assert fetched.returncode == 0, fetched.stderr
             text = fetched.stdout
             if "当前状态工作完成" in text or "任务完成" in text:
-                return SimpleNamespace(status="succeeded", submitted=False, complete=True)
+                return SimpleNamespace(status="succeeded", complete=True)
             task = yaml.safe_load(text)["任务"]
             action, item = task["action"], task.get("item")
             if action == "tag_fact":

@@ -1,4 +1,4 @@
-"""Agent execution package: configured work, context and optional submission.
+"""Agent execution package: configured work and context.
 
 The root exposes ordinary public contracts. Importing it does not load native
 product entry points; the ordinary binding path loads them only when invoked.
@@ -12,6 +12,7 @@ from .context import (
     ContextPlan,
     ContextProfile,
     ContextSource,
+    JsonValue,
     ReferenceResolver,
     StartupMessage,
 )
@@ -27,7 +28,6 @@ from .exec import (
 from .executor import Agent, AgentInvocation, AgentResult
 from .harness import HarnessRuntime
 from .harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
-from .submission import JsonValue, SubmissionChannel, SubmissionReceipt, submit
 
 
 __all__ = [
@@ -55,7 +55,4 @@ __all__ = [
     "ProcessRunner",
     "ReferenceResolver",
     "StartupMessage",
-    "SubmissionChannel",
-    "SubmissionReceipt",
-    "submit",
 ]

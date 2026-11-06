@@ -184,13 +184,13 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
                     "payload": {"expId": tag["task"]["itemId"], "connect": []},
                     "taskId": tag["task"]["taskId"],
                 })
-                return SimpleNamespace(status="succeeded", submitted=True, complete=True)
+                return SimpleNamespace(status="succeeded", complete=True)
             type(self).replay = call(environment, "/task", {
                 "invocationId": invocationId,
                 "payload": payload,
                 "taskId": type(self).firstTaskId,
             })
-            return SimpleNamespace(status="failed", submitted=False, complete=False)
+            return SimpleNamespace(status="failed", complete=False)
 
     controller = WorkflowController(
         KnowledgeLibrary(tmp_path / "library"), WorkflowRequest("add", text="raw")
@@ -242,7 +242,7 @@ def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_pat
                 "taskId": first["task"]["taskId"],
             })
             assert replay["receipt"] == response["receipt"]
-            return SimpleNamespace(status="failed", submitted=False, complete=False)
+            return SimpleNamespace(status="failed", complete=False)
 
     for index in (1, 2):
         controller = WorkflowController(
@@ -534,7 +534,7 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
             type(self).elapsed = monotonic() - started
             worker.join(timeout=5)
             assert not errors, errors
-            return SimpleNamespace(status="cancelled", submitted=False, complete=False)
+            return SimpleNamespace(status="cancelled", complete=False)
 
     result = WorkflowRunner(controller).run(WaitingExecutor())
 
@@ -632,7 +632,7 @@ def test_runner_does_not_mask_channel_fatal_with_a_faulted_run_log(tmp_path):
             worker.join(timeout=5)
             assert not errors, errors
             run.faulted = True
-            return SimpleNamespace(status="cancelled", submitted=False, complete=False)
+            return SimpleNamespace(status="cancelled", complete=False)
 
     result = WorkflowRunner(controller).run(FatalExecutor(), run)
 

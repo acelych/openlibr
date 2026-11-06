@@ -146,25 +146,6 @@ def test_explicit_session_is_forwarded_to_the_fresh_runtime(tmp_path):
     assert created[0].session == "ses_current"
 
 
-def test_submission_environment_is_neutral_and_optional(tmp_path):
-    created = []
-    agent = Agent(buildRuntime=runtimeFactory(environment(tmp_path), created))
-
-    plain = agent.run("hello")
-    assert plain.complete and plain.requireSubmission is False
-    assert not any(name.startswith("AGENT_") for name in created[0].variables)
-
-    created.clear()
-    required = agent.run("hello", requireSubmission=True)
-    assert required.requireSubmission is True
-    assert required.complete is False
-    assert required.submission is None
-    assert {"AGENT_SUBMISSION_URL", "AGENT_SUBMISSION_TOKEN", "AGENT_INVOCATION_ID"} <= set(
-        created[0].variables
-    )
-    assert not any(name.startswith("OPENLIBR_") for name in created[0].variables)
-
-
 def test_on_event_is_forwarded_and_advanced_record_uses_the_same_path(tmp_path):
     events = []
     created = []
@@ -179,8 +160,6 @@ def test_on_event_is_forwarded_and_advanced_record_uses_the_same_path(tmp_path):
 
     with pytest.raises(ValueError, match="cannot be combined"):
         agent.run(record, session="ses_other")
-    with pytest.raises(ValueError, match="cannot be combined"):
-        agent.run(record, requireSubmission=False)
     with pytest.raises(ValueError, match="cannot be combined"):
         agent.run(record, requiredCapabilities=[])
 
@@ -345,8 +324,11 @@ def test_invocation_accepts_nested_json_startup_data():
 
 
 @pytest.mark.unit
-def test_result_requires_a_receipt_only_when_requested():
-    assert AgentResult("work", "succeeded", text="done").complete
-    assert not AgentResult(
-        "work", "succeeded", text="done", requireSubmission=True,
-    ).complete
+@pytest.mark.parametrize("status,complete", [
+    ("succeeded", True),
+    ("failed", False),
+    ("cancelled", False),
+    ("unsupported", False),
+])
+def test_result_complete_requires_success(status, complete):
+    assert AgentResult("work", status, text="result").complete is complete

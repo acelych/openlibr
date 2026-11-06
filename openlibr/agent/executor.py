@@ -1,8 +1,6 @@
 """Invocation orchestration. HarnessRuntime is the only harness boundary type."""
 
 from collections.abc import Callable, Collection, Mapping
-from contextlib import nullcontext
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import math
 from pathlib import Path
@@ -10,9 +8,15 @@ from threading import Event, Lock
 from uuid import uuid4
 
 from .harness import HarnessRuntime
-from .context import ContextAssembler, ContextBlock, ContextPlan, ContextProfile, ContextSource
+from .context import (
+    ContextAssembler,
+    ContextBlock,
+    ContextPlan,
+    ContextProfile,
+    ContextSource,
+    JsonValue,
+)
 from .prompts import referenceLocation
-from .submission import JsonValue, SubmissionChannel, SubmissionReceipt
 
 
 _UNSET = object()
@@ -28,8 +32,6 @@ class AgentInvocation:
     startupData: Mapping[str, JsonValue] = field(default_factory=dict)
     sessionID: str | None = None
     requiredCapabilities: frozenset[str] = frozenset()
-    requireSubmission: bool = False
-    validateSubmission: Callable[[JsonValue], None] | None = None
     cancellation: Event | None = None
     environment: dict[str, str] = field(default_factory=dict, repr=False)
 
@@ -66,10 +68,6 @@ class AgentInvocation:
         if any(not isinstance(name, str) or not name for name in capabilities):
             raise ValueError("requiredCapabilities must contain nonempty strings")
         object.__setattr__(self, "requiredCapabilities", capabilities)
-        if type(self.requireSubmission) is not bool:
-            raise ValueError("requireSubmission must be an explicit boolean")
-        if self.validateSubmission is not None and not callable(self.validateSubmission):
-            raise TypeError("validateSubmission must be callable or None")
         if self.cancellation is not None and not isinstance(self.cancellation, Event):
             raise TypeError("cancellation must be a threading.Event")
         if not isinstance(self.environment, Mapping):
@@ -126,27 +124,13 @@ class AgentResult:
     stderr: str = ""
     returncode: int | None = None
     artifacts: dict[str, Path] = field(default_factory=dict)
-    submission: SubmissionReceipt | None = None
-    requireSubmission: bool = False
 
     def __post_init__(self):
-        if self.submission is not None:
-            if not isinstance(self.submission, SubmissionReceipt):
-                raise TypeError("Expected an accepted SubmissionReceipt")
-            if self.submission.invocationId != self.invocationId:
-                raise ValueError("Submission belongs to a different invocation")
         object.__setattr__(self, "artifacts", dict(self.artifacts))
-        object.__setattr__(self, "submission", deepcopy(self.submission))
-
-    @property
-    def submitted(self) -> bool:
-        return self.submission is not None
 
     @property
     def complete(self) -> bool:
-        return self.status == "succeeded" and (
-            not self.requireSubmission or self.submitted
-        )
+        return self.status == "succeeded"
 
 
 class Agent:
@@ -224,8 +208,6 @@ class Agent:
         environment: Mapping[str, str] | None = None,
         cancellation: Event | None = None,
         onEvent: Callable[[str, str], None] | None = None,
-        requireSubmission: bool | object = _UNSET,
-        validateSubmission: Callable[[JsonValue], None] | None = None,
     ) -> AgentResult:
         if isinstance(message, AgentInvocation):
             mixed = (
@@ -238,8 +220,6 @@ class Agent:
                 or requiredCapabilities is not _UNSET
                 or environment is not None
                 or cancellation is not None
-                or requireSubmission is not _UNSET
-                or validateSubmission is not None
             )
             if mixed:
                 raise ValueError(
@@ -267,9 +247,6 @@ class Agent:
             capabilities = (
                 () if requiredCapabilities is _UNSET else requiredCapabilities
             )
-            submission = (
-                False if requireSubmission is _UNSET else requireSubmission
-            )
             invocation = AgentInvocation(
                 invocationId if invocationId is not None else uuid4().hex,
                 message=message,
@@ -279,8 +256,6 @@ class Agent:
                 startupData=startupData if startupData is not None else {},
                 sessionID=session,
                 requiredCapabilities=capabilities,
-                requireSubmission=submission,
-                validateSubmission=validateSubmission,
                 cancellation=cancellation,
                 environment=environment if environment is not None else {},
             )
@@ -301,39 +276,25 @@ class Agent:
         runtime = self._buildRuntime()
         if not isinstance(runtime, HarnessRuntime):
             raise TypeError("Runtime constructor must return HarnessRuntime")
-        channel = (
-            SubmissionChannel(invocation.id, invocation.validateSubmission)
-            if invocation.requireSubmission
-            else None
+        runtime.run(
+            invocation.id,
+            "\n\n".join(_blockText(block) for block in plan.alwaysOnContext.blocks),
+            plan.startupMessage.content,
+            sessionID=invocation.sessionID,
+            cancellation=invocation.cancellation,
+            requiredFeatures=set(invocation.requiredCapabilities),
+            onEvent=onEvent,
+            environment={**invocation.environment},
         )
-        required = set(invocation.requiredCapabilities)
-        if channel is not None:
-            required.add("loopback")
-        with (channel if channel is not None else nullcontext()):
-            runtime.run(
-                invocation.id,
-                "\n\n".join(_blockText(block) for block in plan.alwaysOnContext.blocks),
-                plan.startupMessage.content,
-                sessionID=invocation.sessionID,
-                cancellation=invocation.cancellation,
-                requiredFeatures=required,
-                onEvent=onEvent,
-                environment={
-                    **invocation.environment,
-                    **(channel.environment() if channel is not None else {}),
-                },
-            )
-            if runtime.invocationId != invocation.id:
-                raise ValueError("Runtime belongs to a different invocation")
-            return AgentResult(
-                invocationId=invocation.id,
-                status=runtime.status,
-                text=runtime.text,
-                sessionID=runtime.sessionID,
-                error=runtime.error,
-                stderr=runtime.stderr,
-                returncode=runtime.returncode,
-                artifacts=runtime.artifacts,
-                submission=channel.receipt if channel is not None else None,
-                requireSubmission=invocation.requireSubmission,
-            )
+        if runtime.invocationId != invocation.id:
+            raise ValueError("Runtime belongs to a different invocation")
+        return AgentResult(
+            invocationId=invocation.id,
+            status=runtime.status,
+            text=runtime.text,
+            sessionID=runtime.sessionID,
+            error=runtime.error,
+            stderr=runtime.stderr,
+            returncode=runtime.returncode,
+            artifacts=runtime.artifacts,
+        )

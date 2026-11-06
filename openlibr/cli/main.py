@@ -7,7 +7,6 @@ from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 from uuid import uuid4
@@ -16,18 +15,17 @@ import yaml
 
 from openlibr.agent import (
     AgentInvocation, AgentResult, AlwaysOnContext, ContextBlock, ContextManifest,
-    ContextPlan, EnvironmentUnavailable, StartupMessage, SubmissionReceipt,
+    ContextPlan, EnvironmentUnavailable, StartupMessage,
 )
 from ..pipeline import createExecutor
 from ..config import Config
 from ..logging import RunLog
-from ..prompts import PromptError, callerGuidance, chatSubmission
+from ..prompts import PromptError, callerGuidance
 from ..workflows.controller import SubmissionResult, WorkflowError, WorkflowTask
 from ..workflows.ingest import addRequest, mergeRequest
 from ..workflows.retrieve import askRequest
 from ..workflows.runner import WorkflowResult
 from .knowledge import WorkflowClient, WorkflowClientError, runQuery
-from .submit import submit
 from .workflows import WorkflowInvocation
 
 
@@ -112,7 +110,7 @@ class _Parser(ArgumentParser):
 _ALL_TAGS = object()
 
 _COMMANDS = frozenset({
-    "config", "submit", "add", "ask", "task", "seek", "hist", "trace", "chat",
+    "config", "add", "ask", "task", "seek", "hist", "trace", "chat",
 })
 
 _QUERY_COMMANDS = frozenset({"seek", "hist", "trace"})
@@ -252,7 +250,6 @@ class CliParser:
 
         for name, description in (
             ("config", "Initialize configuration and print its location"),
-            ("submit", "Submit to the current invocation's validation channel"),
             ("add", "Ingest text and referenced files or directories, or organize existing facts"),
             ("ask", "Find knowledge for a question"),
             ("task", "Read or submit the current Agent task"),
@@ -265,11 +262,6 @@ class CliParser:
                 name, help=description, description=description,
                 allow_abbrev=False, command=name,
             )
-
-        submission = commands.choices["submit"]
-        payload = submission.add_mutually_exclusive_group()
-        payload.add_argument("--json", dest="json_payload")
-        payload.add_argument("--file", type=Path)
 
         add = commands.choices["add"]
         add._epilogSource = lambda: callerGuidance("add").strip()
@@ -302,7 +294,6 @@ class CliParser:
         chat.add_argument("--session")
         chat.add_argument("--work-dir", type=Path)
         chat.add_argument("--harness-option", action="append", default=[], metavar="NAME=JSON", help="Product-specific override, validated by its descriptor")
-        chat.add_argument("--require-submission", action="store_true")
         self._parser = parser
         return parser
 
@@ -493,11 +484,6 @@ class CliApplication:
         try:
             if args.command == "task":
                 return self._taskCommand(args)
-            if args.command == "submit":
-                text = args.json_payload if args.json_payload is not None else (
-                    args.file.read_text(encoding="utf-8") if args.file else sys.stdin.read()
-                )
-                return submit(self.environment, json.loads(text))
             config = Config.load(args.config)
             if args.command is None:
                 banner = self._versionBanner() if not raw else ""
@@ -672,8 +658,6 @@ class TerminalOutlet:
             return self._workflowDocument(value)
         if isinstance(value, AgentResult):
             return self._agentDocument(value)
-        if isinstance(value, SubmissionReceipt):
-            return value.toDict()
         return value
 
     def _render(self, value) -> str:
@@ -735,8 +719,7 @@ class TerminalOutlet:
             "artifacts": {key: str(value) for key, value in result.artifacts.items()},
             "text": result.text, "error": result.error,
             "stderr": result.stderr,
-            "submitted": result.submitted, "complete": result.complete,
-            "submission": result.submission.toDict() if result.submission is not None else None,
+            "complete": result.complete,
         }
 
 
@@ -767,7 +750,7 @@ class ChatInvocation:
         result = self.executor.run(invocation)
         self.log.publish("running", activity="chat", action="result_received", current={
             "invocationId": result.invocationId, "runtimeStatus": result.status,
-            "submitted": result.submitted, "complete": result.complete,
+            "complete": result.complete,
         }, trigger="invocation_finished")
         return self._settle(result)
 
@@ -781,19 +764,9 @@ class ChatInvocation:
                 overrides[key] = json.loads(value)
             except json.JSONDecodeError:
                 overrides[key] = value
-        environmentPolicy = None
-        if self.args.require_submission:
-            from dataclasses import replace
-            from ..pipeline import clientReadOnlyPaths, environmentPolicyFromConfig
-
-            basePolicy = environmentPolicyFromConfig(self.config)
-            environmentPolicy = replace(
-                basePolicy,
-                readOnlyPaths=(*basePolicy.readOnlyPaths, *clientReadOnlyPaths()),
-            )
         self.executor = self.executorFactory(
             self.config, self.args.harness, projectDirectory=self.args.work_dir,
-            overrides=overrides, environmentPolicy=environmentPolicy,
+            overrides=overrides,
         )
         path = self.args.always_on_file
         if self.args.always_on is not None:
@@ -802,11 +775,6 @@ class ChatInvocation:
             path = path if path is not None else self.config.getPath("alwaysOn")
             text = path.read_text(encoding="utf-8") if path else ""
         message = self.args.message
-        if self.args.require_submission:
-            message += "\n" + chatSubmission(shlex.join([
-                sys.executable, "-m", "openlibr", "submit",
-                "--json", '{"result":"your result"}',
-            ]))
         plan = ContextPlan(
             uuid4().hex, "ready",
             AlwaysOnContext([ContextBlock(
@@ -816,24 +784,13 @@ class ChatInvocation:
             )] if text else []),
             StartupMessage(message), ContextManifest([], [], []),
         )
-        # Make the same source-tree CLI available to a child in another workdir.
-        # Installed deployments work without this; no native-product names appear.
-        environment = {}
-        if self.args.require_submission:
-            from ..pipeline import clientPythonPath
-
-            environment["PYTHONPATH"] = clientPythonPath()
         return AgentInvocation(
             plan.id, contextPlan=plan, sessionID=self.args.session,
-            requireSubmission=self.args.require_submission,
-            environment=environment,
         )
 
     def _settle(self, result: AgentResult) -> AgentResult | _CliError:
         if result.complete:
             outcome, reason = "succeeded", None
-        elif result.status == "succeeded":
-            outcome, reason = "incomplete", {"code": "submission_missing"}
         elif result.status == "cancelled":
             outcome, reason = "cancelled", {"code": "cancelled"}
         else:
