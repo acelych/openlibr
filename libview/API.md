@@ -42,7 +42,7 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 ## POST /api/layout
 
-请求 `{nodes: [{id, kind, title}], links: [{source, target, relation, reason}]}`，返回 `{positions: [[id, {x, y}], ...]}`。后端使用 Python/NumPy 布局实现，按请求 JSON 的内容哈希缓存结果；同一输入在同一服务上返回相同坐标，浏览器不再自行运行 FA2。只接受展示图节点／边，节点上限 2000、边上限 20000；格式错误 400、过大 413、运行时缺失 503、计算失败或超时 500／504。该 POST 只做计算，不修改知识库。
+请求 `{tags: [{id, title}], groups: [{tagIds: string[], count: number}]}`，返回 `{positions: [[id, {x, y}], ...]}`。`tags` 是当前展示的标签 id 与标题；`groups` 是超边聚合，`tagIds` 为该超边完整成员 tag id 且非空、组内唯一、必须引用已知 tag，`count` 为累计经验数且为正整数。后端只按 tag 及其聚合超边计算布局，按请求 JSON 的内容哈希缓存结果；标题进入缓存签名，改名会使同一 tag 的旧坐标失效。同一输入在同一服务上返回相同坐标，浏览器不再自行运行 FA2。tag 上限 2000、group 上限 20000，单组 tag 数上限 2000、单组 count 上限 1000000；不按 count 展开经验。格式或引用错误 400、过大 413、运行时缺失 503、计算失败或超时 500／504。该 POST 只做计算，不修改知识库。
 
 ## GET /api/resources/{id}?snapshot=ID
 

@@ -42,8 +42,8 @@ command -v "$PYTHON_BIN" >/dev/null 2>&1 || fail "Python not found: $PYTHON_BIN"
 for tool in node npm git; do
     command -v "$tool" >/dev/null 2>&1 || fail "Tool not found: $tool"
 done
-node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 20 || (major === 20 && minor >= 19) ? 0 : 1)' \
-    || fail 'Node.js 20.19+ is required (newer major versions are supported)'
+node -e 'const major = Number(process.versions.node.split(".")[0]); process.exit(major === 18 || major === 20 || major >= 22 ? 0 : 1)' \
+    || fail 'Node.js 18, 20, or 22+ is required'
 printf 'Node.js: '; node --version
 printf 'npm: '; npm --version
 git --version

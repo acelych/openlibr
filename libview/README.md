@@ -15,7 +15,7 @@ OpenLibr 的本机监控与管理应用。观测页面保持只读；设置与�
 
 ## 安装与启动
 
-需要 Bash、Python 3.11+、Node.js 20.19+、npm、Git。进程与网络观测优先支持 Linux；其他平台的锁所有权观测可能不可用。
+需要 Bash、Python 3.11+、Node.js 18／20／22+、npm、Git。Node.js 只用于安装和构建，不参与服务运行；浏览器运行支持当前 Firefox ESR 与稳定版。进程与网络观测优先支持 Linux；其他平台的锁所有权观测可能不可用。
 
 LibView 与 OpenLibr 共用当前 Python 环境，不另建项目虚拟环境。以下命令从 **OpenLibr 仓库根目录** 执行：
 

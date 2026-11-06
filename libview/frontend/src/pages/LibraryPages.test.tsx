@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -25,186 +26,102 @@ import type {
   ResourceResponse,
 } from '../api/types';
 import { useMonitor } from '../hooks/useMonitor';
-import {
-  buildExperienceHyperedges,
-  tagNodeGeometry,
-} from '../lib/hypergraphLayout';
 import { ChangesPage } from './ChangesPage';
 import { GitPage } from './GitPage';
 import { KnowledgePage } from './KnowledgePage';
 
 vi.mock('../hooks/useMonitor', () => ({ useMonitor: vi.fn() }));
 
-const reactFlowMock = vi.hoisted(() => {
-  const fitView = vi.fn();
-  const setCenter = vi.fn();
-  const setViewport = vi.fn();
-  const captured = {
-    nodeCount: 0,
-    onlyRenderVisibleElements: undefined as boolean | undefined,
-    nodes: [] as {
-      id: string;
-      variant?: string;
-      dimmed?: boolean;
-      count?: number;
-    }[],
-    edges: [] as {
-      id: string;
-      source: string;
-      target: string;
-      sourceHandle?: string;
-      targetHandle?: string;
-      markerEnd?: string;
-      strokeDasharray?: string | number;
-      strokeWidth?: number;
-      opacity?: number;
-    }[],
+const adapterMock = vi.hoisted(() => {
+  const state = {
+    mounts: 0,
+    snapshot: null as unknown,
+    snapshots: [] as unknown[],
+    applyCalls: [] as { snapshot: unknown; options: unknown }[],
+    viewportCalls: [] as unknown[],
+    animatedViewportCalls: [] as unknown[],
+    centerCalls: [] as string[],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    viewportListener: null as (() => void) | null,
+  };
+  const reset = (): void => {
+    state.mounts = 0;
+    state.snapshot = null;
+    state.snapshots = [];
+    state.applyCalls = [];
+    state.viewportCalls = [];
+    state.animatedViewportCalls = [];
+    state.centerCalls = [];
+    state.viewport = { x: 0, y: 0, zoom: 1 };
+    state.viewportListener = null;
   };
   return {
-    fitView,
-    setCenter,
-    setViewport,
-    instance: { fitView, setCenter, setViewport },
-    captured,
-  };
-});
-
-vi.mock('@xyflow/react', async () => {
-  const React = await import('react');
-  return {
-    Background: () => null,
-    BackgroundVariant: { Dots: 'dots' },
-    Controls: () => null,
-    Handle: () => null,
-    MiniMap: () => <div data-testid="react-flow-minimap" />,
-    MarkerType: { ArrowClosed: 'arrowClosed' },
-    Position: { Left: 'left', Right: 'right' },
-    ReactFlow: ({
-      nodes,
-      edges = [],
-      onNodeClick,
-      onNodeDoubleClick,
-      onPaneClick,
-      onInit,
-      onlyRenderVisibleElements,
-      children,
-    }: {
-      nodes: {
-        id: string;
-        data: {
-          title: string;
-          variant?: string;
-          dimmed?: boolean;
-          count?: number;
-        };
-        selected?: boolean;
-      }[];
-      edges?: {
-        id: string;
-        source: string;
-        target: string;
-        sourceHandle?: string;
-        targetHandle?: string;
-        markerEnd?: string;
-        style?: {
-          strokeDasharray?: string | number;
-          strokeWidth?: number;
-          opacity?: number;
-        };
-      }[];
-      onNodeClick?: (event: unknown, node: unknown) => void;
-      onNodeDoubleClick?: (event: unknown, node: unknown) => void;
-      onPaneClick?: (event: unknown) => void;
-      onInit?: (instance: unknown) => void;
-      onlyRenderVisibleElements?: boolean;
-      children?: ReactNode;
-    }) => {
-      reactFlowMock.captured.nodeCount = nodes.length;
-      reactFlowMock.captured.onlyRenderVisibleElements =
-        onlyRenderVisibleElements;
-      reactFlowMock.captured.nodes = nodes.map((node) => ({
-        id: node.id,
-        variant: node.data.variant,
-        dimmed: node.data.dimmed,
-        count: node.data.count,
-      }));
-      reactFlowMock.captured.edges = edges.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        sourceHandle: edge.sourceHandle,
-        targetHandle: edge.targetHandle,
-        markerEnd: edge.markerEnd,
-        strokeDasharray: edge.style?.strokeDasharray,
-        strokeWidth: edge.style?.strokeWidth,
-        opacity: edge.style?.opacity,
-      }));
-      React.useEffect(() => {
-        onInit?.(reactFlowMock.instance);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, []);
-      return (
-        <div
-          data-testid="react-flow"
-          data-only-render-visible-elements={String(
-            Boolean(onlyRenderVisibleElements),
-          )}
-        >
-          {nodes.map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              data-testid="react-flow-node"
-              data-node-id={node.id}
-              data-node-variant={node.data.variant}
-              data-dimmed={node.data.dimmed ? 'true' : 'false'}
-              data-node-count={node.data.count}
-              data-selected={node.selected ? 'true' : 'false'}
-              aria-current={node.selected ? 'true' : undefined}
-              onClick={() => onNodeClick?.({}, node)}
-              onDoubleClick={() => onNodeDoubleClick?.({}, node)}
-            >
-              节点 {node.data.title}
-            </button>
-          ))}
-          {edges.map((edge) => (
-            <div
-              key={edge.id}
-              data-testid="react-flow-edge"
-              data-edge-id={edge.id}
-              data-source={edge.source}
-              data-target={edge.target}
-              data-source-handle={edge.sourceHandle}
-              data-target-handle={edge.targetHandle}
-              data-marker-end={
-                typeof edge.markerEnd === 'string' ? edge.markerEnd : undefined
-              }
-              data-stroke-dasharray={
-                edge.style?.strokeDasharray === undefined
-                  ? undefined
-                  : String(edge.style.strokeDasharray)
-              }
-              data-stroke-width={
-                edge.style?.strokeWidth === undefined
-                  ? undefined
-                  : String(edge.style.strokeWidth)
-              }
-              data-opacity={
-                edge.style?.opacity === undefined
-                  ? undefined
-                  : String(edge.style.opacity)
-              }
-            />
-          ))}
-          <button type="button" onClick={() => onPaneClick?.({})}>
-            清空画布选择
-          </button>
-          {children}
-        </div>
-      );
+    state,
+    reset,
+    create: vi.fn(() => {
+      state.mounts += 1;
+      return {
+        id: `core-${state.mounts}`,
+        on: vi.fn(),
+        off: vi.fn(),
+        destroy: vi.fn(),
+      };
+    }),
+    apply: vi.fn(
+      (
+        _core: unknown,
+        snapshot: unknown,
+        options: unknown,
+      ): void => {
+        state.snapshot = snapshot;
+        state.snapshots.push(snapshot);
+        state.applyCalls.push({ snapshot, options });
+      },
+    ),
+    subscribe: vi.fn((_core: unknown, listener: () => void) => {
+      state.viewportListener = listener;
+      return () => {
+        state.viewportListener = null;
+      };
+    }),
+    readViewport: vi.fn(() => state.viewport),
+    setViewport: vi.fn((_core: unknown, viewport: unknown): void => {
+      state.viewportCalls.push(viewport);
+      state.viewport = viewport as { x: number; y: number; zoom: number };
+    }),
+    animateViewport: vi.fn((_core: unknown, viewport: unknown): void => {
+      state.viewportCalls.push(viewport);
+      state.animatedViewportCalls.push(viewport);
+      state.viewport = viewport as { x: number; y: number; zoom: number };
+    }),
+    centerNode: vi.fn((_core: unknown, id: string): void => {
+      state.centerCalls.push(id);
+    }),
+    centerPoint: vi.fn(),
+    zoom: vi.fn(),
+    resize: vi.fn(),
+    finish: vi.fn(),
+    destroy: vi.fn(),
+    moveViewport: (viewport: { x: number; y: number; zoom: number }): void => {
+      state.viewport = viewport;
+      state.viewportListener?.();
     },
   };
 });
+
+vi.mock('../lib/cytoscapeAdapter', () => ({
+  createKnowledgeGraphCore: adapterMock.create,
+  applyKnowledgeGraphSnapshot: adapterMock.apply,
+  subscribeKnowledgeGraphViewport: adapterMock.subscribe,
+  readKnowledgeGraphViewport: adapterMock.readViewport,
+  setKnowledgeGraphViewport: adapterMock.setViewport,
+  animateKnowledgeGraphViewport: adapterMock.animateViewport,
+  centerKnowledgeGraphNode: adapterMock.centerNode,
+  centerKnowledgeGraphPoint: adapterMock.centerPoint,
+  zoomKnowledgeGraphCore: adapterMock.zoom,
+  resizeKnowledgeGraphCore: adapterMock.resize,
+  finishKnowledgeGraphAnimations: adapterMock.finish,
+}));
 
 const snapshot = 'snap-20261102';
 
@@ -379,7 +296,9 @@ function withMemberships(
   };
 }
 
-function makeGraph(): GraphResponse {
+function makeGraph(
+  linkOverrides: Partial<GraphLink> = {},
+): GraphResponse {
   return withMemberships({
     snapshotId: snapshot,
     nodes: [
@@ -392,6 +311,7 @@ function makeGraph(): GraphResponse {
         target: 'tag-22222222',
         relation: 'Association',
         reason: '工作流关联',
+        ...linkOverrides,
       },
     ],
     total: 2,
@@ -404,45 +324,123 @@ const relationCases = [
     relation: 'Dependency',
     tagId: 'tag-dependency',
     title: '依赖标签',
-    markerEnd: 'knowledge-edge-marker-dependency-normal',
-    strokeDasharray: '5 4',
+    marker: 'open-arrow',
+    dashed: true,
   },
   {
     relation: 'Association',
     tagId: 'tag-association',
     title: '关联标签',
-    markerEnd: null,
-    strokeDasharray: null,
+    marker: null,
+    dashed: false,
   },
   {
     relation: 'Aggregation',
     tagId: 'tag-aggregation',
     title: '聚合标签',
-    markerEnd: 'knowledge-edge-marker-aggregation-normal',
-    strokeDasharray: null,
+    marker: 'hollow-diamond',
+    dashed: false,
   },
   {
     relation: 'Composition',
     tagId: 'tag-composition',
     title: '组合标签',
-    markerEnd: 'knowledge-edge-marker-composition-normal',
-    strokeDasharray: null,
+    marker: 'filled-diamond',
+    dashed: false,
   },
   {
     relation: 'Generalization',
     tagId: 'tag-generalization',
     title: '泛化标签',
-    markerEnd: 'knowledge-edge-marker-generalization-normal',
-    strokeDasharray: null,
+    marker: 'hollow-triangle',
+    dashed: false,
   },
   {
     relation: 'Realization',
     tagId: 'tag-realization',
     title: '实现标签',
-    markerEnd: 'knowledge-edge-marker-realization-normal',
-    strokeDasharray: '5 4',
+    marker: 'hollow-triangle',
+    dashed: true,
   },
 ] as const;
+
+interface TestNode {
+  id: string;
+  kind: 'tag' | 'hyperedge';
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  opacity: number;
+  selected: boolean;
+  dimmed: boolean;
+  count: number;
+  tagCount: number;
+  label: string;
+}
+
+interface TestEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string | null;
+  label: string | null;
+  dashed: boolean;
+  marker: string | null;
+  composite: boolean;
+  count: number;
+  width: number;
+  opacity: number;
+  highlighted: boolean;
+  dimmed: boolean;
+}
+
+interface TestSnapshot {
+  layoutKey: string;
+  nodes: TestNode[];
+  edges: TestEdge[];
+}
+
+function currentSnapshot(): TestSnapshot | null {
+  return adapterMock.state.snapshot as TestSnapshot | null;
+}
+
+function lastSnapshot(): TestSnapshot {
+  const snapshotValue = currentSnapshot();
+  if (!snapshotValue) {
+    throw new Error('no graph snapshot applied');
+  }
+  return snapshotValue;
+}
+
+function makeGrowthGraph(): GraphResponse {
+  return withMemberships({
+    snapshotId: snapshot,
+    nodes: [
+      { id: 'exp-11111111', kind: 'fact', title: '事实甲' },
+      { id: 'tag-22222222', kind: 'tag', title: '工作流' },
+      { id: 'tag-00000000', kind: 'tag', title: '新标签' },
+    ],
+    links: [
+      {
+        source: 'exp-11111111',
+        target: 'tag-22222222',
+        relation: 'Association',
+        reason: '工作流关联',
+      },
+      {
+        source: 'exp-11111111',
+        target: 'tag-00000000',
+        relation: 'Association',
+        reason: '新关联',
+      },
+    ],
+    total: 3,
+    truncated: false,
+  });
+}
 
 function makeRelationGraph(): GraphResponse {
   return withMemberships({
@@ -572,48 +570,6 @@ function makeAggregatedGraph(): GraphResponse {
       },
     ],
     total: 4,
-    truncated: false,
-  });
-}
-
-function makeThreeHyperedgeGraph(): GraphResponse {
-  const allExperiences = ['exp-all-1', 'exp-all-2', 'exp-all-3'];
-  const tagIds = ['tag-a', 'tag-b', 'tag-c'];
-  return withMemberships({
-    snapshotId: snapshot,
-    nodes: [
-      ...allExperiences.map((id) => ({
-        id,
-        kind: 'fact' as const,
-        title: id,
-      })),
-      { id: 'exp-ab', kind: 'fact', title: 'exp-ab' },
-      { id: 'exp-bc', kind: 'fact', title: 'exp-bc' },
-      ...tagIds.map((id) => ({ id, kind: 'tag' as const, title: id })),
-    ],
-    links: [
-      ...allExperiences.flatMap((experienceId) =>
-        tagIds.map((tagId) => ({
-          source: experienceId,
-          target: tagId,
-          relation: 'Association',
-          reason: null,
-        })),
-      ),
-      ...['tag-a', 'tag-b'].map((tagId) => ({
-        source: 'exp-ab',
-        target: tagId,
-        relation: 'Association',
-        reason: null,
-      })),
-      ...['tag-b', 'tag-c'].map((tagId) => ({
-        source: 'exp-bc',
-        target: tagId,
-        relation: 'Association',
-        reason: null,
-      })),
-    ],
-    total: 8,
     truncated: false,
   });
 }
@@ -784,13 +740,7 @@ function changesResponse(
 
 beforeEach(() => {
   window.location.hash = '';
-  reactFlowMock.fitView.mockClear();
-  reactFlowMock.setCenter.mockClear();
-  reactFlowMock.setViewport.mockClear();
-  reactFlowMock.captured.nodeCount = 0;
-  reactFlowMock.captured.onlyRenderVisibleElements = undefined;
-  reactFlowMock.captured.nodes = [];
-  reactFlowMock.captured.edges = [];
+  adapterMock.reset();
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
     get: () => 900,
@@ -800,17 +750,17 @@ beforeEach(() => {
     get: () => 600,
   });
   mockMonitor();
-  vi.spyOn(api, 'layout').mockImplementation(async (nodes, links) => {
-    const ids = [
-      ...new Set([
-        ...nodes.map((node) => node.id),
-        ...buildExperienceHyperedges(nodes, links).map(
-          (hyperedge) => hyperedge.id,
-        ),
-      ]),
-    ].sort();
+  vi.spyOn(api, 'layout').mockImplementation(async (tags, groups) => {
+    const ids = new Set(tags.map((tag) => tag.id));
+    for (const group of groups) {
+      const tagIds = [...group.tagIds].sort();
+      ids.add(
+        `hyperedge:${tagIds.map((tag) => `${tag.length}:${tag}`).join('')}`,
+      );
+    }
+    const sorted = [...ids].sort();
     return {
-      positions: ids.map((id, index) => [
+      positions: sorted.map((id, index) => [
         id,
         { x: (index % 3) * 300, y: Math.floor(index / 3) * 250 },
       ]) as [string, { x: number; y: number }][],
@@ -834,6 +784,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('knowledge browsing journey', () => {
@@ -861,12 +812,68 @@ describe('knowledge browsing journey', () => {
     expect(search).toHaveValue('事实');
   });
 
-  it('renders tags and hyperedges, highlights members on hyperedge click, and locates a hyperedge from grouped experience search', async () => {
+  it('sends aggregated tag records and hyperedge groups to layout', async () => {
+    renderPage(<KnowledgePage version={null} />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() => {
+      const call = vi
+        .mocked(api.layout)
+        .mock.calls.find(
+          ([tags, groups]) =>
+            tags.length === 1 && tags[0].id === 'tag-22222222' && groups.length === 1,
+        );
+      expect(call).toBeDefined();
+      expect(call![0]).toEqual([{ id: 'tag-22222222', title: '工作流' }]);
+      expect(call![1]).toEqual([{ tagIds: ['tag-22222222'], count: 1 }]);
+    });
+  });
+
+  it('reuses the layout when only relation or reason changes', async () => {
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    const graph = await screen.findByRole('region', { name: '资源关系图' });
+    await within(graph).findByRole('button', {
+      name: '节点 超边 · 1 个经验',
+    });
+    await waitFor(() => expect(api.layout).toHaveBeenCalled());
+    const graphCallsBefore = vi.mocked(api.graph).mock.calls.length;
+    vi.mocked(api.layout).mockClear();
+
+    vi.mocked(api.graph).mockResolvedValue(
+      makeGraph({ relation: 'Dependency', reason: '新的关联理由' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(api.graph).mock.calls.length).toBeGreaterThan(
+        graphCallsBefore,
+      ),
+    );
+    fireEvent.click(
+      await within(graph).findByRole('button', {
+        name: '节点 超边 · 1 个经验',
+      }),
+    );
+    const inspector = await screen.findByRole('region', {
+      name: '关系检查器',
+    });
+    await waitFor(() =>
+      expect(within(inspector).getByText('新的关联理由')).toBeVisible(),
+    );
+    expect(within(inspector).getByText('依赖')).toBeVisible();
+    expect(api.layout).not.toHaveBeenCalled();
+  });
+
+  it('renders tags and hyperedges, highlights members, and locates a node from search', async () => {
     renderPage(<KnowledgePage version={null} />);
 
     fireEvent.click(await screen.findByRole('button', { name: '关系图' }));
     expect(window.location.hash).toBe('#/knowledge?view=graph');
     const graph = await screen.findByRole('region', { name: '资源关系图' });
+    expect(
+      graph.querySelector('.knowledge-graph__canvas'),
+    ).toHaveAttribute('aria-hidden', 'true');
     const hyperedgeButton = await within(graph).findByRole('button', {
       name: '节点 超边 · 1 个经验',
     });
@@ -899,7 +906,7 @@ describe('knowledge browsing journey', () => {
       ),
     ).toBe(true);
 
-    fireEvent.click(within(graph).getByRole('button', { name: '清空画布选择' }));
+    fireEvent.keyDown(screen.getByTestId('knowledge-graph'), { key: 'Escape' });
     expect(screen.queryByRole('region', { name: '关系检查器' })).toBeNull();
 
     const search = screen.getByLabelText('搜索资源');
@@ -907,20 +914,35 @@ describe('knowledge browsing journey', () => {
     const searchResults = screen
       .getByText(/在当前展示的 2 个节点中搜索/)
       .closest('.search-results') as HTMLElement;
+    const hyperedgeId = lastSnapshot().nodes.find(
+      (node) => node.kind === 'hyperedge',
+    )!.id;
     fireEvent.click(
       within(searchResults).getByRole('button', {
         name: '在关系图中定位 超边 · 1 个经验',
       }),
     );
+    await waitFor(() =>
+      expect(adapterMock.state.centerCalls).toContain(hyperedgeId),
+    );
 
     inspector = await screen.findByRole('region', { name: '关系检查器' });
     expect(screen.queryByRole('region', { name: '资源阅读' })).toBeNull();
+    const readerViewport = { x: -320, y: -180, zoom: 0.8 };
+    act(() => adapterMock.moveViewport(readerViewport));
     fireEvent.click(
       within(inspector).getByRole('button', { name: '阅读经验 事实甲' }),
     );
     const reader = await screen.findByRole('region', { name: '资源阅读' });
     expect(await within(reader).findByText('运行前的提示')).toBeVisible();
     fireEvent.click(within(reader).getByRole('button', { name: /返回关系图/ }));
+    await waitFor(() =>
+      expect(
+        adapterMock.state.viewportCalls[
+          adapterMock.state.viewportCalls.length - 1
+        ],
+      ).toEqual(readerViewport),
+    );
 
     fireEvent.click(
       await screen.findByRole('button', { name: '节点 工作流' }),
@@ -972,16 +994,13 @@ describe('knowledge browsing journey', () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
-    await waitFor(() =>
-      expect(reactFlowMock.captured.edges).toHaveLength(4),
-    );
-    const hyperedges = reactFlowMock.captured.nodes.filter(
-      (node) => node.variant === 'hyperedge',
-    );
-    expect(hyperedges).toHaveLength(2);
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(4));
     expect(
-      reactFlowMock.captured.nodes
-        .filter((node) => node.variant === 'tag')
+      lastSnapshot().nodes.filter((node) => node.kind === 'hyperedge'),
+    ).toHaveLength(2);
+    expect(
+      lastSnapshot()
+        .nodes.filter((node) => node.kind === 'tag')
         .map((node) => node.id)
         .sort(),
     ).toEqual(['tag-a', 'tag-b', 'tag-focus']);
@@ -992,6 +1011,35 @@ describe('knowledge browsing journey', () => {
     ).toHaveLength(2);
     expect(within(graph).getByRole('button', { name: '节点 标签 A' })).toBeVisible();
     expect(within(graph).getByRole('button', { name: '节点 标签 B' })).toBeVisible();
+  });
+
+  it('highlights the selected neighborhood and dims unrelated nodes', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeFocusMembershipGraph());
+
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    const graph = await screen.findByRole('region', { name: '资源关系图' });
+    const tagA = await within(graph).findByRole('button', {
+      name: '节点 标签 A',
+    });
+    fireEvent.click(tagA);
+
+    await waitFor(() =>
+      expect(
+        lastSnapshot().nodes.find((node) => node.id === 'tag-a')?.selected,
+      ).toBe(true),
+    );
+    expect(
+      lastSnapshot().nodes.find((node) => node.id === 'tag-b')?.dimmed,
+    ).toBe(true);
+    expect(
+      within(graph).getByRole('button', { name: '节点 标签 B' }),
+    ).toHaveAttribute('data-dimmed', 'true');
+    expect(
+      lastSnapshot().edges
+        .filter((edge) => edge.highlighted)
+        .every((edge) => edge.target === 'tag-a'),
+    ).toBe(true);
   });
 
   it('aggregates experiences with identical tag sets and thickens spokes by experience count', async () => {
@@ -1012,18 +1060,16 @@ describe('knowledge browsing journey', () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
-    await waitFor(() =>
-      expect(within(graph).getAllByTestId('react-flow-edge')).toHaveLength(2),
-    );
-    const hyperedges = reactFlowMock.captured.nodes.filter(
-      (node) => node.variant === 'hyperedge',
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(2));
+    const hyperedges = lastSnapshot().nodes.filter(
+      (node) => node.kind === 'hyperedge',
     );
     expect(hyperedges).toHaveLength(1);
     expect(hyperedges[0].count).toBe(2);
-    for (const edge of within(graph).getAllByTestId('react-flow-edge')) {
-      expect(Number(edge.getAttribute('data-stroke-width'))).toBeCloseTo(3.1, 5);
-      expect(edge).not.toHaveAttribute('data-marker-end');
-      expect(edge).not.toHaveAttribute('data-stroke-dasharray');
+    for (const edge of lastSnapshot().edges) {
+      expect(edge.width).toBeCloseTo(3.1, 5);
+      expect(edge.marker).toBeNull();
+      expect(edge.dashed).toBe(false);
     }
 
     fireEvent.click(
@@ -1052,10 +1098,11 @@ describe('knowledge browsing journey', () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
-    const edge = await within(graph).findByTestId('react-flow-edge');
-    expect(edge).not.toHaveAttribute('data-marker-end');
-    expect(edge).not.toHaveAttribute('data-stroke-dasharray');
-    expect(Number(edge.getAttribute('data-stroke-width'))).toBeCloseTo(3.1, 5);
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1));
+    const edge = lastSnapshot().edges[0];
+    expect(edge.marker).toBeNull();
+    expect(edge.dashed).toBe(false);
+    expect(edge.width).toBeCloseTo(3.1, 5);
 
     fireEvent.click(
       within(graph).getByRole('button', { name: '节点 超边 · 2 个经验' }),
@@ -1071,10 +1118,11 @@ describe('knowledge browsing journey', () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
-    const edge = await within(graph).findByTestId('react-flow-edge');
-    expect(edge).not.toHaveAttribute('data-marker-end');
-    expect(edge).not.toHaveAttribute('data-stroke-dasharray');
-    expect(Number(edge.getAttribute('data-stroke-width'))).toBeCloseTo(1.3, 5);
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1));
+    const edge = lastSnapshot().edges[0];
+    expect(edge.marker).toBeNull();
+    expect(edge.dashed).toBe(false);
+    expect(edge.width).toBeCloseTo(1.3, 5);
 
     fireEvent.click(
       within(graph).getByRole('button', { name: '节点 超边 · 1 个经验' }),
@@ -1098,32 +1146,28 @@ describe('knowledge browsing journey', () => {
     );
     expect(await screen.findByRole('region', { name: '关系检查器' })).toBeVisible();
 
-    fireEvent.keyDown(screen.getByTestId('react-flow'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByTestId('knowledge-graph'), { key: 'Escape' });
     expect(screen.queryByRole('region', { name: '关系检查器' })).toBeNull();
   });
 
-  it('applies a label-scale viewport and only recomputes it when the canvas size changes', async () => {
+  it('centers the graph on first entry and keeps the viewport on resize', async () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
     await within(graph).findByRole('button', { name: '节点 工作流' });
     await waitFor(() =>
-      expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1),
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
     );
-    expect(reactFlowMock.setViewport).toHaveBeenCalledWith(
-      expect.objectContaining({
-        zoom: expect.any(Number),
-        x: expect.any(Number),
-        y: expect.any(Number),
-      }),
-      expect.objectContaining({ duration: 0 }),
-    );
-    const initial = reactFlowMock.setViewport.mock.calls[0][0] as {
+    const initial = adapterMock.state.viewportCalls[0] as {
+      x: number;
+      y: number;
       zoom: number;
     };
     expect(initial.zoom).toBeGreaterThan(0.2);
     expect(initial.zoom).toBeLessThanOrEqual(1.1);
-    reactFlowMock.setViewport.mockClear();
+    expect(initial.x).toEqual(expect.any(Number));
+    expect(initial.y).toEqual(expect.any(Number));
+    expect(initial).not.toEqual({ x: 450, y: 300, zoom: 1 });
 
     const container = document.querySelector('.knowledge-graph') as HTMLElement;
     Object.defineProperty(container, 'clientWidth', {
@@ -1136,45 +1180,242 @@ describe('knowledge browsing journey', () => {
     });
     fireEvent(window, new Event('resize'));
 
-    await waitFor(() =>
-      expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1),
-    );
-    const resized = reactFlowMock.setViewport.mock.calls[0][0] as {
-      zoom: number;
-    };
-    expect(resized.zoom).toBeCloseTo(0.96, 5);
-
-    fireEvent(window, new Event('resize'));
     await new Promise((resolve) => window.setTimeout(resolve, 25));
-    expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1);
+    expect(adapterMock.state.viewportCalls).toHaveLength(1);
+    expect(adapterMock.resize).toHaveBeenCalled();
   });
 
-  it('resets the viewport and refetches data when refreshing the graph', async () => {
+  it('re-centers after leaving and re-entering graph mode', async () => {
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
+    );
+    expect(adapterMock.state.mounts).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '列表' }));
+    await screen.findByRole('region', { name: '资源列表' });
+    fireEvent.click(screen.getByRole('button', { name: '关系图' }));
+    await screen.findByRole('region', { name: '资源关系图' });
+
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls.length).toBeGreaterThan(1),
+    );
+    expect(adapterMock.state.mounts).toBe(2);
+  });
+
+  it('refetches and centers after an explicit refresh succeeds', async () => {
     vi.mocked(api.graph).mockResolvedValue(makeGraph());
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     await screen.findByRole('region', { name: '资源关系图' });
     await waitFor(() =>
-      expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1),
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
     );
-    reactFlowMock.setViewport.mockClear();
     const before = vi.mocked(api.graph).mock.calls.length;
 
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
 
     await waitFor(() =>
-      expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1),
+      expect(vi.mocked(api.graph).mock.calls.length).toBeGreaterThan(before),
     );
-    expect(vi.mocked(api.graph).mock.calls.length).toBeGreaterThan(before);
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls.length).toBeGreaterThan(1),
+    );
+    expect(adapterMock.state.animatedViewportCalls).toHaveLength(1);
   });
 
-  it('renders the minimap and hides the loading hint after the viewport applies', async () => {
+  it('keeps the last rendered graph visible while a new layout is pending', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeGraph());
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    const graph = await screen.findByRole('region', { name: '资源关系图' });
+    await within(graph).findByRole('button', { name: '节点 工作流' });
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
+    );
+    const callsBefore = vi.mocked(api.layout).mock.calls.length;
+    vi.mocked(api.layout).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(api.graph).mockResolvedValue(makeGrowthGraph());
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(api.layout).mock.calls.length).toBeGreaterThan(
+        callsBefore,
+      ),
+    );
+    expect(adapterMock.state.viewportCalls).toHaveLength(1);
+    expect(
+      within(graph).getByRole('button', { name: '节点 工作流' }),
+    ).toBeVisible();
+    expect(
+      within(graph).queryByRole('button', { name: '节点 新标签' }),
+    ).toBeNull();
+    expect(
+      within(graph).queryByText('正在计算超边布局…'),
+    ).toBeNull();
+  });
+
+  it('keeps the last graph after a layout failure and retries the same layout key', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeGraph());
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    const graph = await screen.findByRole('region', { name: '资源关系图' });
+    await within(graph).findByRole('button', { name: '节点 工作流' });
+
+    vi.mocked(api.graph).mockResolvedValue(makeGrowthGraph());
+    vi.mocked(api.layout).mockRejectedValueOnce(new Error('layout unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    expect(
+      await screen.findByText('超边布局失败，已保留上一次关系图'),
+    ).toBeVisible();
+    expect(
+      within(graph).getByRole('button', { name: '节点 工作流' }),
+    ).toBeVisible();
+    expect(
+      within(graph).queryByRole('button', { name: '节点 新标签' }),
+    ).toBeNull();
+
+    const failedCalls = vi.mocked(api.layout).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(api.layout).mock.calls.length).toBeGreaterThan(
+        failedCalls,
+      ),
+    );
+    expect(
+      await within(graph).findByRole('button', { name: '节点 新标签' }),
+    ).toBeVisible();
+    expect(
+      screen.queryByText('超边布局失败，已保留上一次关系图'),
+    ).toBeNull();
+  });
+
+  it('does not reset the viewport on an automatic update', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeGraph());
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
+    );
+    const callsBefore = vi.mocked(api.graph).mock.calls.length;
+    const realNow = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(realNow + 60_000);
+    const originalVisibility = Object.getOwnPropertyDescriptor(
+      document,
+      'visibilityState',
+    );
+    let visibility: 'visible' | 'hidden' = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    try {
+      act(() => {
+        visibility = 'hidden';
+        window.dispatchEvent(new Event('visibilitychange'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        visibility = 'visible';
+        window.dispatchEvent(new Event('visibilitychange'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      await waitFor(() =>
+        expect(vi.mocked(api.graph).mock.calls.length).toBeGreaterThan(
+          callsBefore,
+        ),
+      );
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+      expect(adapterMock.state.viewportCalls).toHaveLength(1);
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        delete (document as { visibilityState?: string }).visibilityState;
+      }
+    }
+  });
+
+  it('resets to the initial viewport on explicit refresh after user zoom', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeGraph());
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
+    );
+    const initialViewport = adapterMock.state.viewportCalls[0];
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls.length).toBeGreaterThan(1),
+    );
+    expect(
+      adapterMock.state.viewportCalls[
+        adapterMock.state.viewportCalls.length - 1
+      ],
+    ).toEqual(initialViewport);
+  });
+
+  it('keeps one graph instance mounted across source changes and preserves the viewport', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeGraph());
+    const view = renderPage(<KnowledgePage version={null} view="graph" />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() => expect(adapterMock.state.mounts).toBe(1));
+    await waitFor(() =>
+      expect(adapterMock.state.viewportCalls).toHaveLength(1),
+    );
+    const appliedBefore = adapterMock.state.applyCalls.length;
+
+    view.rerender(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: {
+              queries: { retry: false },
+              mutations: { retry: false },
+            },
+          })
+        }
+      >
+        <KnowledgePage version="hash-1" view="graph" />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(
+        vi.mocked(api.graph).mock.calls.some(
+          ([params]) => params.version === 'hash-1',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      await screen.findByRole('region', { name: '资源关系图' }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(adapterMock.state.applyCalls.length).toBeGreaterThan(
+        appliedBefore,
+      ),
+    );
+    expect(adapterMock.state.mounts).toBe(1);
+    expect(adapterMock.state.viewportCalls).toHaveLength(1);
+  });
+
+  it('renders an isolated minimap canvas and hides the loading hint after applying', async () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
     expect(
-      within(graph).getByTestId('react-flow-minimap'),
-    ).toBeInTheDocument();
+      graph.querySelector('canvas.knowledge-minimap'),
+    ).toHaveAttribute('aria-hidden', 'true');
     await waitFor(() =>
       expect(within(graph).queryByText('正在加载关系图…')).toBeNull(),
     );
@@ -1258,6 +1499,7 @@ describe('knowledge browsing journey', () => {
         ),
       ).toBe(true),
     );
+    expect(screen.queryByText('历史快照')).toBeNull();
   });
 
   it('preserves each relation marker and line style on spokes from one multi-tag hyperedge', async () => {
@@ -1266,15 +1508,14 @@ describe('knowledge browsing journey', () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
-    const edges = await within(graph).findAllByTestId('react-flow-edge');
-    expect(edges).toHaveLength(relationCases.length);
+    await waitFor(() =>
+      expect(lastSnapshot().edges).toHaveLength(relationCases.length),
+    );
 
     const edgeByTag = new Map(
-      edges.map((edge) => [edge.getAttribute('data-target') ?? '', edge]),
+      lastSnapshot().edges.map((edge) => [edge.target, edge]),
     );
-    const sources = new Set(
-      edges.map((edge) => edge.getAttribute('data-source') ?? ''),
-    );
+    const sources = new Set(lastSnapshot().edges.map((edge) => edge.source));
     expect(sources.size).toBe(1);
     const [source] = [...sources];
     expect(source.startsWith('hyperedge:')).toBe(true);
@@ -1285,22 +1526,10 @@ describe('knowledge browsing journey', () => {
       if (!edge) {
         throw new Error(`missing edge for ${relationCase.relation}`);
       }
-      if (relationCase.markerEnd) {
-        expect(edge).toHaveAttribute('data-marker-end', relationCase.markerEnd);
-      } else {
-        expect(edge).not.toHaveAttribute('data-marker-end');
-      }
-      if (relationCase.strokeDasharray) {
-        expect(edge).toHaveAttribute(
-          'data-stroke-dasharray',
-          relationCase.strokeDasharray,
-        );
-      } else {
-        expect(edge).not.toHaveAttribute('data-stroke-dasharray');
-      }
-      expect(edge.getAttribute('data-target-handle')).toMatch(
-        /^target-(left|right|top|bottom)-\d+-\d+$/,
-      );
+      expect(edge.relation).toBe(relationCase.relation);
+      expect(edge.marker).toBe(relationCase.marker);
+      expect(edge.dashed).toBe(relationCase.dashed);
+      expect(edge.composite).toBe(false);
     }
 
     fireEvent.click(
@@ -1319,118 +1548,14 @@ describe('knowledge browsing journey', () => {
 
     renderPage(<KnowledgePage version={null} view="graph" />);
 
-    const graph = await screen.findByRole('region', { name: '资源关系图' });
-    const edge = await within(graph).findByTestId('react-flow-edge');
-    expect(edge.getAttribute('data-source')).toMatch(/^hyperedge:/);
-    expect(edge).toHaveAttribute('data-target', 'tag-22222222');
-    expect(edge).toHaveAttribute(
-      'data-marker-end',
-      'knowledge-edge-marker-dependency-normal',
-    );
-    expect(reactFlowMock.captured.edges[0]).toMatchObject({
-      target: 'tag-22222222',
-      markerEnd: 'knowledge-edge-marker-dependency-normal',
-    });
-  });
-
-  it('assigns paired four-direction handles from hypergraph layout instead of always using left and right', async () => {
-    vi.mocked(api.graph).mockResolvedValue(makeRelationGraph());
-
-    renderPage(<KnowledgePage version={null} view="graph" />);
-
-    const graph = await screen.findByRole('region', { name: '资源关系图' });
-    await waitFor(() =>
-      expect(within(graph).getAllByTestId('react-flow-edge')).toHaveLength(
-        relationCases.length,
-      ),
-    );
-    const edges = within(graph).getAllByTestId('react-flow-edge');
-    const opposite: Record<string, string> = {
-      left: 'right',
-      right: 'left',
-      top: 'bottom',
-      bottom: 'top',
-    };
-    for (const edge of edges) {
-      const sourceHandle = edge.getAttribute('data-source-handle') ?? '';
-      const targetHandle = edge.getAttribute('data-target-handle') ?? '';
-      const sourceMatch = /^source-(left|right|top|bottom)-\d+-\d+$/.exec(
-        sourceHandle,
-      );
-      const targetMatch = /^target-(left|right|top|bottom)-\d+-\d+$/.exec(
-        targetHandle,
-      );
-      expect(sourceMatch).not.toBeNull();
-      expect(targetMatch).not.toBeNull();
-      expect(targetMatch![1]).toBe(opposite[sourceMatch![1]]);
-    }
-    expect(
-      edges.some((edge) =>
-        /^source-(top|bottom)-\d+-\d+$/.test(
-          edge.getAttribute('data-source-handle') ?? '',
-        ),
-      ),
-    ).toBe(true);
-    expect(reactFlowMock.captured.edges).toHaveLength(relationCases.length);
-    for (const edge of reactFlowMock.captured.edges) {
-      expect(edge.sourceHandle).toMatch(
-        /^source-(left|right|top|bottom)-\d+-\d+$/,
-      );
-      expect(edge.targetHandle).toMatch(
-        /^target-(left|right|top|bottom)-\d+-\d+$/,
-      );
-    }
-  });
-
-  it('anchors spokes on the visible boundary of each endpoint node', async () => {
-    const response = makeThreeHyperedgeGraph();
-    vi.mocked(api.graph).mockResolvedValue(response);
-    const titleById = new Map(
-      response.nodes.map((node) => [node.id, node.title]),
-    );
-
-    renderPage(<KnowledgePage version={null} view="graph" />);
-
     await screen.findByRole('region', { name: '资源关系图' });
-    await waitFor(() => expect(reactFlowMock.captured.edges).toHaveLength(7));
-
-    const pattern = /^(source|target)-(left|right|top|bottom)-(\d+)-(\d+)$/;
-    const onBoundary = (
-      handle: string,
-      halfWidth: number,
-      halfHeight: number,
-    ): boolean => {
-      const match = pattern.exec(handle);
-      expect(match).not.toBeNull();
-      const dx = ((Number(match![3]) / 100 - 50) / 50) * halfWidth;
-      const dy = ((Number(match![4]) / 100 - 50) / 50) * halfHeight;
-      return Math.abs(
-        (dx / halfWidth) ** 2 + (dy / halfHeight) ** 2 - 1,
-      ) < 0.02;
-    };
-
-    for (const edge of reactFlowMock.captured.edges) {
-      expect(onBoundary(edge.sourceHandle ?? '', 13, 13)).toBe(true);
-      const title = titleById.get(edge.target) ?? '';
-      const geometry = tagNodeGeometry(title);
-      expect(
-        onBoundary(
-          edge.targetHandle ?? '',
-          geometry.width / 2,
-          geometry.height / 2,
-        ),
-      ).toBe(true);
-
-      const sourceMatch = pattern.exec(edge.sourceHandle ?? '');
-      const targetMatch = pattern.exec(edge.targetHandle ?? '');
-      const opposite: Record<string, string> = {
-        left: 'right',
-        right: 'left',
-        top: 'bottom',
-        bottom: 'top',
-      };
-      expect(targetMatch![2]).toBe(opposite[sourceMatch![2]]);
-    }
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1));
+    expect(lastSnapshot().edges[0]).toMatchObject({
+      source: expect.stringMatching(/^hyperedge:/),
+      target: 'tag-22222222',
+      marker: 'open-arrow',
+      relation: 'Dependency',
+    });
   });
 
   it('caps aggregated spokes at 1600 and keeps the selected hyperedge incident spokes', async () => {
@@ -1439,16 +1564,14 @@ describe('knowledge browsing journey', () => {
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
-    await waitFor(() =>
-      expect(reactFlowMock.captured.edges).toHaveLength(1600),
-    );
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1600));
     expect(within(graph).getByText('隐藏 850 条关联边')).toBeVisible();
 
-    const hyperedgeId = reactFlowMock.captured.nodes.find(
-      (node) => node.variant === 'hyperedge',
+    const hyperedgeId = lastSnapshot().nodes.find(
+      (node) => node.kind === 'hyperedge',
     )!.id;
     const hyperedgeButton = within(graph)
-      .getAllByTestId('react-flow-node')
+      .getAllByTestId('knowledge-graph-node')
       .find((node) => node.getAttribute('data-node-id') === hyperedgeId);
     expect(hyperedgeButton).toBeDefined();
     fireEvent.click(hyperedgeButton!);
@@ -1460,9 +1583,9 @@ describe('knowledge browsing journey', () => {
     expect(
       inspector.querySelector('.knowledge-inspector__summary'),
     ).toHaveTextContent('成员标签 49');
-    expect(reactFlowMock.captured.edges).toHaveLength(1600);
+    await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1600));
     expect(
-      reactFlowMock.captured.edges.filter((edge) => edge.source === hyperedgeId),
+      lastSnapshot().edges.filter((edge) => edge.source === hyperedgeId),
     ).toHaveLength(49);
     expect(within(inspector).getByText(/另隐藏 850 条关联边/)).toBeVisible();
     expect(within(inspector).getByText(/可视窗口未覆盖全部节点/)).toBeVisible();
@@ -1486,7 +1609,7 @@ describe('knowledge browsing journey', () => {
     expect(
       within(graph).getByText('当前窗口没有标签或超边'),
     ).toBeVisible();
-    expect(within(graph).queryAllByTestId('react-flow-node')).toHaveLength(0);
+    expect(within(graph).queryAllByTestId('knowledge-graph-node')).toHaveLength(0);
     expect(
       within(graph).getByRole('button', { name: '继续展开' }),
     ).not.toBeDisabled();
@@ -1496,6 +1619,27 @@ describe('knowledge browsing journey', () => {
     expect(
       within(list).getAllByRole('button', { name: /^打开资源 / }),
     ).toHaveLength(total);
+  });
+
+  it('applies the graph atomically when reduced motion is requested', async () => {
+    const media = {
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    };
+    vi.stubGlobal('matchMedia', vi.fn(() => media));
+
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() => expect(adapterMock.state.applyCalls.length).toBeGreaterThan(0));
+    expect(
+      adapterMock.state.applyCalls[
+        adapterMock.state.applyCalls.length - 1
+      ].options,
+    ).toMatchObject({ instant: true });
   });
 
   it('opens the reader at the top and restores the list scroll on return', async () => {

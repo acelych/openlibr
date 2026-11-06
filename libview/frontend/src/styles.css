@@ -1621,191 +1621,74 @@ code {
   contain: layout paint;
 }
 
-.knowledge-graph .react-flow__viewport {
-  will-change: transform;
+.knowledge-graph__canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
 }
 
-.knowledge-graph .react-flow__edge,
-.knowledge-graph .react-flow__edge-path,
-.knowledge-graph .react-flow__edge-interaction,
-.knowledge-graph .react-flow__edge-textwrapper {
-  pointer-events: none;
-}
-
-.knowledge-graph .react-flow__controls {
+.knowledge-graph__controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
 }
 
-.knowledge-graph .react-flow__controls button {
+.knowledge-graph__controls .button {
   width: 34px;
   height: 34px;
-  color: var(--text-soft);
-  background: var(--surface);
-  border-bottom-color: var(--line);
-}
-
-.knowledge-graph .react-flow__controls button:hover {
-  color: var(--teal-strong);
-  background: var(--teal-soft);
-}
-
-.knowledge-node {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 0;
-  color: #ffffff;
-  text-align: center;
-  background: var(--surface);
-  border: 1.5px solid var(--line-strong);
-  border-radius: 50%;
-  cursor: pointer;
-}
-
-.knowledge-node:hover {
-  border-color: var(--teal-line);
-}
-
-.knowledge-node:focus-visible {
-  outline: 2px solid var(--teal);
-  outline-offset: 2px;
-}
-
-.knowledge-node--fact {
-  border-color: var(--blue);
-}
-
-.knowledge-node--derived {
-  border-color: var(--teal);
-}
-
-.knowledge-node--tag {
-  padding: 6px 14px;
-  border-width: 2px;
-  border-radius: 999px;
-  box-shadow: 0 1px 4px rgba(21, 33, 48, 0.18);
-}
-
-.knowledge-node--tag:hover {
-  border-color: #ffffff;
-}
-
-.knowledge-node--hyperedge {
-  width: 26px;
-  height: 26px;
-  min-height: 26px;
-  flex: 0 0 auto;
-  padding: 0;
-  background: transparent;
   border: 0;
   border-radius: 0;
 }
 
-.knowledge-hyperedge__svg {
-  display: block;
-  overflow: visible;
+.knowledge-graph__controls .button + .button {
+  border-left: 1px solid var(--line);
 }
 
-.knowledge-node--hyperedge.is-selected {
-  outline: 2px solid var(--teal-strong);
-  outline-offset: 2px;
-  border-radius: 50%;
-}
-
-.knowledge-node--hyperedge::before {
+.knowledge-graph__a11y {
   position: absolute;
-  inset: -10px;
-  content: '';
-  border-radius: 50%;
-}
-
-.knowledge-hyperedge__count {
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.knowledge-node__marker {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  margin-top: 4px;
-  background: var(--blue);
-  border-radius: 50%;
-}
-
-.knowledge-node--derived .knowledge-node__marker {
-  width: 9px;
-  height: 9px;
-  margin-top: 3px;
-  background: var(--teal);
-  border-radius: 1px;
-  transform: rotate(45deg);
-}
-
-.knowledge-node--tag .knowledge-node__marker {
-  width: 6px;
-  height: 6px;
-  margin-top: 0;
-  background: var(--violet);
-}
-
-.knowledge-node__body {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.knowledge-node__title {
-  display: -webkit-box;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
   overflow: hidden;
-  max-width: 100%;
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 700;
-  line-height: 1.25;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.knowledge-node__meta {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 9.5px;
-  line-height: 1.2;
-  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.knowledge-node.is-selected {
-  border-color: var(--teal-strong);
-  box-shadow: 0 0 0 2px var(--teal-soft);
-}
-
-.knowledge-node.is-dimmed {
-  opacity: 0.42;
-}
-
-.knowledge-graph .react-flow__handle {
-  cursor: inherit;
-  pointer-events: none;
-}
-
-.knowledge-node__handle {
-  width: 1px !important;
-  height: 1px !important;
-  visibility: hidden !important;
-  min-width: 0;
-  min-height: 0;
-  opacity: 0;
   border: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+}
+
+.knowledge-graph__a11y:focus-within {
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  white-space: normal;
+  clip: auto;
+  clip-path: none;
+}
+
+.knowledge-graph__a11y-node:focus-visible {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 10;
+  width: auto;
+  height: auto;
+  padding: 6px 10px;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--teal);
+  border-radius: var(--radius-sm);
 }
 
 .knowledge-graph--loading {
@@ -1829,15 +1712,23 @@ code {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
-  pointer-events: none;
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .knowledge-minimap {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  width: 168px;
+  height: 112px;
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
+  pointer-events: none;
 }
 
 .knowledge-graph__notice {
@@ -2482,19 +2373,6 @@ code {
 }
 
 @media (max-width: 600px) {
-  .knowledge-node__title {
-    font-size: 11px;
-  }
-
-  .knowledge-hyperedge__count {
-    font-size: 10px;
-  }
-
-  .knowledge-graph .react-flow__edge-text,
-  .knowledge-graph .react-flow__edge-textbg {
-    display: none;
-  }
-
   .knowledge-minimap {
     width: 112px !important;
     height: 76px !important;

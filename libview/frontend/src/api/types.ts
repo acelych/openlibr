@@ -199,6 +199,16 @@ export interface GraphMembership {
   associations: GraphAssociation[];
 }
 
+export interface GraphLayoutTag {
+  id: string;
+  title: string;
+}
+
+export interface GraphLayoutGroup {
+  tagIds: string[];
+  count: number;
+}
+
 export interface GraphLayoutPoint {
   x: number;
   y: number;

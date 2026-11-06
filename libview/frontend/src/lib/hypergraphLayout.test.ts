@@ -88,7 +88,10 @@ describe('tagClusterIndexes', () => {
       link('fact-b', 'tag-5'),
     ];
 
-    const clusters = tagClusterIndexes(nodes, links);
+    const clusters = tagClusterIndexes(
+      nodes,
+      buildExperienceHyperedges(nodes, links),
+    );
     const first = clusters.get('tag-1');
     expect(first).toBeDefined();
     expect(clusters.get('tag-2')).toBe(first);
@@ -98,9 +101,10 @@ describe('tagClusterIndexes', () => {
     expect(clusters.get('tag-5')).toBe(second);
     expect(second).not.toBe(first);
 
+    const reversedNodes = [...nodes].reverse();
     const reversed = tagClusterIndexes(
-      [...nodes].reverse(),
-      [...links].reverse(),
+      reversedNodes,
+      buildExperienceHyperedges(reversedNodes, [...links].reverse()),
     );
     const serialize = (entries: [string, number][]): string[] =>
       entries.map(([id, index]) => `${id}:${index}`).sort();

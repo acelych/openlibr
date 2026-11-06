@@ -141,7 +141,7 @@ def test_install_from_other_directory_handles_spaces_and_builds(checkout):
     assert not (view / "backend/.venv").exists()
 
 
-@pytest.mark.parametrize("flag,message", [("OLD_PYTHON", "Python 3.11"), ("OLD_NODE", "Node.js 20.19")])
+@pytest.mark.parametrize("flag,message", [("OLD_PYTHON", "Python 3.11"), ("OLD_NODE", "Node.js 18, 20, or 22+")])
 def test_unsupported_runtime_stops_before_install(checkout, flag, message):
     result = invoke(checkout, "install.sh", **{flag: "1"})
     assert result.returncode != 0

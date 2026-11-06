@@ -22,6 +22,10 @@ from .monitor import ApiError, MonitorService
 
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _MAX_BODY_BYTES = 1_000_000
+_MAX_LAYOUT_TAGS = 2000
+_MAX_LAYOUT_GROUPS = 20000
+_MAX_LAYOUT_GROUP_TAGS = 2000
+_MAX_LAYOUT_GROUP_COUNT = 1_000_000
 
 
 def _defaultFrontendDist() -> Path:
@@ -202,32 +206,53 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
     @app.post("/api/layout")
     async def graphLayout(request: Request):
         body = await _jsonBody(request)
-        nodes = body.get("nodes")
-        links = body.get("links")
-        if not isinstance(nodes, list) or not isinstance(links, list):
-            raise ApiError(400, "Layout requires nodes and links arrays")
-        if len(nodes) > 2000 or len(links) > 20000:
+        tags = body.get("tags")
+        groups = body.get("groups")
+        if not isinstance(tags, list) or not isinstance(groups, list):
+            raise ApiError(400, "Layout requires tags and groups arrays")
+        if len(tags) > _MAX_LAYOUT_TAGS or len(groups) > _MAX_LAYOUT_GROUPS:
             raise ApiError(413, "Layout graph is too large")
-        for node in nodes:
+        tagIds: set[str] = set()
+        for tag in tags:
             if (
-                not isinstance(node, dict)
-                or not isinstance(node.get("id"), str)
-                or not isinstance(node.get("kind"), str)
-                or not isinstance(node.get("title"), str)
+                not isinstance(tag, dict)
+                or not isinstance(tag.get("id"), str)
+                or not isinstance(tag.get("title"), str)
             ):
-                raise ApiError(400, "Layout node is invalid")
-        for link in links:
+                raise ApiError(400, "Layout tag is invalid")
+            tagId = tag["id"]
+            if tagId in tagIds:
+                raise ApiError(400, "Layout tag ids must be unique")
+            tagIds.add(tagId)
+        for group in groups:
+            if not isinstance(group, dict):
+                raise ApiError(400, "Layout group is invalid")
+            groupTagIds = group.get("tagIds")
+            count = group.get("count")
             if (
-                not isinstance(link, dict)
-                or not isinstance(link.get("source"), str)
-                or not isinstance(link.get("target"), str)
-                or not isinstance(link.get("relation"), str)
-                or not isinstance(link.get("reason"), (str, type(None)))
+                not isinstance(groupTagIds, list)
+                or not groupTagIds
+                or not isinstance(count, int)
+                or isinstance(count, bool)
+                or count < 1
             ):
-                raise ApiError(400, "Layout link is invalid")
+                raise ApiError(400, "Layout group is invalid")
+            if len(groupTagIds) > _MAX_LAYOUT_GROUP_TAGS:
+                raise ApiError(413, "Layout group is too large")
+            seen: set[str] = set()
+            for tagId in groupTagIds:
+                if not isinstance(tagId, str):
+                    raise ApiError(400, "Layout group tag id is invalid")
+                if tagId in seen:
+                    raise ApiError(400, "Layout group tag ids must be unique")
+                if tagId not in tagIds:
+                    raise ApiError(400, "Layout group references an unknown tag")
+                seen.add(tagId)
+            if count > _MAX_LAYOUT_GROUP_COUNT:
+                raise ApiError(413, "Layout group count is too large")
         return {
             "positions": await run_in_threadpool(
-                app.state.layout.positions, nodes, links
+                app.state.layout.positions, tags, groups
             )
         }
 

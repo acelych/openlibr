@@ -1,20 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
-  Background,
-  BackgroundVariant,
-  Controls,
-  Handle,
-  MiniMap,
-  Position,
-  ReactFlow,
-  type Edge,
-  type MiniMapNodeProps,
-  type Node,
-  type NodeProps,
-  type ReactFlowInstance,
-  type Viewport,
-} from '@xyflow/react';
-import {
   ArrowLeft,
   BookOpen,
   ChevronRight,
@@ -29,13 +14,11 @@ import {
 } from 'lucide-react';
 import {
   useCallback,
-  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
   api,
@@ -52,9 +35,14 @@ import type {
   GraphLink,
   GraphMembership,
   GraphNode,
+  GraphResponse,
   ResourceKind,
 } from '../api/types';
 import { Chip } from '../components/Chip';
+import {
+  KnowledgeGraph,
+  type KnowledgeGraphCenterRequest,
+} from '../components/KnowledgeGraph';
 import { KnowledgeEdgeMarkers } from '../components/KnowledgeEdgeMarkers';
 import { PageHeader } from '../components/Panel';
 import { ResourceView } from '../components/ResourceView';
@@ -70,16 +58,19 @@ import { useMonitor } from '../hooks/useMonitor';
 import { formatDateTime, shortId } from '../lib/format';
 import {
   buildExperienceHyperedges,
-  initialHypergraphViewport,
   selectHypergraphWindow,
-  shapeEndpoint,
-  tagClusterColor,
   tagClusterIndexes,
-  tagNodeGeometry,
   type ExperienceHyperedge,
   type HyperedgeEntry,
   type LayoutPoint,
 } from '../lib/hypergraphLayout';
+import {
+  buildKnowledgeGraphSnapshot,
+  buildSpokes,
+  selectVisibleSpokes,
+  type Spoke,
+} from '../lib/knowledgeGraphModel';
+import type { KnowledgeGraphViewport } from '../lib/cytoscapeAdapter';
 import {
   RELATION_KINDS,
   relationLabel,
@@ -93,342 +84,29 @@ import {
 } from '../lib/status';
 import './LibraryPages.css';
 
-type PortSide = 'left' | 'right' | 'top' | 'bottom';
-
-interface KnowledgePort {
-  id: string;
-  type: 'source' | 'target';
-  side: PortSide;
-  x: number;
-  y: number;
-}
-
-interface TagNodeData extends Record<string, unknown> {
-  variant: 'tag';
-  title: string;
-  kind: 'tag';
-  width: number;
-  height: number;
-  color: string;
-  dimmed: boolean;
-  ports: KnowledgePort[];
-  onSelect: (id: string) => void;
-}
-
-interface HyperedgeNodeData extends Record<string, unknown> {
-  variant: 'hyperedge';
-  title: string;
-  count: number;
-  tagCount: number;
-  dimmed: boolean;
-  ports: KnowledgePort[];
-  onSelect: (id: string) => void;
-}
-
-type KnowledgeNodeData = TagNodeData | HyperedgeNodeData;
-
-type KnowledgeNode = Node<KnowledgeNodeData, 'knowledge'>;
-
 type BrowseMode = 'list' | 'graph';
 
 const GRAPH_NODE_BUDGET = 400;
 const GRAPH_EDGE_BUDGET = 1600;
-const MINIMAP_STYLE = { width: 168, height: 112 };
 
-function minimapNodeColor(node: Node): string {
-  const data = node.data as { variant?: string; color?: string };
-  return data.variant === 'tag' ? data.color ?? '#0f766e' : '#8c8c8c';
-}
-
-function MiniMapDot({
-  x,
-  y,
-  width,
-  height,
-  color,
-}: MiniMapNodeProps): JSX.Element {
-  const fill = color ?? '#8c8c8c';
+function isAbortError(error: unknown): boolean {
   return (
-    <circle
-      cx={x + width / 2}
-      cy={y + height / 2}
-      r={Math.max(width, height) / 2}
-      fill={fill}
-      stroke={fill}
-      strokeWidth={6}
-      vectorEffect="non-scaling-stroke"
-      opacity={0.9}
-    />
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'AbortError'
   );
 }
 
-const KnowledgeNodeView = memo(function KnowledgeNodeView({
-  id,
-  data,
-  selected,
-}: NodeProps<KnowledgeNode>): JSX.Element {
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      event.stopPropagation();
-      data.onSelect(id);
-    }
-  };
-  const isHyperedge = data.variant === 'hyperedge';
-  const ariaLabel = isHyperedge
-    ? `超边：${data.count} 个经验，${data.tagCount} 个标签。回车或空格选择。`
-    : `标签：${data.title}。回车或空格选择，双击阅读资源。`;
-  const tagStyle = isHyperedge
-    ? undefined
-    : {
-        width: data.width,
-        height: data.height,
-        backgroundColor: data.color,
-        borderColor: data.color,
-      };
-  return (
-    <div
-      className={[
-        'knowledge-node',
-        `knowledge-node--${data.variant}`,
-        selected ? 'is-selected' : '',
-        data.dimmed ? 'is-dimmed' : '',
-      ]
-        .filter(Boolean)
-        .join(' ')}
-      style={tagStyle}
-      role="button"
-      tabIndex={0}
-      aria-label={ariaLabel}
-      aria-current={selected ? 'true' : undefined}
-      onKeyDown={handleKeyDown}
-      title={
-        isHyperedge
-          ? `超边：${data.count} 个经验，${data.tagCount} 个标签`
-          : data.title
-      }
-    >
-      {isHyperedge ? (
-        <svg
-          className="knowledge-hyperedge__svg"
-          viewBox="0 0 26 26"
-          width={26}
-          height={26}
-          aria-hidden="true"
-        >
-          <circle
-            cx={13}
-            cy={13}
-            r={12}
-            fill="#8c8c8c"
-            stroke="#ffffff"
-            strokeWidth={2}
-          />
-          <text
-            x={13}
-            y={13.5}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fill="#ffffff"
-            fontSize={11}
-            fontWeight={700}
-          >
-            {data.count}
-          </text>
-        </svg>
-      ) : (
-        <span className="knowledge-node__title" title={data.title}>
-          {data.title}
-        </span>
-      )}
-      {data.ports.map((port) => (
-        <Handle
-          key={port.id}
-          id={port.id}
-          type={port.type}
-          position={
-            port.side === 'left'
-              ? Position.Left
-              : port.side === 'right'
-                ? Position.Right
-                : port.side === 'top'
-                  ? Position.Top
-                  : Position.Bottom
-          }
-          style={{
-            left: `${port.x}%`,
-            top: `${port.y}%`,
-            transform: 'translate(-50%, -50%)',
-          }}
-          className="knowledge-node__handle"
-          isConnectable={false}
-        />
-      ))}
-    </div>
-  );
-});
-
-const nodeTypes = { knowledge: KnowledgeNodeView };
-
-interface EdgeRenderData {
-  edges: Edge[];
-  portsByNode: Map<string, KnowledgePort[]>;
-}
-
-interface Spoke {
-  id: string;
-  hyperedgeId: string;
-  tagId: string;
-  relation: string | null;
-  count: number;
-  composite: boolean;
-}
-
-function buildSpokes(hyperedges: readonly ExperienceHyperedge[]): Spoke[] {
-  const spokes: Spoke[] = [];
-  for (const hyperedge of hyperedges) {
-    const composite = hyperedge.count > 1;
-    for (const tagId of hyperedge.tagIds) {
-      const entries = hyperedge.entries.filter(
-        (entry) => entry.tagId === tagId,
-      );
-      const relations = new Set(entries.map((entry) => entry.relation));
-      const single = relations.size === 1 ? [...relations][0] : null;
-      spokes.push({
-        id: `spoke:${hyperedge.id}->${tagId}`,
-        hyperedgeId: hyperedge.id,
-        tagId,
-        relation: composite ? null : single,
-        count: hyperedge.count,
-        composite,
-      });
-    }
-  }
-  spokes.sort((left, right) =>
-    left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
-  );
-  return spokes;
-}
-
-function spokeWidth(
-  count: number,
-  highlighted: boolean,
-  composite: boolean,
-): number {
-  const base = composite
-    ? Math.min(7, 2 + 1.1 * Math.log2(Math.max(2, count)))
-    : 1.3;
-  return highlighted ? Math.min(7, base + 1.2) : base;
-}
-
-function buildSpokeEdges(
-  spokes: readonly Spoke[],
-  positions: ReadonlyMap<string, LayoutPoint>,
-  extents: ReadonlyMap<string, { x: number; y: number }>,
-  selectedId: string | null,
-  highlightedSpokeIds: ReadonlySet<string>,
-): EdgeRenderData {
-  const edges: Edge[] = [];
-  const portsByNode = new Map<string, KnowledgePort[]>();
-  const portIds = new Map<string, string>();
-  const handles = new Map<string, { source: string; target: string }>();
-
-  const portFor = (
-    nodeId: string,
-    type: 'source' | 'target',
-    endpoint: { side: PortSide; x: number; y: number },
-  ): string => {
-    const x = Math.round(endpoint.x * 100) / 100;
-    const y = Math.round(endpoint.y * 100) / 100;
-    const key = `${nodeId}|${type}|${endpoint.side}|${x}|${y}`;
-    const existing = portIds.get(key);
-    if (existing) {
-      return existing;
-    }
-    const id = `${type}-${endpoint.side}-${Math.round(x * 100)}-${Math.round(y * 100)}`;
-    portIds.set(key, id);
-    const ports = portsByNode.get(nodeId) ?? [];
-    ports.push({ id, type, side: endpoint.side, x, y });
-    portsByNode.set(nodeId, ports);
-    return id;
-  };
-
-  for (const spoke of spokes) {
-    const sourcePoint = positions.get(spoke.hyperedgeId);
-    const targetPoint = positions.get(spoke.tagId);
-    if (!sourcePoint || !targetPoint) {
-      continue;
-    }
-    const sourceExtent = extents.get(spoke.hyperedgeId) ?? { x: 13, y: 13 };
-    const targetExtent = extents.get(spoke.tagId) ?? { x: 13, y: 13 };
-    const sourceEndpoint = shapeEndpoint(
-      targetPoint.x - sourcePoint.x,
-      targetPoint.y - sourcePoint.y,
-      sourceExtent.x,
-      sourceExtent.y,
-    );
-    const targetEndpoint = shapeEndpoint(
-      sourcePoint.x - targetPoint.x,
-      sourcePoint.y - targetPoint.y,
-      targetExtent.x,
-      targetExtent.y,
-    );
-    handles.set(spoke.id, {
-      source: portFor(spoke.hyperedgeId, 'source', sourceEndpoint),
-      target: portFor(spoke.tagId, 'target', targetEndpoint),
-    });
-  }
-
-  for (const spoke of spokes) {
-    const highlighted = Boolean(
-      selectedId && highlightedSpokeIds.has(spoke.id),
-    );
-    const visual = spoke.composite
-      ? null
-      : relationVisual(spoke.relation);
-    const edgeHandles = handles.get(spoke.id);
-    if (!edgeHandles) {
-      continue;
-    }
-    edges.push({
-      id: spoke.id,
-      source: spoke.hyperedgeId,
-      target: spoke.tagId,
-      sourceHandle: edgeHandles.source,
-      targetHandle: edgeHandles.target,
-      type: 'straight',
-      animated: false,
-      markerEnd: !visual
-        ? undefined
-        : highlighted
-          ? visual.activeMarkerId ?? undefined
-          : visual.markerId ?? undefined,
-      label: highlighted && visual ? visual.label : undefined,
-      labelStyle: highlighted
-        ? {
-            fill: 'var(--teal-strong)',
-            fontSize: 10,
-            fontWeight: 600,
-          }
-        : undefined,
-      labelBgStyle: highlighted
-        ? { fill: 'var(--surface)', fillOpacity: 0.94 }
-        : undefined,
-      labelBgPadding: highlighted ? [4, 2] : undefined,
-      labelBgBorderRadius: highlighted ? 4 : undefined,
-      style: {
-        stroke: highlighted ? 'var(--teal-strong)' : 'var(--line-strong)',
-        strokeWidth: spokeWidth(
-          spoke.count,
-          highlighted,
-          spoke.composite,
-        ),
-        strokeDasharray: visual?.dashed ? '5 4' : undefined,
-        opacity: selectedId ? (highlighted ? 1 : 0.18) : 0.72,
-      },
-    });
-  }
-  return { edges, portsByNode };
+interface RenderedGraph {
+  key: string;
+  scope: string;
+  positions: Map<string, LayoutPoint>;
+  tags: GraphNode[];
+  hyperedges: ExperienceHyperedge[];
+  spokes: Spoke[];
+  clusterIndexes: Map<string, number>;
+  clusterCount: number;
 }
 
 function dedupeGraph(
@@ -512,53 +190,8 @@ function buildMembershipGraph(
   };
 }
 
-function buildVisibleLayoutGraph(
-  tags: readonly GraphNode[],
-  hyperedges: readonly ExperienceHyperedge[],
-  nodeById: ReadonlyMap<string, GraphNode>,
-): MembershipGraph {
-  const nodeMap = new Map<string, GraphNode>();
-  for (const tag of tags) {
-    nodeMap.set(tag.id, tag);
-  }
-  const linkMap = new Map<string, GraphLink>();
-  for (const hyperedge of hyperedges) {
-    for (const experienceId of hyperedge.experienceIds) {
-      if (!nodeMap.has(experienceId)) {
-        nodeMap.set(
-          experienceId,
-          nodeById.get(experienceId) ?? {
-            id: experienceId,
-            kind: 'fact',
-            title: experienceId,
-          },
-        );
-      }
-    }
-    for (const entry of hyperedge.entries) {
-      const link: GraphLink = {
-        source: entry.experienceId,
-        target: entry.tagId,
-        relation: entry.relation,
-        reason: entry.reason,
-      };
-      const key = `${link.source}->${link.target}:${link.relation}:${link.reason ?? ''}`;
-      if (!linkMap.has(key)) {
-        linkMap.set(key, link);
-      }
-    }
-  }
-  return {
-    nodes: [...nodeMap.values()].sort((left, right) =>
-      left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
-    ),
-    links: [...linkMap.values()].sort((left, right) => {
-      const leftKey = `${left.source}->${left.target}:${left.relation}:${left.reason ?? ''}`;
-      const rightKey = `${right.source}->${right.target}:${right.relation}:${right.reason ?? ''}`;
-      return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-    }),
-  };
-}
+const EMPTY_MEMBERSHIP_GRAPH: MembershipGraph = { nodes: [], links: [] };
+const EMPTY_GRAPH_PAGES: GraphResponse[] = [];
 
 function hashLayoutSignature(
   graphKey: string,
@@ -577,16 +210,14 @@ function hashLayoutSignature(
   feed(graphKey);
   feed(`|t${tags.length}|h${hyperedges.length}`);
   for (const tag of tags) {
-    feed(`|t${tag.id.length}:${tag.id}`);
+    feed(`|t${tag.id.length}:${tag.id}:${tag.title.length}:${tag.title}`);
   }
   for (const hyperedge of hyperedges) {
     feed(
-      `|h${hyperedge.id.length}:${hyperedge.id}:${hyperedge.count}:${hyperedge.tagIds.length}:${hyperedge.entries.length}`,
+      `|h${hyperedge.id.length}:${hyperedge.id}:${hyperedge.count}:${hyperedge.tagIds.length}`,
     );
-    for (const entry of hyperedge.entries) {
-      feed(
-        `|e${entry.experienceId.length}:${entry.experienceId}:${entry.tagId.length}:${entry.tagId}:${entry.relation.length}:${entry.relation}:${entry.reason?.length ?? -1}:${entry.reason ?? ''}`,
-      );
+    for (const tagId of hyperedge.tagIds) {
+      feed(`|g${tagId.length}:${tagId}`);
     }
   }
   return `${first.toString(16)}-${second.toString(16)}-${tags.length}-${hyperedges.length}`;
@@ -621,13 +252,16 @@ export function KnowledgePage({
   const [focus, setFocus] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<
-    KnowledgeNode,
-    Edge
-  > | null>(null);
-  const [viewport, setViewport] = useState<Viewport | null>(null);
-  const [readyLayoutKey, setReadyLayoutKey] = useState<string | null>(null);
-  const [viewResetToken, setViewResetToken] = useState(0);
+  const [committedGraph, setCommittedGraph] = useState<RenderedGraph | null>(
+    null,
+  );
+  const [centerRequest, setCenterRequest] =
+    useState<KnowledgeGraphCenterRequest>({
+      token: 0,
+      nodeId: null,
+      layoutKey: null,
+    });
+  const [layoutRetryToken, setLayoutRetryToken] = useState(0);
   const source = version ? versionToken(version) : sourceToken({ snapshot });
   const graphKey = `${source}|${focus ?? 'all'}`;
   const previousSource = useRef(source);
@@ -643,8 +277,11 @@ export function KnowledgePage({
     key: string;
     message: string;
   } | null>(null);
-  const activePositions = useRef(new Map<string, LayoutPoint>());
-  const graphContainerRef = useRef<HTMLDivElement | null>(null);
+  const refreshPendingRef = useRef(false);
+  const refreshStartedDataAtRef = useRef<number | null>(null);
+  const previousModeRef = useRef<BrowseMode>(mode);
+  const graphViewportRef = useRef<KnowledgeGraphViewport | null>(null);
+  const restoreGraphViewportRef = useRef(false);
 
   useEffect(() => {
     if (previousSource.current === source) {
@@ -656,7 +293,6 @@ export function KnowledgePage({
     setSelectedId(null);
     setFocus(null);
     setSearch('');
-    setViewport(null);
   }, [source]);
 
   useLayoutEffect(() => {
@@ -664,6 +300,8 @@ export function KnowledgePage({
     setMode(next);
     if (next === 'list') {
       setFocus(null);
+      graphViewportRef.current = null;
+      restoreGraphViewportRef.current = false;
     }
   }, [view]);
 
@@ -679,38 +317,50 @@ export function KnowledgePage({
     if (previous !== null) {
       window.scrollTo(0, restoreBrowseScroll.current ? browseScroll.current : 0);
       restoreBrowseScroll.current = false;
+      restoreGraphViewportRef.current = false;
     }
   }, [readerId]);
 
   useEffect(() => {
-    setViewport(null);
-  }, [focus]);
+    if (previousModeRef.current === 'list' && mode === 'graph') {
+      setCenterRequest((current) => ({
+        token: current.token + 1,
+        nodeId: null,
+        layoutKey: null,
+      }));
+    }
+    previousModeRef.current = mode;
+  }, [mode]);
 
   const openReader = useCallback((id: string): void => {
     browseScroll.current = window.scrollY;
     restoreBrowseScroll.current = true;
+    restoreGraphViewportRef.current = mode === 'graph';
     setReaderId(id);
-  }, []);
+  }, [mode]);
 
   const selectNode = useCallback(
     (id: string, center = false): void => {
       setSelectedId(id);
-      if (!center || !flowInstance) {
-        return;
-      }
-      const point = activePositions.current.get(id);
-      if (point) {
-        flowInstance.setCenter(point.x, point.y, { zoom: 1.1, duration: 0 });
+      if (center) {
+        setCenterRequest((current) => ({
+          token: current.token + 1,
+          nodeId: id,
+          layoutKey: null,
+        }));
       }
     },
-    [flowInstance],
+    [],
   );
+
+  const handlePaneClick = useCallback((): void => {
+    setSelectedId(null);
+  }, []);
 
   const focusNode = useCallback(
     (id: string): void => {
       setFocus(id);
       setMode('graph');
-      setViewport(null);
       navigate('knowledge', {
         version: version || null,
         view: 'graph',
@@ -779,15 +429,18 @@ export function KnowledgePage({
     retry: 1,
   });
 
-  const pages = graphQuery.data?.pages ?? [];
+  const pages = graphQuery.data?.pages ?? EMPTY_GRAPH_PAGES;
   const firstPage = pages[0];
   const { nodes, memberships } = useMemo(
     () => dedupeGraph(pages),
     [pages],
   );
   const membershipGraph = useMemo(
-    () => buildMembershipGraph(nodes, memberships),
-    [nodes, memberships],
+    () =>
+      mode === 'graph'
+        ? buildMembershipGraph(nodes, memberships)
+        : EMPTY_MEMBERSHIP_GRAPH,
+    [memberships, mode, nodes],
   );
   const graphNodeById = useMemo(
     () => new Map(membershipGraph.nodes.map((node) => [node.id, node])),
@@ -837,16 +490,21 @@ export function KnowledgePage({
   );
   const untaggedExperienceCount = useMemo(
     () =>
-      memberships.filter(
-        (membership) => membership.associations.length === 0,
-      ).length,
-    [memberships],
+      mode === 'graph'
+        ? memberships.filter(
+            (membership) => membership.associations.length === 0,
+          ).length
+        : 0,
+    [memberships, mode],
   );
   const hyperedgeExperienceCount = useMemo(
     () => hyperedges.reduce((total, hyperedge) => total + hyperedge.count, 0),
     [hyperedges],
   );
-  const allSpokes = useMemo(() => buildSpokes(hyperedges), [hyperedges]);
+  const allSpokes = useMemo(
+    () => committedGraph?.spokes ?? [],
+    [committedGraph],
+  );
   const selectedHyperedge = selectedId
     ? hyperedgeById.get(selectedId) ?? null
     : null;
@@ -854,6 +512,21 @@ export function KnowledgePage({
     selectedId && !selectedHyperedge && visibleTagIds.has(selectedId)
       ? graphNodeById.get(selectedId) ?? null
       : null;
+  const selectedHyperedgeEntries = useMemo(() => {
+    const byExperience = new Map<string, HyperedgeEntry[]>();
+    if (!selectedHyperedge) {
+      return byExperience;
+    }
+    for (const entry of selectedHyperedge.entries) {
+      const entries = byExperience.get(entry.experienceId);
+      if (entries) {
+        entries.push(entry);
+      } else {
+        byExperience.set(entry.experienceId, [entry]);
+      }
+    }
+    return byExperience;
+  }, [selectedHyperedge]);
   useEffect(() => {
     if (!selectedId) {
       return;
@@ -904,33 +577,16 @@ export function KnowledgePage({
     }
     return ids;
   }, [allSpokes, selectedHyperedge, selectedTagNode]);
-  const graphSpokes = useMemo(() => {
-    if (allSpokes.length <= GRAPH_EDGE_BUDGET) {
-      return allSpokes;
-    }
-    if (!selectedId) {
-      return allSpokes.slice(0, GRAPH_EDGE_BUDGET);
-    }
-    const incident = allSpokes.filter(
-      (spoke) =>
-        (selectedHyperedge !== null &&
-          spoke.hyperedgeId === selectedHyperedge.id) ||
-        (selectedTagNode !== null && spoke.tagId === selectedTagNode.id),
-    );
-    const incidentIds = new Set(incident.map((spoke) => spoke.id));
-    const remaining = allSpokes.filter(
-      (spoke) => !incidentIds.has(spoke.id),
-    );
-    return [...incident, ...remaining].slice(0, GRAPH_EDGE_BUDGET);
-  }, [
-    allSpokes,
-    selectedId,
-    selectedHyperedge,
-    selectedTagNode,
-  ]);
-  const layoutGraph = useMemo(
-    () => buildVisibleLayoutGraph(tagNodes, hyperedges, graphNodeById),
-    [tagNodes, hyperedges, graphNodeById],
+  const layoutTags = useMemo(
+    () => tagNodes.map((node) => ({ id: node.id, title: node.title })),
+    [tagNodes],
+  );
+  const layoutGroups = useMemo(
+    () => hyperedges.map((hyperedge) => ({
+      tagIds: hyperedge.tagIds,
+      count: hyperedge.count,
+    })),
+    [hyperedges],
   );
   const layoutKey = useMemo(
     () => hashLayoutSignature(graphKey, tagNodes, hyperedges),
@@ -940,12 +596,22 @@ export function KnowledgePage({
     if (mode !== 'graph') {
       return;
     }
-    if (layoutGraph.nodes.length === 0) {
+    if (layoutTags.length === 0) {
+      const empty = new Map<string, LayoutPoint>();
+      setLayoutState((current) =>
+        current?.key === layoutKey && current.positions.size === 0
+          ? current
+          : { key: layoutKey, positions: empty },
+      );
+      setLayoutError((current) =>
+        current?.key === layoutKey ? null : current,
+      );
+      refreshPendingRef.current = false;
+      refreshStartedDataAtRef.current = null;
       return;
     }
     const cached = layoutCache.current.get(layoutKey);
     if (cached) {
-      activePositions.current = cached;
       setLayoutState((current) =>
         current?.key === layoutKey && current.positions === cached
           ? current
@@ -971,7 +637,6 @@ export function KnowledgePage({
           layoutCache.current.delete(oldest);
         }
       }
-      activePositions.current = next;
       setLayoutState({ key: layoutKey, positions: next });
       setLayoutError((current) =>
         current?.key === layoutKey ? null : current,
@@ -982,11 +647,13 @@ export function KnowledgePage({
       if (cancelled) {
         return;
       }
+      refreshPendingRef.current = false;
+      refreshStartedDataAtRef.current = null;
       setLayoutError({ key: layoutKey, message });
     };
 
     void api
-      .layout(layoutGraph.nodes, layoutGraph.links, controller.signal)
+      .layout(layoutTags, layoutGroups, controller.signal)
       .then((response) => {
         commit(new Map(response.positions));
       })
@@ -994,7 +661,7 @@ export function KnowledgePage({
         if (cancelled) {
           return;
         }
-        if (error instanceof DOMException && error.name === 'AbortError') {
+        if (isAbortError(error)) {
           return;
         }
         fail(errorMessage(error));
@@ -1004,80 +671,130 @@ export function KnowledgePage({
       cancelled = true;
       controller.abort();
     };
-  }, [layoutGraph.links, layoutGraph.nodes, layoutKey, mode]);
+  }, [
+    layoutGroups,
+    layoutKey,
+    layoutRetryToken,
+    layoutTags,
+    mode,
+  ]);
   const positions =
     layoutState?.key === layoutKey ? layoutState.positions : null;
   const layoutErrorMessage =
     layoutError?.key === layoutKey ? layoutError.message : null;
-  const tagIds = useMemo(() => tagNodes.map((node) => node.id), [tagNodes]);
-  const tagWidths = useMemo(
-    () => tagNodes.map((node) => tagNodeGeometry(node.title).width),
-    [tagNodes],
-  );
-  const graphReady = readyLayoutKey === layoutKey;
-  useLayoutEffect(() => {
-    if (mode !== 'graph' || !positions || !flowInstance) {
+  const graphPending = mode === 'graph' && positions === null;
+
+  useEffect(() => {
+    if (mode !== 'graph' || !positions) {
       return;
     }
-    const container = graphContainerRef.current;
-    if (!container) {
-      return;
-    }
-    let width = 0;
-    let height = 0;
-    const apply = (): void => {
-      const nextWidth = container.clientWidth;
-      const nextHeight = container.clientHeight;
-      if (nextWidth <= 0 || nextHeight <= 0) {
-        return;
-      }
-      if (nextWidth === width && nextHeight === height) {
-        return;
-      }
-      width = nextWidth;
-      height = nextHeight;
-      const next = initialHypergraphViewport(
-        positions,
-        tagIds,
-        tagWidths,
-        nextWidth,
-        nextHeight,
-      );
-      flowInstance.setViewport(next, { duration: 0 });
-      setViewport(next);
-      setReadyLayoutKey(layoutKey);
-    };
-    const observer =
-      typeof ResizeObserver === 'function'
-        ? new ResizeObserver(apply)
-        : null;
-    observer?.observe(container);
-    window.addEventListener('resize', apply);
-    apply();
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', apply);
-    };
-  }, [
-    flowInstance,
-    layoutKey,
-    mode,
-    positions,
-    tagIds,
-    tagWidths,
-    viewResetToken,
-  ]);
-  const clusterIndexes = useMemo(
-    () => tagClusterIndexes(layoutGraph.nodes, layoutGraph.links),
-    [layoutGraph.nodes, layoutGraph.links],
-  );
-  const clusterCount = useMemo(() => {
+    const clusters = tagClusterIndexes(tagNodes, hyperedges);
     let highest = 0;
-    for (const index of clusterIndexes.values()) {
+    for (const index of clusters.values()) {
       highest = Math.max(highest, index + 1);
     }
-    return highest;
-  }, [clusterIndexes]);
+    setCommittedGraph((current) => {
+      if (
+        current &&
+        current.key === layoutKey &&
+        current.positions === positions &&
+        current.scope === graphKey &&
+        current.tags === tagNodes &&
+        current.hyperedges === hyperedges
+      ) {
+        return current;
+      }
+      return {
+        key: layoutKey,
+        scope: graphKey,
+        positions,
+        tags: tagNodes,
+        hyperedges,
+        spokes: buildSpokes(hyperedges),
+        clusterIndexes: clusters,
+        clusterCount: highest,
+      };
+    });
+  }, [graphKey, hyperedges, layoutKey, mode, positions, tagNodes]);
+
+  const graphSpokes = useMemo(
+    () =>
+      selectVisibleSpokes(
+        allSpokes,
+        GRAPH_EDGE_BUDGET,
+        selectedId,
+        selectedHyperedge,
+        selectedTagNode?.id ?? null,
+      ),
+    [allSpokes, selectedId, selectedHyperedge, selectedTagNode],
+  );
+
+  const graphSnapshot = useMemo(
+    () =>
+      committedGraph
+        ? buildKnowledgeGraphSnapshot(
+            committedGraph.key,
+            committedGraph,
+            graphSpokes,
+            {
+              selectedId,
+              highlightedTagIds,
+              highlightedHyperedgeIds,
+              highlightedSpokeIds,
+            },
+          )
+        : null,
+    [
+      committedGraph,
+      graphSpokes,
+      highlightedHyperedgeIds,
+      highlightedSpokeIds,
+      highlightedTagIds,
+      selectedId,
+    ],
+  );
+
+  useEffect(() => {
+    if (!refreshPendingRef.current) {
+      return;
+    }
+    if (graphQuery.isFetching) {
+      return;
+    }
+    const startedAt = refreshStartedDataAtRef.current;
+    if (graphQuery.isError) {
+      refreshPendingRef.current = false;
+      refreshStartedDataAtRef.current = null;
+      return;
+    }
+    if (
+      startedAt === null ||
+      graphQuery.dataUpdatedAt <= startedAt ||
+      graphPending ||
+      committedGraph?.key !== layoutKey
+    ) {
+      return;
+    }
+    refreshPendingRef.current = false;
+    refreshStartedDataAtRef.current = null;
+    if (layoutErrorMessage) {
+      return;
+    }
+    setCenterRequest((current) => ({
+      token: current.token + 1,
+      nodeId: null,
+      layoutKey,
+    }));
+  }, [
+    graphPending,
+    graphQuery.dataUpdatedAt,
+    graphQuery.isError,
+    graphQuery.isFetching,
+    layoutErrorMessage,
+    layoutKey,
+    committedGraph,
+  ]);
+
   const selectedRelations = useMemo(() => {
     if (!selectedTagNode) {
       return [];
@@ -1103,105 +820,21 @@ export function KnowledgePage({
   const truncated = nodes.length < total || Boolean(graphQuery.hasNextPage);
   const hiddenVisualNodeCount = visibleWindow.hiddenNodeCount;
   const graphTruncated = truncated;
-  const hiddenGraphEdgeCount = allSpokes.length - graphSpokes.length;
+  const currentSpokeIds = useMemo(
+    () => new Set(allSpokes.map((spoke) => spoke.id)),
+    [allSpokes],
+  );
+  const visibleCurrentSpokeCount = graphSpokes.reduce(
+    (count, spoke) => (currentSpokeIds.has(spoke.id) ? count + 1 : count),
+    0,
+  );
+  const hiddenGraphEdgeCount = Math.max(
+    0,
+    allSpokes.length - visibleCurrentSpokeCount,
+  );
   const graphIncomplete =
     graphTruncated || hiddenVisualNodeCount > 0 || hiddenGraphEdgeCount > 0;
   const graphBudgetReached = hiddenVisualNodeCount > 0;
-  const nodeExtents = useMemo(() => {
-    const extents = new Map<string, { x: number; y: number }>();
-    for (const node of tagNodes) {
-      const geometry = tagNodeGeometry(node.title);
-      extents.set(node.id, {
-        x: geometry.width / 2,
-        y: geometry.height / 2,
-      });
-    }
-    for (const hyperedge of hyperedges) {
-      extents.set(hyperedge.id, { x: 13, y: 13 });
-    }
-    return extents;
-  }, [tagNodes, hyperedges]);
-  const edgeRenderData = useMemo(
-    () =>
-      buildSpokeEdges(
-        graphSpokes,
-        positions ?? new Map<string, LayoutPoint>(),
-        nodeExtents,
-        selectedId,
-        highlightedSpokeIds,
-      ),
-    [graphSpokes, positions, nodeExtents, selectedId, highlightedSpokeIds],
-  );
-  const flowNodes = useMemo<KnowledgeNode[]>(() => {
-    const points = positions ?? new Map<string, LayoutPoint>();
-    const nextNodes: KnowledgeNode[] = [];
-    for (const node of tagNodes) {
-      const isSelected = node.id === selectedId;
-      const geometry = tagNodeGeometry(node.title);
-      nextNodes.push({
-        id: node.id,
-        type: 'knowledge' as const,
-        position: points.get(node.id) ?? { x: 0, y: 0 },
-        width: geometry.width,
-        height: geometry.height,
-        selected: isSelected,
-        draggable: false,
-        connectable: false,
-        data: {
-          variant: 'tag',
-          title: node.title,
-          kind: 'tag',
-          width: geometry.width,
-          height: geometry.height,
-          color: tagClusterColor(
-            clusterIndexes.get(node.id) ?? 0,
-            clusterCount,
-          ),
-          dimmed:
-            Boolean(selectedId) && !highlightedTagIds.has(node.id),
-          ports: edgeRenderData.portsByNode.get(node.id) ?? [],
-          onSelect: (id: string) => selectNode(id),
-        },
-      });
-    }
-    for (const hyperedge of hyperedges) {
-      const isSelected = hyperedge.id === selectedId;
-      nextNodes.push({
-        id: hyperedge.id,
-        type: 'knowledge' as const,
-        position: points.get(hyperedge.id) ?? { x: 0, y: 0 },
-        width: 26,
-        height: 26,
-        selected: isSelected,
-        draggable: false,
-        connectable: false,
-        data: {
-          variant: 'hyperedge',
-          title: `超边 · ${hyperedge.count} 个经验`,
-          count: hyperedge.count,
-          tagCount: hyperedge.tagIds.length,
-          dimmed:
-            Boolean(selectedId) && !highlightedHyperedgeIds.has(hyperedge.id),
-          ports: edgeRenderData.portsByNode.get(hyperedge.id) ?? [],
-          onSelect: (id: string) => selectNode(id),
-        },
-      });
-    }
-    return nextNodes;
-  }, [
-    tagNodes,
-    hyperedges,
-    positions,
-    selectedId,
-    highlightedTagIds,
-    highlightedHyperedgeIds,
-    clusterIndexes,
-    clusterCount,
-    edgeRenderData.portsByNode,
-    selectNode,
-  ]);
-  const flowEdges = edgeRenderData.edges;
-
   const searchTerm = search.trim().toLowerCase();
   const searchResults = useMemo(() => {
     if (!searchTerm) {
@@ -1312,7 +945,8 @@ export function KnowledgePage({
     setSelectedId(null);
     if (next === 'list') {
       setFocus(null);
-      setViewport(null);
+      graphViewportRef.current = null;
+      restoreGraphViewportRef.current = false;
     }
     navigate('knowledge', {
       version: version || null,
@@ -1321,10 +955,10 @@ export function KnowledgePage({
   };
 
   const refreshGraph = (): void => {
+    refreshPendingRef.current = true;
+    refreshStartedDataAtRef.current = graphQuery.dataUpdatedAt;
     setSelectedId(null);
-    setViewport(null);
-    setReadyLayoutKey(null);
-    setViewResetToken((value) => value + 1);
+    setLayoutRetryToken((value) => value + 1);
     void (version || snapshot ? graphQuery.refetch() : refreshAll());
   };
 
@@ -1335,13 +969,6 @@ export function KnowledgePage({
         title="资源浏览"
         description="按来源与版本查找事实、派生与标签，可切换关系图查看关联。"
       />
-
-      {version ? (
-        <InlineNotice tone="warn" title="历史快照">
-          <code className="mono">{version}</code>
-          {versionCommit ? ` · ${formatDateTime(versionCommit.date)}` : ''}
-        </InlineNotice>
-      ) : null}
 
       {historyQuery.isError && version ? (
         <InlineNotice tone="warn" title="历史提交元数据不可用">
@@ -1717,17 +1344,38 @@ export function KnowledgePage({
               ) : null}
 
               <KnowledgeEdgeMarkers />
-              {tagNodes.length === 0 && hyperedges.length === 0 ? (
+              {tagNodes.length === 0 &&
+              hyperedges.length === 0 &&
+              !graphPending &&
+              (!committedGraph ||
+                (committedGraph.tags.length === 0 &&
+                  committedGraph.hyperedges.length === 0)) ? (
                 <EmptyState
                   title="当前窗口没有标签或超边"
                   message="关系图只显示已关联标签的经验；无标签经验仍可在列表中查看。"
                 />
-              ) : layoutErrorMessage ? (
+              ) : layoutErrorMessage && !committedGraph ? (
                 <UnavailableState
                   title="超边布局失败"
                   message={layoutErrorMessage}
                 />
-              ) : positions === null ? (
+              ) : graphSnapshot ? (
+                <KnowledgeGraph
+                  snapshot={graphSnapshot}
+                  centerRequest={centerRequest}
+                  onSelectNode={selectNode}
+                  onOpenNode={openGraphNode}
+                  onPaneClick={handlePaneClick}
+                  initialViewport={
+                    restoreGraphViewportRef.current
+                      ? graphViewportRef.current
+                      : null
+                  }
+                  onViewportChange={(nextViewport) => {
+                    graphViewportRef.current = nextViewport;
+                  }}
+                />
+              ) : (
                 <div
                   className="knowledge-graph knowledge-graph--loading"
                   aria-busy="true"
@@ -1737,74 +1385,16 @@ export function KnowledgePage({
                     <span>正在计算超边布局…</span>
                   </div>
                 </div>
-              ) : (
-                <div
-                  ref={graphContainerRef}
-                  className="knowledge-graph"
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      setSelectedId(null);
-                    }
-                  }}
-                >
-                  <ReactFlow
-                    key={graphKey}
-                    nodes={flowNodes}
-                    edges={flowEdges}
-                    nodeTypes={nodeTypes}
-                    nodeOrigin={[0.5, 0.5]}
-                    defaultViewport={viewport ?? undefined}
-                    fitView={false}
-                    onInit={(instance) => setFlowInstance(instance)}
-                    onMoveEnd={(_event, nextViewport) => setViewport(nextViewport)}
-                    onNodeClick={(_event, node) => selectNode(node.id)}
-                    onNodeDoubleClick={(_event, node) =>
-                      openGraphNode(node.id)
-                    }
-                    onPaneClick={() => setSelectedId(null)}
-                    zoomOnDoubleClick={false}
-                    nodesFocusable={false}
-                    edgesFocusable={false}
-                    minZoom={0.2}
-                    maxZoom={2}
-                    nodesDraggable={false}
-                    nodesConnectable={false}
-                    onlyRenderVisibleElements
-                    proOptions={{ hideAttribution: true }}
-                  >
-                    <Background
-                      variant={BackgroundVariant.Dots}
-                      gap={20}
-                      size={1}
-                      color="var(--line)"
-                    />
-                    <Controls showInteractive={false} />
-                    <MiniMap
-                      className="knowledge-minimap"
-                      position="bottom-right"
-                      pannable
-                      zoomable
-                      nodeColor={minimapNodeColor}
-                      nodeComponent={MiniMapDot}
-                      bgColor="var(--surface)"
-                      maskColor="rgba(15, 118, 110, 0.2)"
-                      maskStrokeColor="var(--teal-strong)"
-                      maskStrokeWidth={1.2}
-                      style={MINIMAP_STYLE}
-                    />
-                  </ReactFlow>
-                  {!graphReady ? (
-                    <div
-                      className="knowledge-graph__loading"
-                      role="status"
-                      aria-live="polite"
-                    >
-                      <LoaderCircle size={16} className="spin" aria-hidden="true" />
-                      <span>正在加载关系图…</span>
-                    </div>
-                  ) : null}
-                </div>
               )}
+
+              {layoutErrorMessage && committedGraph ? (
+                <InlineNotice
+                  tone="warn"
+                  title="超边布局失败，已保留上一次关系图"
+                >
+                  {layoutErrorMessage}
+                </InlineNotice>
+              ) : null}
 
               {selectedHyperedge ? (
                 <section
@@ -1848,9 +1438,8 @@ export function KnowledgePage({
                   <ul className="knowledge-inspector__experiences">
                     {selectedHyperedge.experienceIds.map((experienceId) => {
                       const experience = graphNodeById.get(experienceId);
-                      const entries = selectedHyperedge.entries.filter(
-                        (entry) => entry.experienceId === experienceId,
-                      );
+                      const entries =
+                        selectedHyperedgeEntries.get(experienceId) ?? [];
                       const title = experience?.title ?? experienceId;
                       return (
                         <li

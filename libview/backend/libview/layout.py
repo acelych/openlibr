@@ -54,27 +54,13 @@ def _hyperedge_id(tag_ids: tuple[str, ...]) -> str:
     return "hyperedge:" + "".join(f"{len(tag)}:{tag}" for tag in tag_ids)
 
 
-def _build_groups(nodes: list, links: list):
-    kind = {node["id"]: node["kind"] for node in nodes}
-    titles = {node["id"]: node["title"] for node in nodes}
-    experience_tags: dict[str, set[str]] = defaultdict(set)
-    tag_ids = sorted(node["id"] for node in nodes if node["kind"] == "tag")
-    for link in links:
-        source_kind = kind.get(link["source"])
-        target_kind = kind.get(link["target"])
-        source_is_tag = source_kind == "tag"
-        target_is_tag = target_kind == "tag"
-        source_is_experience = source_kind in {"fact", "derived"}
-        target_is_experience = target_kind in {"fact", "derived"}
-        if source_is_tag and target_is_experience:
-            experience_tags[link["target"]].add(link["source"])
-        elif target_is_tag and source_is_experience:
-            experience_tags[link["source"]].add(link["target"])
-    groups: dict[tuple[str, ...], int] = defaultdict(int)
-    for tags in experience_tags.values():
-        if tags:
-            groups[tuple(sorted(tags))] += 1
-    return tag_ids, titles, groups
+def _build_groups(tags: list, groups: list):
+    titles = {tag["id"]: tag["title"] for tag in tags}
+    tag_ids = sorted(titles)
+    aggregated: dict[tuple[str, ...], int] = defaultdict(int)
+    for group in groups:
+        aggregated[tuple(sorted(group["tagIds"]))] += group["count"]
+    return tag_ids, titles, aggregated
 
 
 def _projection(tag_ids: list[str], groups: dict[tuple[str, ...], int]):
@@ -171,8 +157,8 @@ class LayoutService:
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, list] = OrderedDict()
 
-    def positions(self, nodes: list, links: list) -> list:
-        payload = {"nodes": nodes, "links": links}
+    def positions(self, tags: list, groups: list) -> list:
+        payload = {"tags": tags, "groups": groups}
         text = json.dumps(
             payload,
             ensure_ascii=False,
@@ -188,7 +174,7 @@ class LayoutService:
                 return cached
 
         try:
-            positions = self._layout(nodes, links)
+            positions = self._layout(tags, groups)
         except (ValueError, KeyError, TypeError):
             raise ApiError(400, "Layout graph is invalid") from None
 
@@ -199,8 +185,8 @@ class LayoutService:
                 self._cache.popitem(last=False)
         return positions
 
-    def _layout(self, nodes: list, links: list) -> list:
-        tag_ids, titles, groups = _build_groups(nodes, links)
+    def _layout(self, tags: list, groups: list) -> list:
+        tag_ids, titles, groups = _build_groups(tags, groups)
         if not tag_ids:
             return []
         graph = _projection(tag_ids, groups)

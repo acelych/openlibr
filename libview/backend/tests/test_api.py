@@ -310,24 +310,12 @@ def test_layout_endpoint_returns_deterministic_positions(tmp_path):
     app = create_app(tmp_path / "missing.json", frontend_dist=tmp_path)
     client = TestClient(app)
     payload = {
-        "nodes": [
-            {"id": "tag-a", "kind": "tag", "title": "A"},
-            {"id": "tag-b", "kind": "tag", "title": "B"},
-            {"id": "exp-1", "kind": "fact", "title": "E"},
+        "tags": [
+            {"id": "tag-a", "title": "A"},
+            {"id": "tag-b", "title": "B"},
         ],
-        "links": [
-            {
-                "source": "exp-1",
-                "target": "tag-a",
-                "relation": "Association",
-                "reason": None,
-            },
-            {
-                "source": "exp-1",
-                "target": "tag-b",
-                "relation": "Association",
-                "reason": None,
-            },
+        "groups": [
+            {"tagIds": ["tag-a", "tag-b"], "count": 1},
         ],
     }
     first = client.post("/api/layout", json=payload)
@@ -341,8 +329,66 @@ def test_layout_endpoint_returns_deterministic_positions(tmp_path):
         assert isinstance(point["x"], (int, float))
         assert isinstance(point["y"], (int, float))
 
-    invalid = client.post("/api/layout", json={"nodes": "bad", "links": []})
+    invalid = client.post("/api/layout", json={"tags": "bad", "groups": []})
     assert invalid.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "tags": [
+                {"id": "tag-a", "title": "A"},
+                {"id": "tag-a", "title": "B"},
+            ],
+            "groups": [],
+        },
+        {
+            "tags": [{"id": "tag-a", "title": "A"}],
+            "groups": [{"tagIds": [], "count": 1}],
+        },
+        {
+            "tags": [
+                {"id": "tag-a", "title": "A"},
+                {"id": "tag-b", "title": "B"},
+            ],
+            "groups": [{"tagIds": ["tag-a", "tag-a"], "count": 1}],
+        },
+        {
+            "tags": [{"id": "tag-a", "title": "A"}],
+            "groups": [{"tagIds": ["tag-a"], "count": 0}],
+        },
+        {
+            "tags": [{"id": "tag-a", "title": "A"}],
+            "groups": [{"tagIds": ["tag-a"], "count": -1}],
+        },
+        {
+            "tags": [{"id": "tag-a", "title": "A"}],
+            "groups": [{"tagIds": ["tag-a"], "count": 1.5}],
+        },
+        {
+            "tags": [{"id": "tag-a", "title": "A"}],
+            "groups": [{"tagIds": ["tag-a"], "count": True}],
+        },
+        {
+            "tags": [{"id": "tag-a", "title": "A"}],
+            "groups": [{"tagIds": ["tag-missing"], "count": 1}],
+        },
+    ],
+)
+def test_layout_endpoint_rejects_invalid_groups(tmp_path, payload):
+    client = TestClient(create_app(tmp_path / "missing.json", frontend_dist=tmp_path))
+    assert client.post("/api/layout", json=payload).status_code == 400
+
+
+def test_layout_endpoint_rejects_excessive_group_size_without_expanding(tmp_path):
+    client = TestClient(create_app(tmp_path / "missing.json", frontend_dist=tmp_path))
+    tags = [{"id": "tag-a", "title": "A"}]
+    tooMany = client.post(
+        "/api/layout",
+        json={"tags": tags, "groups": [{"tagIds": ["tag-a"], "count": 1_000_001}]},
+    )
+    assert tooMany.status_code == 413
 
 
 def test_history_snapshot_is_not_used_as_live_fallback(tmp_path):

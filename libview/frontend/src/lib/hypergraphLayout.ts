@@ -584,16 +584,14 @@ class CommunityHeap {
 }
 
 export function tagClusterIndexes(
-  nodes: readonly GraphNode[],
-  links: readonly GraphLink[],
+  tags: readonly GraphNode[],
+  hyperedges: readonly ExperienceHyperedge[],
 ): Map<string, number> {
-  const tagIds = nodes
+  const tagIds = tags
     .filter((node) => node.kind === 'tag')
     .map((node) => node.id)
     .sort(compareIds);
-  const projection = buildTagProjection(
-    buildExperienceHyperedges(nodes, links),
-  );
+  const projection = buildTagProjection(hyperedges);
   const graph = createGraph(tagIds, projection);
   const result = new Map<string, number>();
   if (graph.ids.length === 0) {

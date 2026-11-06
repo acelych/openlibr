@@ -259,47 +259,60 @@ def _silhouette_badness(pts, names, graph):
     return 1.0 - silhouette
 
 
+_CROSS_CHUNK = 256
+
+
 def _edge_context(graph):
-    """Precompute edge index and disjoint edge pairs for fast crossings."""
+    """Store indexed edges; disjoint edge pairs are streamed on demand."""
     names = list(graph.nodes())
     index = {name: i for i, name in enumerate(names)}
     edges = [(index[u], index[v]) for u, v in graph.edges()]
-    if not edges:
-        empty = np.zeros((0, 2), int)
-        return {"names": names, "index": index, "edges": edges,
-                "ii": empty, "jj": empty}
+    arr = np.asarray(edges, int) if edges else np.zeros((0, 2), int)
+    return {"names": names, "index": index, "edges": edges, "arr": arr}
 
-    arr = np.asarray(edges, int)
+
+def _disjoint_edge_blocks(arr):
+    """Yield disjoint edge-index pairs in bounded-memory blocks."""
+    n = len(arr)
+    if n < 2:
+        return
+    chunk = _CROSS_CHUNK
     a, b = arr[:, 0], arr[:, 1]
-    disjoint = ((a[:, None] != a[None, :])
-                & (a[:, None] != b[None, :])
-                & (b[:, None] != a[None, :])
-                & (b[:, None] != b[None, :]))
-    disjoint &= np.triu(np.ones(disjoint.shape, dtype=bool), 1)
-    ei, ej = np.nonzero(disjoint)
-    return {
-        "names": names,
-        "index": index,
-        "edges": edges,
-        "ii": arr[ei],
-        "jj": arr[ej],
-    }
+    for start in range(0, n, chunk):
+        stop = min(start + chunk, n)
+        ai, bi = a[start:stop], b[start:stop]
+        for other in range(start, n, chunk):
+            other_stop = min(other + chunk, n)
+            aj, bj = a[other:other_stop], b[other:other_stop]
+            disjoint = ((ai[:, None] != aj[None, :])
+                        & (ai[:, None] != bj[None, :])
+                        & (bi[:, None] != aj[None, :])
+                        & (bi[:, None] != bj[None, :]))
+            if other == start:
+                disjoint &= np.triu(np.ones(disjoint.shape, dtype=bool), 1)
+            rows, cols = np.nonzero(disjoint)
+            if rows.size:
+                yield start + rows, other + cols
 
 
 def _cross_count(pts, context):
-    ii, jj = context["ii"], context["jj"]
-    if len(ii) == 0:
+    arr = context["arr"]
+    if len(arr) == 0:
         return 0
-    p1, p2 = pts[ii[:, 0]], pts[ii[:, 1]]
-    p3, p4 = pts[jj[:, 0]], pts[jj[:, 1]]
 
     def orient(o, u, v):
         return ((u[:, 0] - o[:, 0]) * (v[:, 1] - o[:, 1])
                 - (u[:, 1] - o[:, 1]) * (v[:, 0] - o[:, 0]))
 
-    ab1, ab2 = orient(p1, p2, p3), orient(p1, p2, p4)
-    cd1, cd2 = orient(p3, p4, p1), orient(p3, p4, p2)
-    return int(np.count_nonzero((ab1 * ab2 < -1e-11) & (cd1 * cd2 < -1e-11)))
+    total = 0
+    for ii, jj in _disjoint_edge_blocks(arr):
+        p1, p2 = pts[arr[ii, 0]], pts[arr[ii, 1]]
+        p3, p4 = pts[arr[jj, 0]], pts[arr[jj, 1]]
+        ab1, ab2 = orient(p1, p2, p3), orient(p1, p2, p4)
+        cd1, cd2 = orient(p3, p4, p1), orient(p3, p4, p2)
+        total += int(np.count_nonzero(
+            (ab1 * ab2 < -1e-11) & (cd1 * cd2 < -1e-11)))
+    return total
 
 
 def _intrinsic_objective(raw, graph, context=None):
