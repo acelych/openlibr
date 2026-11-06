@@ -11,6 +11,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.27",
     "psutil>=5.9",
+    "numpy>=1.26",
+    "networkx>=3",
     "openlibr",
 ]
 

@@ -1618,6 +1618,18 @@ code {
   background: var(--surface-soft);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  contain: layout paint;
+}
+
+.knowledge-graph .react-flow__viewport {
+  will-change: transform;
+}
+
+.knowledge-graph .react-flow__edge,
+.knowledge-graph .react-flow__edge-path,
+.knowledge-graph .react-flow__edge-interaction,
+.knowledge-graph .react-flow__edge-textwrapper {
+  pointer-events: none;
 }
 
 .knowledge-graph .react-flow__controls {
@@ -1687,8 +1699,20 @@ code {
   height: 26px;
   min-height: 26px;
   flex: 0 0 auto;
-  background: #8c8c8c;
-  border: 2px solid #ffffff;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.knowledge-hyperedge__svg {
+  display: block;
+  overflow: visible;
+}
+
+.knowledge-node--hyperedge.is-selected {
+  outline: 2px solid var(--teal-strong);
+  outline-offset: 2px;
   border-radius: 50%;
 }
 
@@ -1769,9 +1793,15 @@ code {
   opacity: 0.42;
 }
 
+.knowledge-graph .react-flow__handle {
+  cursor: inherit;
+  pointer-events: none;
+}
+
 .knowledge-node__handle {
   width: 1px !important;
   height: 1px !important;
+  visibility: hidden !important;
   min-width: 0;
   min-height: 0;
   opacity: 0;

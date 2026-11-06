@@ -286,6 +286,8 @@ def test_api_prefix_and_static_files_do_not_collide(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("<!doctype html><title>libview</title>\n", encoding="utf-8")
+    (dist / "assets").mkdir()
+    (dist / "assets/index-abc123.js").write_text("console.log(1)\n", encoding="utf-8")
     app = create_app(tmp_path / "missing.json", frontend_dist=dist)
     client = TestClient(app)
     assert client.get("/api/not-a-route").status_code == 404
@@ -293,8 +295,54 @@ def test_api_prefix_and_static_files_do_not_collide(tmp_path):
     root = client.get("/")
     assert root.status_code == 200
     assert "libview" in root.text
+    assert root.headers["cache-control"] == "no-store"
+    fallback = client.get("/knowledge")
+    assert fallback.status_code == 200
+    assert fallback.headers["cache-control"] == "no-store"
+    asset = client.get("/assets/index-abc123.js")
+    assert asset.status_code == 200
+    assert asset.headers["cache-control"] == "public, max-age=31536000, immutable"
     missingAsset = client.get("/missing.js")
     assert missingAsset.status_code == 404
+
+
+def test_layout_endpoint_returns_deterministic_positions(tmp_path):
+    app = create_app(tmp_path / "missing.json", frontend_dist=tmp_path)
+    client = TestClient(app)
+    payload = {
+        "nodes": [
+            {"id": "tag-a", "kind": "tag", "title": "A"},
+            {"id": "tag-b", "kind": "tag", "title": "B"},
+            {"id": "exp-1", "kind": "fact", "title": "E"},
+        ],
+        "links": [
+            {
+                "source": "exp-1",
+                "target": "tag-a",
+                "relation": "Association",
+                "reason": None,
+            },
+            {
+                "source": "exp-1",
+                "target": "tag-b",
+                "relation": "Association",
+                "reason": None,
+            },
+        ],
+    }
+    first = client.post("/api/layout", json=payload)
+    second = client.post("/api/layout", json=payload)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json() == second.json()
+    positions = dict(first.json()["positions"])
+    assert set(positions) == {"tag-a", "tag-b", "hyperedge:5:tag-a5:tag-b"}
+    for point in positions.values():
+        assert isinstance(point["x"], (int, float))
+        assert isinstance(point["y"], (int, float))
+
+    invalid = client.post("/api/layout", json={"nodes": "bad", "links": []})
+    assert invalid.status_code == 400
 
 
 def test_history_snapshot_is_not_used_as_live_fallback(tmp_path):

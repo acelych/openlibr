@@ -6,6 +6,9 @@ import type {
   ChangeKind,
   ChangesResponse,
   CommitDetail,
+  GraphLayoutResponse,
+  GraphLink,
+  GraphNode,
   GraphResponse,
   HistoryResponse,
   LibraryMutation,
@@ -201,6 +204,18 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<GraphResponse> {
     return apiRequest<GraphResponse>('/graph', params, signal);
+  },
+
+  layout(
+    nodes: GraphNode[],
+    links: GraphLink[],
+    signal?: AbortSignal,
+  ): Promise<GraphLayoutResponse> {
+    return request<GraphLayoutResponse>('/layout', {
+      method: 'POST',
+      body: { nodes, links },
+      signal,
+    });
   },
 
   resource(

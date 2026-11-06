@@ -199,6 +199,15 @@ export interface GraphMembership {
   associations: GraphAssociation[];
 }
 
+export interface GraphLayoutPoint {
+  x: number;
+  y: number;
+}
+
+export interface GraphLayoutResponse {
+  positions: [string, GraphLayoutPoint][];
+}
+
 export interface GraphResponse {
   snapshotId: string | null;
   nodes: GraphNode[];

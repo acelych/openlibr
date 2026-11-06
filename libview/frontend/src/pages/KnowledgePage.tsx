@@ -8,6 +8,7 @@ import {
   Position,
   ReactFlow,
   type Edge,
+  type MiniMapNodeProps,
   type Node,
   type NodeProps,
   type ReactFlowInstance,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   useCallback,
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -37,6 +39,7 @@ import {
 } from 'react';
 import {
   api,
+  errorMessage,
   isExpiredSnapshotError,
   isNotFoundError,
 } from '../api/client';
@@ -65,14 +68,9 @@ import {
 import { useExpiredSnapshotRetry } from '../hooks/useExpiredSnapshotRetry';
 import { useMonitor } from '../hooks/useMonitor';
 import { formatDateTime, shortId } from '../lib/format';
-import type {
-  HypergraphWorkerRequest,
-  HypergraphWorkerResponse,
-} from '../lib/fa2.worker';
 import {
   buildExperienceHyperedges,
   initialHypergraphViewport,
-  layoutHypergraph,
   selectHypergraphWindow,
   shapeEndpoint,
   tagClusterColor,
@@ -135,8 +133,36 @@ type BrowseMode = 'list' | 'graph';
 
 const GRAPH_NODE_BUDGET = 400;
 const GRAPH_EDGE_BUDGET = 1600;
+const MINIMAP_STYLE = { width: 168, height: 112 };
 
-function KnowledgeNodeView({
+function minimapNodeColor(node: Node): string {
+  const data = node.data as { variant?: string; color?: string };
+  return data.variant === 'tag' ? data.color ?? '#0f766e' : '#8c8c8c';
+}
+
+function MiniMapDot({
+  x,
+  y,
+  width,
+  height,
+  color,
+}: MiniMapNodeProps): JSX.Element {
+  const fill = color ?? '#8c8c8c';
+  return (
+    <circle
+      cx={x + width / 2}
+      cy={y + height / 2}
+      r={Math.max(width, height) / 2}
+      fill={fill}
+      stroke={fill}
+      strokeWidth={6}
+      vectorEffect="non-scaling-stroke"
+      opacity={0.9}
+    />
+  );
+}
+
+const KnowledgeNodeView = memo(function KnowledgeNodeView({
   id,
   data,
   selected,
@@ -183,9 +209,33 @@ function KnowledgeNodeView({
       }
     >
       {isHyperedge ? (
-        <span className="knowledge-hyperedge__count" aria-hidden="true">
-          {data.count}
-        </span>
+        <svg
+          className="knowledge-hyperedge__svg"
+          viewBox="0 0 26 26"
+          width={26}
+          height={26}
+          aria-hidden="true"
+        >
+          <circle
+            cx={13}
+            cy={13}
+            r={12}
+            fill="#8c8c8c"
+            stroke="#ffffff"
+            strokeWidth={2}
+          />
+          <text
+            x={13}
+            y={13.5}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fill="#ffffff"
+            fontSize={11}
+            fontWeight={700}
+          >
+            {data.count}
+          </text>
+        </svg>
       ) : (
         <span className="knowledge-node__title" title={data.title}>
           {data.title}
@@ -211,11 +261,12 @@ function KnowledgeNodeView({
             transform: 'translate(-50%, -50%)',
           }}
           className="knowledge-node__handle"
+          isConnectable={false}
         />
       ))}
     </div>
   );
-}
+});
 
 const nodeTypes = { knowledge: KnowledgeNodeView };
 
@@ -564,7 +615,7 @@ export function KnowledgePage({
   } = useMonitor();
   const snapshot = overview.data?.snapshotId ?? null;
   const [mode, setMode] = useState<BrowseMode>(
-    view === 'graph' ? 'graph' : 'list',
+    view === 'list' ? 'list' : 'graph',
   );
   const [readerId, setReaderId] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
@@ -576,6 +627,7 @@ export function KnowledgePage({
   > | null>(null);
   const [viewport, setViewport] = useState<Viewport | null>(null);
   const [readyLayoutKey, setReadyLayoutKey] = useState<string | null>(null);
+  const [viewResetToken, setViewResetToken] = useState(0);
   const source = version ? versionToken(version) : sourceToken({ snapshot });
   const graphKey = `${source}|${focus ?? 'all'}`;
   const previousSource = useRef(source);
@@ -591,8 +643,6 @@ export function KnowledgePage({
     key: string;
     message: string;
   } | null>(null);
-  const layoutWorkerRef = useRef<Worker | null>(null);
-  const layoutRequestRef = useRef(0);
   const activePositions = useRef(new Map<string, LayoutPoint>());
   const graphContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -610,7 +660,7 @@ export function KnowledgePage({
   }, [source]);
 
   useLayoutEffect(() => {
-    const next = view === 'graph' ? 'graph' : 'list';
+    const next = view === 'list' ? 'list' : 'graph';
     setMode(next);
     if (next === 'list') {
       setFocus(null);
@@ -908,7 +958,7 @@ export function KnowledgePage({
     }
 
     let cancelled = false;
-    const requestId = `${layoutKey}:${(layoutRequestRef.current += 1)}`;
+    const controller = new AbortController();
 
     const commit = (next: Map<string, LayoutPoint>): void => {
       if (cancelled) {
@@ -935,81 +985,24 @@ export function KnowledgePage({
       setLayoutError({ key: layoutKey, message });
     };
 
-    const syncFallback = (): void => {
-      try {
-        commit(
-          layoutHypergraph(layoutGraph.nodes, layoutGraph.links),
-        );
-      } catch (error) {
-        fail(error instanceof Error ? error.message : String(error));
-      }
-    };
-
-    if (typeof Worker === 'undefined') {
-      syncFallback();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    let worker: Worker | null = null;
-    try {
-      worker = new Worker(
-        new URL('../lib/fa2.worker.ts', import.meta.url),
-        { type: 'module' },
-      );
-    } catch {
-      worker = null;
-    }
-    if (!worker) {
-      syncFallback();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    layoutWorkerRef.current = worker;
-    worker.onmessage = (event: MessageEvent<HypergraphWorkerResponse>) => {
-      if (cancelled) {
-        return;
-      }
-      const message = event.data;
-      if (!message || message.requestId !== requestId) {
-        return;
-      }
-      if ('positions' in message) {
-        commit(new Map(message.positions));
-      } else {
-        fail(message.message || 'Worker 布局计算失败');
-      }
-      worker?.terminate();
-      if (layoutWorkerRef.current === worker) {
-        layoutWorkerRef.current = null;
-      }
-    };
-    worker.onerror = () => {
-      if (cancelled) {
-        return;
-      }
-      fail('Worker 布局计算失败');
-      worker?.terminate();
-      if (layoutWorkerRef.current === worker) {
-        layoutWorkerRef.current = null;
-      }
-    };
-    const request: HypergraphWorkerRequest = {
-      requestId,
-      nodes: layoutGraph.nodes,
-      links: layoutGraph.links,
-    };
-    worker.postMessage(request);
+    void api
+      .layout(layoutGraph.nodes, layoutGraph.links, controller.signal)
+      .then((response) => {
+        commit(new Map(response.positions));
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
+        fail(errorMessage(error));
+      });
 
     return () => {
       cancelled = true;
-      worker?.terminate();
-      if (layoutWorkerRef.current === worker) {
-        layoutWorkerRef.current = null;
-      }
+      controller.abort();
     };
   }, [layoutGraph.links, layoutGraph.nodes, layoutKey, mode]);
   const positions =
@@ -1065,7 +1058,15 @@ export function KnowledgePage({
       observer?.disconnect();
       window.removeEventListener('resize', apply);
     };
-  }, [flowInstance, layoutKey, mode, positions, tagIds, tagWidths]);
+  }, [
+    flowInstance,
+    layoutKey,
+    mode,
+    positions,
+    tagIds,
+    tagWidths,
+    viewResetToken,
+  ]);
   const clusterIndexes = useMemo(
     () => tagClusterIndexes(layoutGraph.nodes, layoutGraph.links),
     [layoutGraph.nodes, layoutGraph.links],
@@ -1288,7 +1289,7 @@ export function KnowledgePage({
   const changeVersion = (value: string): void => {
     navigate('knowledge', {
       version: value || null,
-      view: mode === 'graph' ? 'graph' : null,
+      view: mode,
     });
   };
 
@@ -1315,8 +1316,16 @@ export function KnowledgePage({
     }
     navigate('knowledge', {
       version: version || null,
-      view: next === 'graph' ? 'graph' : null,
+      view: next,
     });
+  };
+
+  const refreshGraph = (): void => {
+    setSelectedId(null);
+    setViewport(null);
+    setReadyLayoutKey(null);
+    setViewResetToken((value) => value + 1);
+    void (version || snapshot ? graphQuery.refetch() : refreshAll());
   };
 
   return (
@@ -1460,28 +1469,26 @@ export function KnowledgePage({
             <div className="lib-mode" role="group" aria-label="资源浏览方式">
               <button
                 type="button"
-                aria-pressed={mode === 'list'}
-                onClick={() => enterMode('list')}
-              >
-                <List size={14} />
-                列表
-              </button>
-              <button
-                type="button"
                 aria-pressed={mode === 'graph'}
                 onClick={() => enterMode('graph')}
               >
                 <Network size={14} />
                 关系图
               </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'list'}
+                onClick={() => enterMode('list')}
+              >
+                <List size={14} />
+                列表
+              </button>
             </div>
 
             <button
               type="button"
               className="button button--ghost button--small"
-              onClick={() =>
-                void (version || snapshot ? graphQuery.refetch() : refreshAll())
-              }
+              onClick={refreshGraph}
             >
               <RefreshCw
                 size={14}
@@ -1777,18 +1784,13 @@ export function KnowledgePage({
                       position="bottom-right"
                       pannable
                       zoomable
-                      nodeColor={(node) => {
-                        const data = node.data as {
-                          variant?: string;
-                          color?: string;
-                        };
-                        return data.variant === 'tag'
-                          ? data.color ?? '#0f766e'
-                          : '#8c8c8c';
-                      }}
-                      nodeStrokeWidth={3}
-                      maskColor="rgba(15, 118, 110, 0.12)"
-                      style={{ width: 168, height: 112 }}
+                      nodeColor={minimapNodeColor}
+                      nodeComponent={MiniMapDot}
+                      bgColor="var(--surface)"
+                      maskColor="rgba(15, 118, 110, 0.2)"
+                      maskStrokeColor="var(--teal-strong)"
+                      maskStrokeWidth={1.2}
+                      style={MINIMAP_STYLE}
                     />
                   </ReactFlow>
                   {!graphReady ? (

@@ -25,7 +25,10 @@ import type {
   ResourceResponse,
 } from '../api/types';
 import { useMonitor } from '../hooks/useMonitor';
-import { tagNodeGeometry } from '../lib/hypergraphLayout';
+import {
+  buildExperienceHyperedges,
+  tagNodeGeometry,
+} from '../lib/hypergraphLayout';
 import { ChangesPage } from './ChangesPage';
 import { GitPage } from './GitPage';
 import { KnowledgePage } from './KnowledgePage';
@@ -797,6 +800,22 @@ beforeEach(() => {
     get: () => 600,
   });
   mockMonitor();
+  vi.spyOn(api, 'layout').mockImplementation(async (nodes, links) => {
+    const ids = [
+      ...new Set([
+        ...nodes.map((node) => node.id),
+        ...buildExperienceHyperedges(nodes, links).map(
+          (hyperedge) => hyperedge.id,
+        ),
+      ]),
+    ].sort();
+    return {
+      positions: ids.map((id, index) => [
+        id,
+        { x: (index % 3) * 300, y: Math.floor(index / 3) * 250 },
+      ]) as [string, { x: number; y: number }][],
+    };
+  });
   setScrollY(0);
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   vi.spyOn(api, 'history').mockResolvedValue({
@@ -818,9 +837,13 @@ afterEach(() => {
 });
 
 describe('knowledge browsing journey', () => {
-  it('defaults to the resource list without an empty side panel and keeps search on return', async () => {
+  it('defaults to the graph and keeps list search when switching back', async () => {
     renderPage(<KnowledgePage version={null} />);
 
+    await screen.findByRole('region', { name: '资源关系图' });
+    expect(screen.queryByRole('region', { name: '资源列表' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '列表' }));
     const row = await screen.findByRole('button', { name: '打开资源 事实甲' });
     expect(screen.queryByText('选择一个节点')).toBeNull();
     expect(screen.queryByText('资源详情')).toBeNull();
@@ -1124,6 +1147,25 @@ describe('knowledge browsing journey', () => {
     fireEvent(window, new Event('resize'));
     await new Promise((resolve) => window.setTimeout(resolve, 25));
     expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets the viewport and refetches data when refreshing the graph', async () => {
+    vi.mocked(api.graph).mockResolvedValue(makeGraph());
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    await screen.findByRole('region', { name: '资源关系图' });
+    await waitFor(() =>
+      expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1),
+    );
+    reactFlowMock.setViewport.mockClear();
+    const before = vi.mocked(api.graph).mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() =>
+      expect(reactFlowMock.setViewport).toHaveBeenCalledTimes(1),
+    );
+    expect(vi.mocked(api.graph).mock.calls.length).toBeGreaterThan(before);
   });
 
   it('renders the minimap and hides the loading hint after the viewport applies', async () => {
@@ -1457,7 +1499,7 @@ describe('knowledge browsing journey', () => {
   });
 
   it('opens the reader at the top and restores the list scroll on return', async () => {
-    renderPage(<KnowledgePage version={null} />);
+    renderPage(<KnowledgePage version={null} view="list" />);
 
     const row = await screen.findByRole('button', { name: '打开资源 事实甲' });
     setScrollY(640);
@@ -1474,7 +1516,7 @@ describe('knowledge browsing journey', () => {
   });
 
   it('closes the old reader when the snapshot source changes', async () => {
-    const view = renderPage(<KnowledgePage version={null} />);
+    const view = renderPage(<KnowledgePage version={null} view="list" />);
 
     fireEvent.click(await screen.findByRole('button', { name: '打开资源 事实甲' }));
     expect(await screen.findByText('运行前的提示')).toBeVisible();
@@ -1487,7 +1529,7 @@ describe('knowledge browsing journey', () => {
           })
         }
       >
-        <KnowledgePage version="hash-1" />
+        <KnowledgePage version="hash-1" view="list" />
       </QueryClientProvider>,
     );
 

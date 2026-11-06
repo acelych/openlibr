@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 from .admin import AdminService
+from .layout import LayoutService
 from .monitor import ApiError, MonitorService
 
 
@@ -93,6 +94,7 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
     app.state.monitor = monitor
     app.state.admin = admin
     app.state.frontendDist = Path(frontend_dist).expanduser().resolve() if frontend_dist is not None else _defaultFrontendDist()
+    app.state.layout = LayoutService()
 
     @app.middleware("http")
     async def guardWrites(request: Request, callNext):
@@ -197,6 +199,38 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
     def adminModels(harness: str | None = None):
         return admin.models(harness)
 
+    @app.post("/api/layout")
+    async def graphLayout(request: Request):
+        body = await _jsonBody(request)
+        nodes = body.get("nodes")
+        links = body.get("links")
+        if not isinstance(nodes, list) or not isinstance(links, list):
+            raise ApiError(400, "Layout requires nodes and links arrays")
+        if len(nodes) > 2000 or len(links) > 20000:
+            raise ApiError(413, "Layout graph is too large")
+        for node in nodes:
+            if (
+                not isinstance(node, dict)
+                or not isinstance(node.get("id"), str)
+                or not isinstance(node.get("kind"), str)
+                or not isinstance(node.get("title"), str)
+            ):
+                raise ApiError(400, "Layout node is invalid")
+        for link in links:
+            if (
+                not isinstance(link, dict)
+                or not isinstance(link.get("source"), str)
+                or not isinstance(link.get("target"), str)
+                or not isinstance(link.get("relation"), str)
+                or not isinstance(link.get("reason"), (str, type(None)))
+            ):
+                raise ApiError(400, "Layout link is invalid")
+        return {
+            "positions": await run_in_threadpool(
+                app.state.layout.positions, nodes, links
+            )
+        }
+
     @app.post("/api/admin/library/initialize")
     async def adminInitializeLibrary(request: Request):
         body = await _jsonBody(request)
@@ -217,13 +251,19 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
         candidate = (dist / path).resolve() if path else (dist / "index.html").resolve()
         if not candidate.is_relative_to(dist):
             raise ApiError(404, "Static path is invalid")
+        noStore = {"Cache-Control": "no-store"}
+        immutable = {"Cache-Control": "public, max-age=31536000, immutable"}
         if candidate.is_file():
+            if candidate.name == "index.html":
+                return FileResponse(candidate, headers=noStore)
+            if path.startswith("assets/"):
+                return FileResponse(candidate, headers=immutable)
             return FileResponse(candidate)
         if Path(path).suffix:
             raise ApiError(404, "Static file not found")
         index = (dist / "index.html").resolve()
         if index.is_file():
-            return FileResponse(index)
+            return FileResponse(index, headers=noStore)
         raise ApiError(404, "Frontend build is not installed")
 
     return app

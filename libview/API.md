@@ -40,6 +40,10 @@ iteration 为 checkpoint.baseKnowledge → checkpoint.knowledge；working 为 HE
 
 memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一次，associations 来自该经验的完整标签关联，即使标签不在当前页或 focus 邻域内；按 tag id／relation／reason 稳定排序并去重。无标签经验返回空 associations，用于识别未归类经验；标签节点不返回 membership。分页累计时每个经验恰好出现一次，focus 标签或经验时保留各自完整关联，避免窗口截断把经验误并为当前可见标签集合。
 
+## POST /api/layout
+
+请求 `{nodes: [{id, kind, title}], links: [{source, target, relation, reason}]}`，返回 `{positions: [[id, {x, y}], ...]}`。后端使用 Python/NumPy 布局实现，按请求 JSON 的内容哈希缓存结果；同一输入在同一服务上返回相同坐标，浏览器不再自行运行 FA2。只接受展示图节点／边，节点上限 2000、边上限 20000；格式错误 400、过大 413、运行时缺失 503、计算失败或超时 500／504。该 POST 只做计算，不修改知识库。
+
 ## GET /api/resources/{id}?snapshot=ID
 
 `{snapshotId, resource: Resource}`。也支持 `version=COMMIT` 直接查历史版本，不混用当前资源。过期 snapshot 返回 409，未知资源 404。

@@ -46,7 +46,7 @@ libview --config /absolute/path/to/config.json --port 8765
 
 这里指定的是 **OpenLibr 配置文件**，状态、知识库、日志的位置从其中解析，不要求与源码放在一起。一个 LibView 服务监控一份配置；OpenLibr CLI 可在另一个终端照常运行。
 
-已安装的 `libview` 命令也可在其他目录调用，须让当前 Python 环境的命令目录位于 PATH。前端默认定位到本仓库 `libview/frontend/dist`；移动构建产物或非 editable 安装时显式传 `--frontend-dist /path/to/dist`。`node_modules`、构建产物均不纳入源码。
+已安装的 `libview` 命令也可在其他目录调用，须让当前 Python 环境的命令目录位于 PATH。关系图布局由 Python 后端计算并缓存；Node.js 只在安装时构建前端，不参与运行时。前端默认定位到本仓库 `libview/frontend/dist`；移动构建产物或非 editable 安装时显式传 `--frontend-dist /path/to/dist`。`node_modules`、构建产物均不纳入源码。
 
 ### 卸载
 
