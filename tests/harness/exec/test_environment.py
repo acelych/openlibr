@@ -1,10 +1,12 @@
 """Actual namespaces and ownership checks; no model is involved."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 
 import pytest
 
@@ -21,7 +23,51 @@ def policy(tmp_path, **kwargs):
     return EnvironmentPolicy(tempRoot=tmp_path / "temporary", artifactDirectory=tmp_path / "artifacts", **kwargs)
 
 
+def pythonResources():
+    """Declare the interpreter and stdlib a sandboxed Python needs.
+
+    System paths such as /usr are bound by default, but a conda or other
+    non-system prefix must be declared explicitly, as downstreams do.
+    """
+    executable = Path(sys.executable)
+    candidates = [executable, executable.resolve()]
+    for name in ("stdlib", "platstdlib"):
+        value = sysconfig.get_path(name)
+        if value:
+            path = Path(value)
+            if path.exists():
+                candidates.append(path)
+                dynamic = path / "lib-dynload"
+                if dynamic.exists():
+                    candidates.append(dynamic)
+    libdir = sysconfig.get_config_var("LIBDIR")
+    if libdir:
+        directory = Path(libdir)
+        for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
+            value = sysconfig.get_config_var(name)
+            if value:
+                library = directory / value
+                if library.exists():
+                    candidates.extend((library, library.resolve()))
+    unique = []
+    seen = set()
+    for path in candidates:
+        lexical = path if path.is_absolute() else path.absolute()
+        if not lexical.exists() or lexical in seen:
+            continue
+        seen.add(lexical)
+        unique.append(lexical)
+    return tuple(unique)
+
+
 def isolated(tmp_path, requirements=None, **kwargs):
+    if requirements is not None and requirements.executable == sys.executable:
+        requirements = replace(
+            requirements,
+            readOnlyPaths=tuple(dict.fromkeys(
+                (*requirements.readOnlyPaths, *pythonResources())
+            )),
+        )
     try:
         return ExecutionEnvironment(policy(tmp_path, **kwargs), requirements)
     except EnvironmentUnavailable as error:
