@@ -65,7 +65,7 @@ classDiagram
             +controller : WorkflowController
             +taskDirectory : Optional~Path~
             +materialsFile : Optional~Path~
-            +materialDirectories : Tuple~Path~
+            +materialPaths : Tuple~Path~
             +workDirectory : Optional~Path~
             +pythonPath : Optional~Path~
             +run(agent, run) WorkflowResult
@@ -140,8 +140,8 @@ Agent 不反向持有 controller 或 WorkflowTask。业务任务经下游已提�
 | --- | --- | --- |
 | `openlibr.agent.Agent(...)`／`openlibr.agent.bootstrap.bindRuntime(...)` | 构造已配置 Agent，或只取得返回全新 `HarnessRuntime` 的无参 callable | 上游执行 package |
 | `openlibr.pipeline.createExecutor(config, name=None, *, projectDirectory, overrides, registry, assembler, environmentPolicy) -> Agent` | 复制应用 Config，转换产品设置、路径和环境，绑定 descriptor 与 assembler | OpenLibr 应用包装；返回上游 `Agent` |
-| `validateWorkflowResources(config, materialDirectories, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检 | OpenLibr 业务装配 |
-| `createWorkflowExecutor(config, workDirectory, materialDirectories, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和 `composeStartup` 回调，要求 sandbox | OpenLibr 业务装配；调用上游公开入口 |
+| `validateWorkflowResources(config, materialPaths, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检；素材路径可指向普通文件或目录 | OpenLibr 业务装配 |
+| `createWorkflowExecutor(config, workDirectory, materialPaths, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和 `composeStartup` 回调，要求 sandbox | OpenLibr 业务装配；调用上游公开入口 |
 
 CLI 的 workflow 预检由 `WorkflowInvocation.prepare()` 在打开 RunLog 前完成，并缓存已解析材料与请求 key；`createWorkflowExecutor` 仍在实际创建执行器、挂载材料和临时目录时独立复核隔离条件，这是执行边界的防御，不是第二套 CLI 所有权。通用 `Agent` 不读取知识库、不创建 controller；`library` 为 None 或不可读也可运行非知识管理任务。workflow executor 要求已配置知识库，不接受 host；这些业务要求留在应用包装，不写进通用 run。
 

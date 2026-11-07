@@ -195,21 +195,29 @@ export function shapeEndpoint(
 }
 
 function compareIds(left: string, right: string): number {
-  if (left < right) {
-    return -1;
+  const leftPoints = Array.from(left);
+  const rightPoints = Array.from(right);
+  const length = Math.min(leftPoints.length, rightPoints.length);
+  for (let index = 0; index < length; index += 1) {
+    const leftPoint = leftPoints[index].codePointAt(0) ?? 0;
+    const rightPoint = rightPoints[index].codePointAt(0) ?? 0;
+    if (leftPoint !== rightPoint) {
+      return leftPoint - rightPoint;
+    }
   }
-  if (left > right) {
-    return 1;
-  }
-  return 0;
+  return leftPoints.length - rightPoints.length;
 }
 
 function isExperienceKind(kind: ResourceKind): boolean {
   return kind === 'fact' || kind === 'derived';
 }
 
+function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
 function hyperedgeId(tagIds: readonly string[]): string {
-  return `hyperedge:${tagIds.map((tag) => `${tag.length}:${tag}`).join('')}`;
+  return `hyperedge:${tagIds.map((tag) => `${codePointLength(tag)}:${tag}`).join('')}`;
 }
 
 function compareEntries(left: HyperedgeEntry, right: HyperedgeEntry): number {

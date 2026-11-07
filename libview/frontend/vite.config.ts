@@ -8,8 +8,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
+        // Preserve the browser Host so the backend can match it with Origin.
         target: 'http://127.0.0.1:8765',
-        changeOrigin: true,
       },
     },
   },

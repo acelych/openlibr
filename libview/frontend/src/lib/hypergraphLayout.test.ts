@@ -457,3 +457,79 @@ describe('selectHypergraphWindow', () => {
     expect(window.hiddenNodeCount).toBe(3);
   });
 });
+
+describe('hyperedge id protocol', () => {
+  const unicodeTags = ['tag-1', '\uE000', '\uFF21', '\u{1F600}', '\u{20000}'];
+  const unicodeHyperedge =
+    'hyperedge:5:tag-11:\uE0001:\uFF211:\u{1F600}1:\u{20000}';
+  const collisionTags = ['1:a', 'a1:b', 'a', 'tag:2'];
+  const collisionHyperedge = 'hyperedge:3:1:a1:a4:a1:b5:tag:2';
+
+  function experienceLinks(tagIds: readonly string[]): GraphLink[] {
+    return tagIds.map((tagId) => link('fact-a', tagId));
+  }
+
+  it('counts and orders explicit tag ids by Unicode code point', () => {
+    const nodes = [
+      node('fact-a', 'fact'),
+      ...unicodeTags.map((tagId) => node(tagId, 'tag')),
+    ];
+    const hyperedges = buildExperienceHyperedges(
+      nodes,
+      experienceLinks([...unicodeTags].reverse()),
+    );
+
+    expect(hyperedges).toHaveLength(1);
+    expect(hyperedges[0].id).toBe(unicodeHyperedge);
+    expect(hyperedges[0].tagIds).toEqual(unicodeTags);
+  });
+
+  it('keeps collision-prone ids unambiguous under the shared protocol', () => {
+    const nodes = [
+      node('fact-a', 'fact'),
+      ...collisionTags.map((tagId) => node(tagId, 'tag')),
+    ];
+    const hyperedges = buildExperienceHyperedges(
+      nodes,
+      experienceLinks([...collisionTags].reverse()),
+    );
+
+    expect(hyperedges).toHaveLength(1);
+    expect(hyperedges[0].id).toBe(collisionHyperedge);
+    expect(hyperedges[0].tagIds).toEqual(['1:a', 'a', 'a1:b', 'tag:2']);
+  });
+
+  it('leaves ASCII hyperedge ids unchanged', () => {
+    const nodes = [
+      node('fact-a', 'fact'),
+      node('tag-a', 'tag'),
+      node('tag-b', 'tag'),
+    ];
+    const hyperedges = buildExperienceHyperedges(nodes, [
+      link('fact-a', 'tag-a'),
+      link('fact-a', 'tag-b'),
+    ]);
+
+    expect(hyperedges.map((hyperedge) => hyperedge.id)).toEqual([
+      'hyperedge:5:tag-a5:tag-b',
+    ]);
+  });
+
+  it('sorts hyperedges by code point order', () => {
+    const orderedTags = ['\uE000', '\uFF21', '\u{1F600}', '\u{20000}'];
+    const nodes: GraphNode[] = [];
+    const links: GraphLink[] = [];
+    for (const [index, tagId] of orderedTags.entries()) {
+      nodes.push(node(`fact-${index}`, 'fact'), node(tagId, 'tag'));
+      links.push(link(`fact-${index}`, tagId));
+    }
+
+    const hyperedges = buildExperienceHyperedges(nodes, links);
+    expect(hyperedges.map((hyperedge) => hyperedge.id)).toEqual([
+      'hyperedge:1:\uE000',
+      'hyperedge:1:\uFF21',
+      'hyperedge:1:\u{1F600}',
+      'hyperedge:1:\u{20000}',
+    ]);
+  });
+});

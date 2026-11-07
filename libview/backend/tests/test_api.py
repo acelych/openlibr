@@ -306,6 +306,29 @@ def test_api_prefix_and_static_files_do_not_collide(tmp_path):
     assert missingAsset.status_code == 404
 
 
+def test_layout_write_requires_same_origin(tmp_path):
+    client = TestClient(create_app(tmp_path / "missing.json", frontend_dist=tmp_path))
+    payload = {"tags": [{"id": "tag-a", "title": "A"}], "groups": []}
+    same = client.post(
+        "/api/layout",
+        json=payload,
+        headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+    )
+    assert same.status_code == 200, same.text
+    cross = client.post(
+        "/api/layout",
+        json=payload,
+        headers={"Origin": "http://evil.example"},
+    )
+    assert cross.status_code == 403
+    fetch = client.post(
+        "/api/layout",
+        json=payload,
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert fetch.status_code == 403
+
+
 def test_layout_endpoint_returns_deterministic_positions(tmp_path):
     app = create_app(tmp_path / "missing.json", frontend_dist=tmp_path)
     client = TestClient(app)
