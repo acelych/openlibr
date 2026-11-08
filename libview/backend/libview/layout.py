@@ -25,7 +25,7 @@ _TAG_MAX_WIDTH = 230
 _DEFAULT_SPACING = 220
 _SINGLE_TAG_OFFSET = 140
 _DENSITY_PADDING = 16
-_DENSITY_MAX_SCALE = 4
+_DENSITY_MAX_SCALE = 2
 _CANVAS_WIDTH = 960
 _CANVAS_HEIGHT = 640
 
@@ -69,7 +69,7 @@ def _projection(tag_ids: list[str], groups: dict[tuple[str, ...], int]):
     for tags, count in groups.items():
         if len(tags) < 2:
             continue
-        weight = count / (len(tags) - 1)
+        weight = count / (len(tags) - 1) ** 1.99456114
         for left in range(len(tags)):
             for right in range(left + 1, len(tags)):
                 a, b = tags[left], tags[right]
@@ -257,6 +257,14 @@ class LayoutService:
                 )
                 for node_id, point in positions.items()
             }
+
+        # Tag layout and its scaling are complete. Only exp coordinates may move.
+        refined = fa2.layout_hyperedges(
+            {tag: positions[tag] for tag in tag_ids}, groups,
+            {members: positions[_hyperedge_id(members)] for members in groups},
+        )
+        for members, point in refined.items():
+            positions[_hyperedge_id(members)] = (float(point[0]), float(point[1]))
 
         return [
             [node_id, {"x": point[0], "y": point[1]}]

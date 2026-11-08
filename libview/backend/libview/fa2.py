@@ -5,18 +5,18 @@ Single-file submission.  Dependencies: ``networkx`` and ``numpy`` only.
 
 Pipeline
 --------
-1. ``params_best``: two tuned FA2 configurations with sqrt-scaled edge
-   weights and sqrt degree masses; keep the layout with the best graph-
-   intrinsic objective.
+1. One tuned FA2 configuration with fixed 740-iteration budget, scaled edge
+   weights and degree masses. Graphs with fewer than three nodes retain the
+   small-graph fallback, also capped at 740 iterations.
 2. Multi-component handling: every connected component is laid out on its
    own, normalised to a common nearest-neighbour spacing, and packed with a
    port of OGDF's tile-to-rows packer.
-3. Adaptive packing gap: candidate borders ``{0.5, 1, 2, 3, 4}`` are compared
-   against "no packing" using the same graph-intrinsic objective, so tiny
-   clusters fall back to a single layout while large graphs with satellites
-   get the separated multi-cluster look.
+3. Adaptive packing gap: five scaled candidate borders are compared using
+   the same graph-intrinsic objective and the tuned page ratio.
 
 Contract: ``layout(graph, seed=7) -> {node: np.ndarray([x, y]), ...}``.
+``layout_hyperedges(tag_positions, groups, initial, ...)`` is the exp-only
+second stage used by LayoutService; it never moves or mutates tag anchors.
 """
 
 from __future__ import annotations
@@ -182,7 +182,7 @@ def _forceatlas2_layout(
 
 
 # =============================================================================
-# params_best portfolio (two tuned FA2 configurations)
+# FA2 reference configurations and intrinsic objective
 # =============================================================================
 
 _FA2_CONFIGS = (
@@ -384,20 +384,19 @@ def _run_config(graph, seed, scaling_ratio, gravity, max_iter, jitter_tolerance)
 def _params_layout(graph, seed=7, context=None):
     nodes = list(graph.nodes())
     if len(nodes) < 3:
-        raw = _run_config(graph, seed, *_FA2_CONFIGS[0])
+        scaling_ratio, gravity, _, jitter_tolerance = _FA2_CONFIGS[0]
+        raw = _run_config(graph, seed, scaling_ratio, gravity, 740, jitter_tolerance)
         return {node: np.asarray(raw[node], float) for node in nodes}
 
-    context = context or _edge_context(graph)
-    best_raw = None
-    best_score = -float("inf")
-    for scaling_ratio, gravity, max_iter, jitter_tolerance in _FA2_CONFIGS:
-        raw = _run_config(graph, seed, scaling_ratio, gravity,
-                          max_iter, jitter_tolerance)
-        score = _intrinsic_objective(raw, graph, context)
-        if score > best_score:
-            best_score = score
-            best_raw = raw
-    return {node: np.asarray(best_raw[node], float) for node in graph.nodes()}
+    scaled = _scaled_graph(graph, power=0.17076331)
+    mass = {node: (scaled.degree(node) + 1.0) ** 0.03458912 for node in scaled}
+    with np.errstate(divide="raise", invalid="raise", over="raise"):
+        raw = _forceatlas2_layout(
+            scaled, seed=seed, max_iter=740, jitter_tolerance=0.29271761,
+            scaling_ratio=2.20354228, gravity=5.0, strong_gravity=True,
+            node_mass=mass, weight="weight",
+        )
+    return {node: np.asarray(raw[node], float) for node in nodes}
 
 
 # =============================================================================
@@ -530,8 +529,8 @@ def _tile_to_rows_cc_packer(box, page_ratio):
 # Single-file adaptive layout
 # =============================================================================
 
-_BORDERS = (0.5, 1.0, 2.0, 3.0, 4.0)
-_BORDER_TOL = 0.01
+_BORDERS = tuple(border * 0.95855603 for border in (0.5, 1.0, 2.0, 3.0, 4.0))
+_BORDER_TOL = 0.0
 
 
 def _nn_scale(pts):
@@ -563,7 +562,7 @@ def _component_blobs(graph, seed):
 def _pack_blobs(blobs, border):
     boxes = [(high[0] - low[0] + border, high[1] - low[1] + border)
              for _, _, low, high in blobs]
-    offsets = _tile_to_rows_cc_packer(boxes, 1.0)
+    offsets = _tile_to_rows_cc_packer(boxes, 1.00156963)
     out = {}
     for (names, pts, low, _), (ox, oy) in zip(blobs, offsets):
         shifted = pts - low + np.asarray([ox + border / 2.0, oy + border / 2.0])
@@ -610,3 +609,83 @@ def layout(graph, seed=7):
         if penalty >= best_penalty - _BORDER_TOL:
             return candidate
     return _pack_blobs(blobs, _BORDERS[0])
+
+
+# Exp-only refinement. Tag coordinates are immutable anchors; work budget is fixed.
+HYPEREDGE_STEPS = 24
+
+
+def _local_pairs(points, radius, fixed=None):
+    other = points if fixed is None else fixed
+    cells = {}
+    for j, (x, y) in enumerate(other):
+        cells.setdefault((math.floor(x / radius), math.floor(y / radius)), []).append(j)
+    for i, (x, y) in enumerate(points):
+        cx, cy = math.floor(x / radius), math.floor(y / radius)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in cells.get((cx + dx, cy + dy), ()):
+                    if fixed is not None or i < j:
+                        yield i, j
+
+
+def layout_hyperedges(tag_positions, groups, initial, *, exp_gap=.5, tag_gap=.66481209,
+                      repulsion_strength=3., anchor_strength=.2, max_displacement=.8):
+    """Refine exp positions only, in median-tag-spacing units, using local repulsion.
+
+    Inputs are not mutated. ``initial`` and the returned map use complete tag tuples
+    as keys. There is no tag feedback, global exp all-pairs force or crossing-force
+    pass; actual spoke crossings are evaluated by the offline tuning script.
+    """
+    values = (exp_gap, tag_gap, anchor_strength, max_displacement)
+    if any(not math.isfinite(value) or value <= 0 for value in values):
+        raise ValueError("hyperedge geometry parameters must be finite and positive")
+    if not math.isfinite(repulsion_strength) or repulsion_strength < 0:
+        raise ValueError("repulsion strength must be finite and nonnegative")
+    keys = sorted(groups)
+    if not keys:
+        return {}
+    if set(initial) != set(keys) or any(not key or not set(key) <= set(tag_positions) for key in keys):
+        raise ValueError("hyperedge anchors do not match tag memberships")
+    tags = np.asarray([tag_positions[node] for node in sorted(tag_positions)], dtype=float)
+    anchors = np.asarray([initial[key] for key in keys], dtype=float)
+    if tags.shape[1:] != (2,) or anchors.shape != (len(keys), 2) or not np.isfinite(tags).all() or not np.isfinite(anchors).all():
+        raise ValueError("expected finite 2-D positions")
+    if repulsion_strength == 0:
+        return {key: anchors[i].copy() for i, key in enumerate(keys)}
+    scale = _nn_scale(tags)
+    origin = tags.mean(axis=0)
+    tags = (tags - origin) / scale
+    anchors = (anchors - origin) / scale
+    points = anchors.copy()
+
+    for _ in range(HYPEREDGE_STEPS):
+        force = -anchor_strength * (points - anchors)
+        for fixed, gap in ((None, exp_gap), (tags, tag_gap)):
+            pairs = np.asarray(list(_local_pairs(points, gap, fixed)), dtype=int).reshape(-1, 2)
+            if not len(pairs):
+                continue
+            i, j = pairs.T
+            other = points if fixed is None else fixed
+            delta = points[i] - other[j]
+            distances = np.linalg.norm(delta, axis=1)
+            directions = delta / np.maximum(distances, 1e-12)[:, None]
+            coincident = distances < 1e-12
+            angle = ((i[coincident] + 1) * 137 + (j[coincident] + 1 + (0 if fixed is None else len(points))) * 71) * math.pi / 180.
+            directions[coincident] = np.column_stack((np.cos(angle), np.sin(angle)))
+            values = repulsion_strength * np.maximum(0., gap - distances)[:, None] * directions
+            np.add.at(force, i, values)
+            if fixed is None:
+                np.add.at(force, j, -values)
+        step = force * .2
+        lengths = np.linalg.norm(step, axis=1)
+        step *= np.minimum(1., .04 / np.maximum(lengths, 1e-12))[:, None]
+        proposed = points + step
+        offset = proposed - anchors
+        lengths = np.linalg.norm(offset, axis=1)
+        proposed = anchors + offset * np.minimum(1., max_displacement / np.maximum(lengths, 1e-12))[:, None]
+        movement = np.max(np.linalg.norm(proposed - points, axis=1))
+        points = proposed
+        if movement < 1e-5:
+            break
+    return {key: points[i] * scale + origin for i, key in enumerate(keys)}
