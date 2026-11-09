@@ -14,10 +14,29 @@ from openlibr.core import (
     RelationType,
     Tag,
     TagAssociation,
+    parseAssociations,
 )
 
 
 pytestmark = pytest.mark.unit
+
+
+def test_relation_type_keeps_its_name_and_has_two_scope_levels():
+    assert RelationType.__name__ == "RelationType"
+    assert set(RelationType.__members__) == {"Primary", "Related"}
+    assert list(RelationType) == [RelationType.Primary, RelationType.Related]
+
+
+@pytest.mark.parametrize(
+    "legacyRelation",
+    ["Dependency", "Association", "Aggregation", "Composition", "Generalization", "Realization"],
+)
+def test_removed_relation_types_are_rejected(legacyRelation):
+    with pytest.raises(ValueError, match=f"Unknown relation type: {legacyRelation}"):
+        parseAssociations(
+            [{"tag": "example", "relation": legacyRelation, "reason": "legacy"}],
+            lambda name: Tag("tag-example", name),
+        )
 
 
 @pytest.fixture
@@ -118,7 +137,7 @@ def test_fixed_facts_cannot_be_changed_through_input_or_read_views(description):
 
 def test_associations_aggregate_existing_objects_without_exposing_list(description):
     tag = Tag("tag-example", "example")
-    association = TagAssociation(tag, RelationType.Association, "Test relationship")
+    association = TagAssociation(tag, RelationType.Primary, "Test relationship")
     associations = [association]
     derived = DerivedExperience(**description, tagAssociations=associations)
     associations.clear()
@@ -134,18 +153,18 @@ def test_graph_association_changes_are_atomic_and_return_old_tags(description, f
     factual = builder.createFactual("f", facts, {key: value for key, value in description.items() if key != "id"})
     builder.createDerived("c-holder", {
         "title": "C holder", "cue": "", "conclusion": "", "desc": "",
-        "tagAsso": [{"tag": "C", "relation": "Association", "reason": "c"}],
+        "tagAsso": [{"tag": "C", "relation": "Primary", "reason": "c"}],
     })
     graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-A", "A"), RelationType.Association, "a"),
-        TagAssociation(Tag("tag-B", "B"), RelationType.Dependency, "b"),
+        TagAssociation(Tag("tag-A", "A"), RelationType.Primary, "a"),
+        TagAssociation(Tag("tag-B", "B"), RelationType.Related, "b"),
     ], [])
     c = graph.findTag("C")
     assert c is not None
     old = graph.updateTagAssociations("f", ["A"], [
-        TagAssociation(c, RelationType.Association, "c"),
-        TagAssociation(Tag("tag-N", "N"), RelationType.Association, "n"),
-    ], [TagAssociation(Tag("tag-B", "B"), RelationType.Generalization, "revised")])
+        TagAssociation(c, RelationType.Primary, "c"),
+        TagAssociation(Tag("tag-N", "N"), RelationType.Primary, "n"),
+    ], [TagAssociation(Tag("tag-B", "B"), RelationType.Related, "revised")])
     assert {tag.name for tag in old} == {"A", "B", "C"}
     assert {association.tag.name for association in factual.tagAssociations} == {"B", "C", "N"}
     with pytest.raises(ValueError, match="not connected"):
@@ -197,7 +216,7 @@ def test_register_experience_is_atomic_and_uses_canonical_tag_objects(descriptio
         **fields,
         id="registered",
         desc="text",
-        tagAssociations=[TagAssociation(shared, RelationType.Association, "reason")],
+        tagAssociations=[TagAssociation(shared, RelationType.Primary, "reason")],
     )
 
     assert graph.registerExperience(derived) is derived
@@ -217,8 +236,8 @@ def test_register_experience_is_atomic_and_uses_canonical_tag_objects(descriptio
         id="bad",
         desc="text",
         tagAssociations=[
-            TagAssociation(Tag("tag-dupe", "dupe"), RelationType.Association, "a"),
-            TagAssociation(Tag("tag-dupe", "dupe"), RelationType.Dependency, "b"),
+            TagAssociation(Tag("tag-dupe", "dupe"), RelationType.Primary, "a"),
+            TagAssociation(Tag("tag-dupe", "dupe"), RelationType.Related, "b"),
         ],
     )
     with pytest.raises(ValueError, match="Duplicate tag association"):
@@ -297,7 +316,7 @@ def test_rename_preserves_identity_and_associations(description, facts):
         **{key: value for key, value in description.items() if key != "id"},
         id="d",
         desc="text",
-        tagAssociations=[TagAssociation(tag, RelationType.Association, "reason")],
+        tagAssociations=[TagAssociation(tag, RelationType.Primary, "reason")],
     )
     graph.registerExperience(derived)
     renamed = graph.renameTag(tag.id, "after")
@@ -317,7 +336,7 @@ def test_experience_id_cannot_collide_with_a_tag_created_in_the_same_registratio
         id="tag-1",
         desc="",
         tagAssociations=[
-            TagAssociation(Tag("tag-1", "new"), RelationType.Association, "r"),
+            TagAssociation(Tag("tag-1", "new"), RelationType.Primary, "r"),
         ],
     )
     with pytest.raises(ValueError, match="Resource id already exists"):
@@ -334,8 +353,8 @@ def test_associations_reject_two_ids_claiming_one_name(description):
         id="d",
         desc="",
         tagAssociations=[
-            TagAssociation(Tag("id-a", "same"), RelationType.Association, "a"),
-            TagAssociation(Tag("id-b", "same"), RelationType.Dependency, "b"),
+            TagAssociation(Tag("id-a", "same"), RelationType.Primary, "a"),
+            TagAssociation(Tag("id-b", "same"), RelationType.Related, "b"),
         ],
     )
     with pytest.raises(ValueError, match="cannot identify two resources"):
@@ -372,7 +391,7 @@ def test_pre_rename_tag_handle_detaches_by_id_and_forged_handles_do_not(descript
         **fields,
         id="d",
         desc="",
-        tagAssociations=[TagAssociation(tag, RelationType.Association, "r")],
+        tagAssociations=[TagAssociation(tag, RelationType.Primary, "r")],
     )
     graph.registerExperience(derived)
     graph.renameTag(tag.id, "new")
@@ -382,7 +401,7 @@ def test_pre_rename_tag_handle_detaches_by_id_and_forged_handles_do_not(descript
     keep = graph.createTag("keep")
     other = graph.createTag("other")
     graph.updateTagAssociations("d", [], [
-        TagAssociation(keep, RelationType.Association, "r"),
+        TagAssociation(keep, RelationType.Primary, "r"),
     ], [])
     with pytest.raises(ValueError, match="Unknown tag id"):
         graph.updateTagAssociations("d", [Tag("missing-id", "keep")], [], [])
@@ -505,7 +524,7 @@ def test_pending_association_registration_is_atomic(description):
             **{**fields, "title": title},
             id=expId,
             desc="",
-            tagAssociations=[TagAssociation(tag, RelationType.Association, "r")],
+            tagAssociations=[TagAssociation(tag, RelationType.Primary, "r")],
         )
         with pytest.raises(ValueError):
             graph.registerExperience(experience)
@@ -521,14 +540,14 @@ def test_pending_association_update_is_atomic(description, facts):
 
     with pytest.raises(ValueError, match="resource id"):
         graph.updateTagAssociations(
-            "f", [], [TagAssociation(Tag("tag-new", "f"), RelationType.Association, "r")], [],
+            "f", [], [TagAssociation(Tag("tag-new", "f"), RelationType.Primary, "r")], [],
         )
     assert graph.findTag("f") is None
     assert graph.getExperience("f").tagAssociations == []
 
     with pytest.raises(ValueError, match="current name/title"):
         graph.updateTagAssociations(
-            "f", [], [TagAssociation(Tag("T", "new"), RelationType.Association, "r")], [],
+            "f", [], [TagAssociation(Tag("T", "new"), RelationType.Primary, "r")], [],
         )
     assert graph.findTag("new") is None
     assert graph.getExperience("f").tagAssociations == []
@@ -563,7 +582,7 @@ def test_factory_reserves_explicit_experience_id_for_pending_tags(description):
     expId = f"tag-{sha256(tagName.encode('utf-8')).hexdigest()[:8]}"
     derived = builder.createDerived(expId, {
         **fields, "title": "D", "desc": "",
-        "tagAsso": [{"tag": tagName, "relation": "Association", "reason": "r"}],
+        "tagAsso": [{"tag": tagName, "relation": "Primary", "reason": "r"}],
     })
     tag = graph.findTag(tagName)
     assert derived.id == expId

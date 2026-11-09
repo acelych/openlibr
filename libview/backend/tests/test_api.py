@@ -117,6 +117,7 @@ def test_overview_and_detail_follow_shared_contract(tmp_path):
     assert graphPayload["total"] == 3
     assert all(set(node) == {"id", "kind", "title"} for node in graphPayload["nodes"])
     assert all(set(link) == {"source", "target", "relation", "reason"} for link in graphPayload["links"])
+    assert {link["relation"] for link in graphPayload["links"]} == {"Primary", "Related"}
     assert all(
         set(membership) == {"experience", "associations"}
         and set(membership["experience"]) == {"id", "kind", "title"}
@@ -128,6 +129,11 @@ def test_overview_and_detail_follow_shared_contract(tmp_path):
         for membership in graphPayload["memberships"]
     )
     assert {membership["experience"]["id"] for membership in graphPayload["memberships"]} == set(expIds)
+    assert {
+        association["relation"]
+        for membership in graphPayload["memberships"]
+        for association in membership["associations"]
+    } == {"Primary", "Related"}
     focused = client.get("/api/graph", params={"snapshot": snapshotId, "focus": tagId}).json()
     assert focused["total"] == 3
     assert {node["id"] for node in focused["nodes"]} == {tagId, *expIds}
@@ -500,7 +506,7 @@ def test_graph_pages_accumulate_all_nodes_and_edges_without_loss(tmp_path):
                 "tagAsso": [
                     {
                         "tag": tag.name,
-                        "relation": "Association",
+                        "relation": "Primary",
                         "reason": f"reason {index} {tag.name}",
                     }
                     for tag in tags
@@ -611,7 +617,7 @@ def test_focused_graph_memberships_keep_complete_tag_associations(tmp_path):
                 "conclusion": "conclusion",
                 "desc": "description",
                 "tagAsso": [
-                    {"tag": tag.name, "relation": "Association", "reason": reason}
+                    {"tag": tag.name, "relation": "Primary", "reason": reason}
                     for tag, reason in associations
                 ],
             },
@@ -643,12 +649,12 @@ def test_focused_graph_memberships_keep_complete_tag_associations(tmp_path):
     ).json()
     assert {node["id"] for node in focusedTag["nodes"]} == {focus.id, first.id, second.id}
     assert associationsOf(focusedTag, first.id) == {
-        (focus.id, "Association", "shared"),
-        (alpha.id, "Association", "first only"),
+        (focus.id, "Primary", "shared"),
+        (alpha.id, "Primary", "first only"),
     }
     assert associationsOf(focusedTag, second.id) == {
-        (focus.id, "Association", "shared"),
-        (beta.id, "Association", "second only"),
+        (focus.id, "Primary", "shared"),
+        (beta.id, "Primary", "second only"),
     }
     assert associationsOf(focusedTag, first.id) != associationsOf(focusedTag, second.id)
 
@@ -656,8 +662,8 @@ def test_focused_graph_memberships_keep_complete_tag_associations(tmp_path):
         "/api/graph", params={"snapshot": snapshotId, "focus": first.id},
     ).json()
     assert associationsOf(focusedExperience, first.id) == {
-        (focus.id, "Association", "shared"),
-        (alpha.id, "Association", "first only"),
+        (focus.id, "Primary", "shared"),
+        (alpha.id, "Primary", "first only"),
     }
 
     full = client.get("/api/graph", params={"snapshot": snapshotId}).json()

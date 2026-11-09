@@ -139,19 +139,19 @@ def test_deleted_record_names_deletion_commit_and_parent(tmp_path):
 
 def test_tag_history_uses_members_relation_and_reason_not_member_text(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
-    pack = TagAssociation(Tag("tag-pack", "pack"), RelationType.Association, "reason")
+    pack = TagAssociation(Tag("tag-pack", "pack"), RelationType.Primary, "reason")
     addFact(library, "f1", tag=pack)
     c1 = commit(library, "c1")
 
     library.graph.updateExperience("f1", {"title": "f1-title"})
     c2 = commit(library, "c2")
     library.graph.updateTagAssociations("f1", [], [], [
-        TagAssociation(Tag("tag-pack", "pack"), RelationType.Dependency, "reason")
+        TagAssociation(Tag("tag-pack", "pack"), RelationType.Related, "reason")
     ])
     c3 = commit(library, "c3")
     addFact(
         library, "f2",
-        tag=TagAssociation(Tag("tag-pack", "pack"), RelationType.Association, "reason"),
+        tag=TagAssociation(Tag("tag-pack", "pack"), RelationType.Primary, "reason"),
     )
     c4 = commit(library, "c4")
 
@@ -173,14 +173,14 @@ def test_hidden_derived_never_leaks_nor_consumes_limit(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addDerived(
         library, "secret",
-        tag=TagAssociation(Tag("tag-secret-tag", "secret-tag"), RelationType.Association, "hidden"),
+        tag=TagAssociation(Tag("tag-secret-tag", "secret-tag"), RelationType.Primary, "hidden"),
     )
     addDerived(
         library, "public",
-        tag=TagAssociation(Tag("tag-mixed", "mixed"), RelationType.Association, "shown"),
+        tag=TagAssociation(Tag("tag-mixed", "mixed"), RelationType.Primary, "shown"),
     )
     library.graph.updateTagAssociations("secret", [], [
-        TagAssociation(Tag("tag-mixed", "mixed"), RelationType.Association, "also hidden"),
+        TagAssociation(Tag("tag-mixed", "mixed"), RelationType.Primary, "also hidden"),
     ], [])
     c1 = commit(library, "c1")
 
@@ -523,7 +523,7 @@ def test_tag_history_follows_stable_id_across_rename(tmp_path):
     tag = library.graph.createTag("旧名字")
     addFact(
         library, "f",
-        tag=TagAssociation(tag, RelationType.Association, "reason"),
+        tag=TagAssociation(tag, RelationType.Primary, "reason"),
     )
     c1 = commit(library, "c1")
     current = library.graph.renameTag(tag.id, "新名字")
@@ -563,7 +563,7 @@ def test_tag_history_does_not_leak_hidden_derived_membership(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addDerived(
         library, "secret",
-        tag=TagAssociation(Tag("tag-secret", "hidden"), RelationType.Association, "hidden"),
+        tag=TagAssociation(Tag("tag-secret", "hidden"), RelationType.Primary, "hidden"),
     )
     commit(library, "c1")
 
@@ -581,14 +581,14 @@ def test_attaching_a_fact_to_a_hidden_only_tag_is_updated_not_created(tmp_path):
     addDerived(
         library, "secret",
         tag=TagAssociation(
-            Tag("tag-shared", "shared"), RelationType.Association, "hidden"
+            Tag("tag-shared", "shared"), RelationType.Primary, "hidden"
         ),
     )
     c1 = commit(library, "hidden tag")
     addFact(
         library, "f",
         tag=TagAssociation(
-            Tag("tag-shared", "shared"), RelationType.Association, "visible"
+            Tag("tag-shared", "shared"), RelationType.Primary, "visible"
         ),
     )
     c2 = commit(library, "fact attaches")
@@ -611,7 +611,7 @@ def test_orphan_becoming_hidden_only_is_updated_not_deleted(tmp_path):
     c1 = commit(library, "orphan")
     addDerived(
         library, "secret",
-        tag=TagAssociation(orphan, RelationType.Association, "hidden"),
+        tag=TagAssociation(orphan, RelationType.Primary, "hidden"),
     )
     c2 = commit(library, "hidden only")
 
@@ -635,7 +635,7 @@ def test_compare_contents_matches_history_for_the_same_transition(tmp_path):
     tag = library.graph.createTag("旧名")
     addFact(
         library, "f",
-        tag=TagAssociation(tag, RelationType.Association, "r"),
+        tag=TagAssociation(tag, RelationType.Primary, "r"),
     )
     commit(library, "c1")
     before = library.contents()

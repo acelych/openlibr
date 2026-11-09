@@ -91,12 +91,8 @@ classDiagram
     }
     class RelationType {
         <<enumeration>>
-        Dependency
-        Association
-        Aggregation
-        Composition
-        Generalization
-        Realization
+        Primary
+        Related
     }
     class ExperienceBuilder {
         <<interface>>
@@ -154,7 +150,7 @@ classDiagram
 - Experience 聚合 TagAssociation；后者通过关联引用 Tag。relation 按内嵌枚举值建模为组合，组合的是该实例的属性值，不是枚举类型定义。
 - 实线空心三角表示经验子类泛化；虚线空心三角表示具体工厂实现接口。普通实线箭头表示可导航引用，虚线箭头表示使用依赖。
 
-UML2 对组合属性包含对象或值的说明见 [Property 文档](https://download.eclipse.org/modeling/mdt/uml2/javadoc/5.0.0/org/eclipse/uml2/uml/Property.html)。知识关系枚举与软件类图的关系是两个层面，不能因枚举取 Composition 就改变软件对象所有权。
+UML2 对组合属性包含对象或值的说明见 [Property 文档](https://download.eclipse.org/modeling/mdt/uml2/javadoc/5.0.0/org/eclipse/uml2/uml/Property.html)。知识关系枚举与软件类图的关系是两个层面，不能因关联取 Primary 就改变软件对象所有权。
 
 ### 1.3 Tag、经验身份与共有字段
 
@@ -193,13 +189,13 @@ resources = {
 }
 tagsByName = {"T1": tags[0], "T2": tags[1]}
 E1.tagAssociations = [
-    TagAssociation(tags[0], Dependency, "本次实验运行依赖 T1 指定的平台。"),
-    TagAssociation(tags[1], Association, "本次实验涉及 T2 对应的比较对象。")
+    TagAssociation(tags[0], Primary, "本次实验的运行条件和结果都属于 T1 指定的情形。"),
+    TagAssociation(tags[1], Related, "本次实验涉及 T2 对应的比较对象，但不以它界定问题范围。")
 ]
-E2.tagAssociations = [TagAssociation(tags[0], Association, "本次记录包含 T1 对应情形下的结果。")]
+E2.tagAssociations = [TagAssociation(tags[0], Related, "本次记录提到 T1 对应情形，但不由它决定归类。")]
 ```
 
-全量清单、资源索引和邻接清单引用相同的 Tag 与 E1、E2，不复制节点对象；经验持有相应标签关联。例子说明数据组织，不代表真实实验或六种关系词汇的最终使用规范。
+全量清单、资源索引和邻接清单引用相同的 Tag 与 E1、E2，不复制节点对象；经验持有相应标签关联。例子说明数据组织，不代表真实实验或两级关系词汇的最终使用规范。
 
 ## 2. 标签关联
 
@@ -208,19 +204,17 @@ E2.tagAssociations = [TagAssociation(tags[0], Association, "本次记录包含 T
 | 成员 | 类型／文件表达 | 用途 |
 | --- | --- | --- |
 | tag | Tag；fact.jsonl／deriv.jsonl 中写标签 id，CLI 提交写名称 | 与哪个标签关联 |
-| relation | RelationType；文件中用枚举文本 | 六种关系之一 |
-| reason | String | 一句话理由 |
+| relation | RelationType；文件中用枚举文本 | Primary 或 Related |
+| reason | String | 该关联成立及选择该层级的具体解释 |
 
 | 枚举值 | 含义 |
 | --- | --- |
-| Dependency | 依赖 |
-| Association | 关联 |
-| Aggregation | 聚合 |
-| Composition | 组合 |
-| Generalization | 泛化 |
-| Realization | 实现 |
+| Primary | 经验确实落在该标签的问题范围内；标记该标签时沿此关联扩展待查事实 |
+| Related | 经验与该标签有可用于组织或查询的联系，但不因此把经验纳入该标签的问题范围 |
 
-关系类型不等于关联强度。例如实现运算、依赖平台和属于某种概念是不同关系，不能一律解释为强关联。六种词汇如何对应各类知识联系仍需细化。
+两级关系不表示关联强度，也不表示递归深度。Primary 是范围归属：标记一个已有标签时，只有通过 Primary 关联到它的未查事实才去重入队；Related 仍可出现在读取、重组和历史查询中，但在范围扩展时不入队，除非当前事实自身被检查并重新判断。一个经验对同一标签至多保留一条关联，层级变化通过 revise 修改。
+
+reason 是经验到标签关联的具体解释：说明这一经验为何适用该标签，以及为何选择 Primary 或 Related 这一层级。它不是事实证据，不是标签定义，也不是递归深度或流程状态；理由中的断言仍需由经验内容或事实支持，并且必须可测试。
 
 持久化关联只保存标签 id，不使用名称；加载时先读 tag.jsonl，再由 id 取得 canonical Tag。CLI 的关联提交仍以名称为输入（允许中文），在 graph 边界按唯一名称查找或创建候选并解析为 Tag 后写入。tagAsso 中不重复保存经验 id、事实、完整分析或一套独立证据字段。具体解释保留在经验内容；主观原因属于派生建模，不作为事实记录。
 
@@ -280,8 +274,8 @@ E2.tagAssociations = [TagAssociation(tags[0], Association, "本次记录包含 T
   "tagAsso": [
     {
       "tag": "tag-1",
-      "relation": "Association",
-      "reason": "本经验记录了与结果一致性有关的一次检查。"
+      "relation": "Primary",
+      "reason": "本经验记录的检查条件和结果都属于结果一致性这一范围，因此按主要关联归类。"
     }
   ],
   "conclusion": "结论应对应本次记录，不把一次检查扩大成所有情形下的判断。"
@@ -391,11 +385,11 @@ CLI 的 detach／connect／revise 仍使用名称输入（允许中文）；grap
   "expId": "exp-example",
   "detach": ["A"],
   "connect": [
-    {"tag":"C","relation":"Association","reason":"该经验涉及 C 所指的情形。"},
-    {"tag":"N","relation":"Association","reason":"该经验提供了 N 对应的新划分入口。"}
+    {"tag":"C","relation":"Primary","reason":"该经验属于 C 所指的情形，并应由该标签组织。"},
+    {"tag":"N","relation":"Primary","reason":"该经验提供了 N 对应的新划分入口，属于该范围。"}
   ],
   "revise": [
-    {"tag":"B","relation":"Dependency","reason":"该经验的适用条件依赖 B 所指的前提。"}
+    {"tag":"B","relation":"Related","reason":"该经验仅与 B 所指的前提相关，但不以它界定本轮范围。"}
   ]
 }
 ```
@@ -423,7 +417,7 @@ GraphExperienceBuilder 实现接口，持有目标 graph。工厂只决定生成
 
 - 事实记录：`facts` 必须同时包含 environment、background、process、results；environment 为 string[]，background／process 为 string，results 为 `[string, Reference[]]` 数组。
 - 依据：source 为非空 string，content 为 string，lines 可选且为 `[start, end]` 正整数。
-- 关联：提交中的 tag 是非空名称 string（允许中文），relation 为六种枚举文本之一，reason 为 string；同一标签不能在同一 change 的 detach／connect／revise 中重复。持久化时该字段改写为标签 id。
+- 关联：提交中的 tag 是非空名称 string（允许中文），relation 为 `Primary` 或 `Related`，reason 为 string；同一标签不能在同一 change 的 detach／connect／revise 中重复。持久化时该字段改写为标签 id。
 - 补丁：事实只接受 title、cue、conclusion，派生再接受 desc；值为 string，未知键拒绝。
 - 检索：abstract 为 string，reference 每项必须含 id、title、cue，且与当前经验一致。
 - id 可选；缺省时由工厂按已校验 title 生成 `exp-XXXXXXXX`，显式 id 原样使用且无哈希格式限制。任何 id 不得与当前 Tag／Experience、已预留资源或同一操作中的 pending 候选 id 重复，也不得等于任何现有 name／title；任何 name／title 也不得等于当前或预留 id。新建事实的 tagAsso 只能为空，派生内容维护阶段也不能提交非空 tagAsso。

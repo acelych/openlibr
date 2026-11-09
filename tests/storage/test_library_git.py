@@ -110,7 +110,7 @@ def test_dirty_knowledge_without_checkpoint_cannot_start_a_new_iteration(tmp_pat
         "baseVersion": None, "snapshot": library.serialize(), "message": "first",
     })
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-x", "x"), RelationType.Association, "x"),
+        TagAssociation(Tag("tag-x", "x"), RelationType.Primary, "x"),
     ], [])
     library.save()
     with pytest.raises(LibraryGitError, match="without a recovery checkpoint"):

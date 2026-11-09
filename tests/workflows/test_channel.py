@@ -70,14 +70,14 @@ def questionController(tmp_path, count=3):
     for index in range(1, count + 1):
         addFacts(library, f"e{index}")
     library.graph.updateTagAssociations("e1", [], [
-        TagAssociation(Tag("tag-a", "a"), RelationType.Association, "a"),
+        TagAssociation(Tag("tag-a", "a"), RelationType.Primary, "a"),
     ], [])
     for index in range(1, count):
         library.graph.updateTagAssociations(f"e{index}", [], [
-            TagAssociation(Tag(f"tag-t{index}", f"t{index}"), RelationType.Association, "r"),
+            TagAssociation(Tag(f"tag-t{index}", f"t{index}"), RelationType.Primary, "r"),
         ], [])
         library.graph.updateTagAssociations(f"e{index + 1}", [], [
-            TagAssociation(Tag(f"tag-t{index}", f"t{index}"), RelationType.Association, "r"),
+            TagAssociation(Tag(f"tag-t{index}", f"t{index}"), RelationType.Primary, "r"),
         ], [])
     library.save()
     controller = WorkflowController(library, WorkflowRequest(
@@ -367,10 +367,10 @@ def test_hidden_derived_read_errors_do_not_leak_content(tmp_path):
         "desc": "SECRET_DESC",
     })
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.save()
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
@@ -400,13 +400,13 @@ def test_edit_derived_scope_errors_do_not_leak_unrelated_content(tmp_path):
         "desc": "SECRET_DESC",
     })
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d1"),
     ], [])
     library.graph.updateTagAssociations("d2", [], [
-        TagAssociation(Tag("tag-other", "other"), RelationType.Association, "d2"),
+        TagAssociation(Tag("tag-other", "other"), RelationType.Primary, "d2"),
     ], [])
     library.save()
     controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("f",)))
@@ -661,7 +661,7 @@ def test_tag_and_association_views_keep_names_with_stable_ids(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addFacts(library, "f")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-topic", "主题"), RelationType.Association, "reason"),
+        TagAssociation(Tag("tag-topic", "主题"), RelationType.Primary, "reason"),
     ], [])
     library.save()
     controller = WorkflowController(library, WorkflowRequest("ask", question="q"))
@@ -676,5 +676,5 @@ def test_tag_and_association_views_keep_names_with_stable_ids(tmp_path):
         )["experience"]
         assert experience["tagAsso"] == [{
             "tag": "tag-topic", "name": "主题",
-            "relation": "Association", "reason": "reason",
+            "relation": "Primary", "reason": "reason",
         }]

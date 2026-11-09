@@ -1,9 +1,4 @@
-import {
-  relationIsDashed,
-  relationMarkerKind,
-  relationVisual,
-  type RelationMarkerKind,
-} from './relations';
+import { relationIsDashed, relationVisual } from './relations';
 import {
   tagClusterColor,
   tagNodeGeometry,
@@ -140,7 +135,6 @@ export interface KnowledgeGraphEdgeSpec {
   relation: string | null;
   label: string | null;
   dashed: boolean;
-  marker: RelationMarkerKind | null;
   composite: boolean;
   count: number;
   width: number;
@@ -239,7 +233,6 @@ export function buildKnowledgeGraphSnapshot(
       relation: spoke.relation,
       label: highlighted && visual ? visual.label : null,
       dashed: !spoke.composite && relationIsDashed(spoke.relation),
-      marker: spoke.composite ? null : relationMarkerKind(spoke.relation),
       composite: spoke.composite,
       count: spoke.count,
       width: spokeWidth(spoke.count, highlighted, spoke.composite),

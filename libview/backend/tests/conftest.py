@@ -47,7 +47,7 @@ def buildContents() -> tuple[dict[str, str], dict[str, str], str, str]:
             "title": "fact one",
             "cue": "cue",
             "conclusion": "conclusion",
-            "tagAsso": [{"tag": "alpha", "relation": "Association", "reason": "reason"}],
+            "tagAsso": [{"tag": "alpha", "relation": "Primary", "reason": "reason"}],
         },
     )
     derived = builder.createDerived(
@@ -57,7 +57,7 @@ def buildContents() -> tuple[dict[str, str], dict[str, str], str, str]:
             "cue": "cue",
             "conclusion": "conclusion",
             "desc": "description",
-            "tagAsso": [{"tag": "alpha", "relation": "Dependency", "reason": "reason"}],
+            "tagAsso": [{"tag": "alpha", "relation": "Related", "reason": "reason"}],
         },
     )
     before = library.serialize()

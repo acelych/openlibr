@@ -29,7 +29,7 @@
 
 标签和经验属于同一网络。概念上经验连接多个标签；程序采用两类节点的二分关联，同类节点不直接连边。Tag 是冻结的 `Tag(id, name)` 资源：id 稳定且默认由 graph 的共享 SHA-256 分配器生成，名称唯一、可使用中文、不得含空白字符且最长 32 个字符；范围由实际事实关联体现，不靠自带定义、边界或别名列表裁定。
 
-递归只用于**重组前的问题范围发现**：标记问题 tag，沿事实邻接扩展待查事实；不边检查边重组，也不在候选 B、D 间反复改写。后续内容修改不自动重开本轮发现范围。
+递归只用于**重组前的问题范围发现**：标记问题 tag，沿该标签的 Primary 事实关联扩展待查事实；Related 关联保留给组织与查询，不因标记而把事实入队。不边检查边重组，也不在候选 B、D 间反复改写。后续内容修改不自动重开本轮发现范围。
 
 目录、树和局部谱系是阅读视图，不是知识唯一合法的形态。同一经验可以通过多条有依据的路径发现，不因一个树视图只能指定一个父节点就删除其他联系。
 
@@ -128,7 +128,7 @@ CRUD 指允许对象与范围内的操作，不取消事实不可整体删除的
 | --- | --- | --- |
 | 事实贴标签 | 当前事实、现有标签和事实关联 | 提出暂定标签及关系理由，由程序应用 |
 | 质疑当前事实 | 当前事实和不变的既有组织 | 同一 Agent 逐项提交问题 tag，CLI 消费后返回下一条事实或本轮工作已完成 |
-| 扩展问题范围 | 有效质疑结果、新标记 tag 的事实邻接 | 程序记已查、扩大标记，未查且未入队的事实去重入队 |
+| 扩展问题范围 | 有效质疑结果、新标记 tag 的 Primary 事实邻接 | 程序记已查、扩大标记，仅将 Primary 关联中未查且未入队的事实去重入队 |
 | 出队 | 去重队列及已查集合 | 有待查时取下一事实，返回质疑活动；资源不足时按执行错误停止，不等待补充 |
 | tag 重组 | 闭合范围内的事实、标记集合与硬边界 | 检查完成后重组标签，或确认无需改组；仍不可见派生 |
 | 派生内容维护 | 此时首次加载相关旧派生，附事实与重组结果 | 修正、补充、新建或删除内容 |
@@ -145,14 +145,14 @@ CRUD 指允许对象与范围内的操作，不取消事实不可整体删除的
 本轮程序保存问题标签集合、待查事实集合、已成功检查记录，不增加 Tag 的问题标志、版本或自判断成员。
 
 1. 问题标记只增加；旧组织和事实在问题范围发现循环中不改写。
-2. 一个 tag 第一次被标记时，只加入相关的未查事实；待查项不重复加入。
+2. 一个 tag 第一次被标记时，只加入通过 Primary 关联到该 tag 的未查事实；Related 关联仍可读取和用于组织，但不触发入队；待查项不重复加入。
 3. 一条事实的判断经 CLI 校验且被程序成功消费后即记为已查；入口事实也计入，不等待整个质疑 Agent 会话退出。
 4. 质疑根据这条事实与固定旧组织发现更多问题；综合整批材料如何改组，只能在范围检查完成后决定。
 5. 未成功提交或未消费的当前项不能算已检查。后续调用失败或资源不足不抹掉此前已消费的判断，范围未闭合时不提前重组。
 
 调用任务及派生权限见 [WORKFLOW 3.6](WORKFLOW.md#36-逐调用的任务与-cli-契约)。程序启动一个质疑 Agent，提供入口事实 ID；Agent 通过 CLI 按需查询并提交当前判断。CLI 在同次提交响应中返回下一条待判断事实或工作完成，新增标记、去重、已查记录和出队由程序完成。队列清空后还须确认本状态工作完成且 Agent 正常结束，才进入先验知识重组。
 
-例如，e1 连 a、b，e2 连 b、c，e3 连 c：
+例如，以下连接均为 Primary：e1 连 a、b，e2 连 b、c，e3 连 c；同名 tag 的 Related 连接不会进入待查队列：
 
 | 操作 | 标记 tag | 待查 | 已查 |
 | --- | --- | --- | --- |
@@ -175,7 +175,7 @@ flowchart TB
     INPUT --> INIT[["初始化经验：同一 Agent<br/>整理输入事实并贴暂定标签<br/>已有事实跳过创建；派生禁读"]]
     INIT -->|本状态工作完成且会话正常结束| CURRENT["固定旧组织，将入口事实作为当前项"]
     CURRENT --> QUESTION[["经验质疑：同一 Agent<br/>查询当前经验并提交判断；派生禁读"]]
-    QUESTION -->|CLI 接收当前判断| MARK["即时消费：记已查、求新增标记<br/>相关未查事实去重入队"]
+    QUESTION -->|CLI 接收当前判断| MARK["即时消费：记已查、求新增标记<br/>Primary 关联的未查事实去重入队"]
     MARK --> QUEUE{"是否还有待查事实"}
     QUEUE -->|有待查| TAKE["CLI 响应返回下一经验"]
     TAKE -->|原 Agent 继续判断| QUESTION
@@ -472,7 +472,7 @@ CLI 由有界协作者承担，不建立命令类族或执行框架：`CliApplic
 
 - `FactInput`：可选 `id: string`；必需 `title: string`；可选 `cue`、`conclusion: string`；可选 `tagAsso`（新事实只能为空数组）；必需 `facts`：`{environment: string[], background: string, process: string, results: [string, Reference[]][]}`。
 - `Reference`：`{source: nonempty string, content: string, lines?: [positive int, positive int]}`。
-- `Association`：`{tag: nonempty string, relation: "Dependency"|"Association"|"Aggregation"|"Composition"|"Generalization"|"Realization", reason: string}`；`tag` 是名称（允许中文），由 graph 边界解析为 canonical Tag。
+- `Association`：`{tag: nonempty string, relation: "Primary"|"Related", reason: string}`；`tag` 是名称（允许中文），由 graph 边界解析为 canonical Tag。Primary 表示经验落在该标签的问题范围内，标记该标签时参与待查事实扩展；Related 表示可用于组织或查询但不触发范围扩展。`reason` 说明该关联为何成立以及为何选择该层级，不是事实证据、标签定义或递归深度。
 - `Change`：`{expId: nonempty string, detach?: string[], connect?: Association[], revise?: Association[]}`；detach 也是标签名称输入。
 - `DerivedCreate`：可选 `id`；必需 `title`；可选 `cue`、`conclusion`、`desc`（均为 string）；可选 `tagAsso`（本阶段只能为空数组）。
 - `DescPatch`：`{title?, cue?, conclusion?, desc?}`，值均为 string。

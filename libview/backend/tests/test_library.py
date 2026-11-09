@@ -86,7 +86,7 @@ def test_tag_relation_change_is_visible_in_relations_field(tmp_path):
             "cue": "cue",
             "conclusion": "conclusion",
             "desc": "description",
-            "tagAsso": [{"tag": "alpha", "relation": "Association", "reason": "old reason"}],
+            "tagAsso": [{"tag": "alpha", "relation": "Primary", "reason": "old reason"}],
         },
     )
     before = library.serialize()

@@ -27,7 +27,7 @@ Decide whether the current fact exposes a concrete problem in the fixed old orga
 
 ## Choosing a mark target
 
-- Prefer an existing tag when one names the affected, overbroad, or misrelated grouping. Marking an existing name is a scope signal: it can expand review to unexamined facts already related to that tag. Use it when the problem is genuinely about that tag's current membership.
+- Prefer an existing tag when one names the affected, overbroad, or misrelated grouping. Marking an existing name is a scope signal: it can expand review to unexamined facts whose Primary association places them in that tag's problem scope. Related associations remain readable for organization and query but do not enqueue facts. Use an existing mark when the problem is genuinely about that tag's current membership.
 - A name not currently present is accepted as a flag, but it creates no tag resource and expands no adjacency scope. Use it only when no existing tag can name the concrete gap. Its reason must describe the gap in the current fact's conditions, results, or role, never a speculative final taxonomy.
 - Do not pretend that a new mark's related scope was reviewed. A new flag has no members, so do not describe hypothetical members, unseen facts, or a future grouping as if they had been examined.
 - There is no rule that only existing names may be marked, but an existing affected, overbroad, or misrelated tag is usually the more informative target when it applies.

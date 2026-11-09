@@ -4,7 +4,6 @@ import type {
   KnowledgeGraphNodeSpec,
   KnowledgeGraphSnapshot,
 } from './knowledgeGraphModel';
-import type { RelationMarkerKind } from './relations';
 
 export interface KnowledgeGraphViewport {
   x: number;
@@ -28,17 +27,6 @@ const EASING = 'ease-in-out-cubic';
 const SELECTED_COLOR = '#0b5f59';
 const NORMAL_LINE = '#cbd2db';
 const LABEL_COLOR = '#0b5f59';
-
-const ARROWS: Record<
-  RelationMarkerKind | 'none',
-  { shape: string; fill: 'filled' | 'hollow' }
-> = {
-  'open-arrow': { shape: 'vee', fill: 'hollow' },
-  'hollow-diamond': { shape: 'diamond', fill: 'hollow' },
-  'filled-diamond': { shape: 'diamond', fill: 'filled' },
-  'hollow-triangle': { shape: 'triangle', fill: 'hollow' },
-  none: { shape: 'none', fill: 'filled' },
-};
 
 function cytoscapeColor(color: string): string {
   const hsl = /^hsl\(([-\d.]+)\s+([-\d.]+)%\s+([-\d.]+)%\)$/.exec(color);
@@ -112,14 +100,7 @@ function nodeStyle(spec: KnowledgeGraphNodeSpec): cytoscape.Css.Node {
   } as cytoscape.Css.Node;
 }
 
-function edgeArrow(
-  spec: KnowledgeGraphEdgeSpec,
-): { shape: string; fill: 'filled' | 'hollow' } {
-  return ARROWS[spec.marker ?? 'none'];
-}
-
 function edgeStyle(spec: KnowledgeGraphEdgeSpec): cytoscape.Css.Edge {
-  const arrow = edgeArrow(spec);
   const color = spec.highlighted ? SELECTED_COLOR : NORMAL_LINE;
   return {
     'curve-style': 'straight',
@@ -127,10 +108,6 @@ function edgeStyle(spec: KnowledgeGraphEdgeSpec): cytoscape.Css.Edge {
     'line-color': color,
     'line-style': spec.dashed ? 'dashed' : 'solid',
     'line-dash-pattern': [5, 4],
-    'target-arrow-shape': arrow.shape,
-    'target-arrow-fill': arrow.fill,
-    'target-arrow-color': color,
-    'source-arrow-shape': 'none',
     label: spec.label ?? '',
     color: LABEL_COLOR,
     'font-size': 10,
@@ -235,7 +212,6 @@ function sameEdgeContent(
       previous.relation === next.relation &&
       previous.label === next.label &&
       previous.dashed === next.dashed &&
-      previous.marker === next.marker &&
       previous.composite === next.composite &&
       previous.count === next.count &&
       previous.width === next.width &&
@@ -346,6 +322,7 @@ export function createKnowledgeGraphCore(
     boxSelectionEnabled: false,
     autounselectify: true,
     autoungrabify: true,
+    userZoomingEnabled: false,
     minZoom: 0.2,
     maxZoom: 2,
     textureOnViewport: false,

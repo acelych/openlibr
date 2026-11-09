@@ -469,7 +469,7 @@ def test_main_renders_the_loopback_query_result_once(tmp_path, monkeypatch, caps
         "environment": [], "background": "b", "process": "p", "results": [],
     }, {"title": "Title", "cue": "Cue", "conclusion": "X"})
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-topic", "topic"), RelationType.Association, "reason"),
+        TagAssociation(Tag("tag-topic", "topic"), RelationType.Primary, "reason"),
     ], [])
     library.save()
     controller = WorkflowController(library, WorkflowRequest("ask", question="q"))
@@ -650,7 +650,7 @@ def test_task_set_reports_invalid_tag_name_without_consuming_task(
             "expId": tagTask.itemId,
             "connect": [{
                 "tag": "invalid name",
-                "relation": "Association",
+                "relation": "Primary",
                 "reason": "reason",
             }],
         })

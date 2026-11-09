@@ -405,10 +405,10 @@ def test_next_context_switches_method_only_with_the_controller_action(tmp_path):
     addFact(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.save()
     controller = WorkflowController(
@@ -863,7 +863,7 @@ class PromptDrivingExecutor:
         if action == "tag_fact":
             self.factualId = task.itemId
             return {"expId": task.itemId, "connect": [
-                {"tag": "a", "relation": "Association", "reason": "r"},
+                {"tag": "a", "relation": "Primary", "reason": "r"},
             ]}
         if action == "judge_current":
             return {"questionTags": []}
@@ -987,7 +987,7 @@ def test_user_supplied_chinese_material_question_and_tags_are_preserved(tmp_path
     controller.submit({
         "expId": "f",
         "connect": [{
-            "tag": "中文标签", "relation": "Association", "reason": "中文理由",
+            "tag": "中文标签", "relation": "Primary", "reason": "中文理由",
         }],
     }, tagTask.taskId)
     assert library.graph.findTag("中文标签").name == "中文标签"

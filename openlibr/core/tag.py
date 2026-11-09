@@ -18,12 +18,8 @@ class Tag:
 
 
 class RelationType(Enum):
-    Dependency = "Dependency"
-    Association = "Association"
-    Aggregation = "Aggregation"
-    Composition = "Composition"
-    Generalization = "Generalization"
-    Realization = "Realization"
+    Primary = "Primary"
+    Related = "Related"
 
 
 @dataclass(frozen=True)

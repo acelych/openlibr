@@ -72,7 +72,7 @@ class CliDrivingExecutor:
         if action == "tag_fact":
             self.factualId = task["item"]
             return {"expId": task["item"], "connect": [
-                {"tag": "a", "relation": "Association", "reason": "r"}
+                {"tag": "a", "relation": "Primary", "reason": "r"}
             ]}
         if action == "judge_current":
             return {"questionTags": []}
@@ -514,7 +514,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         "environment": ["e"], "background": "b", "process": "p", "results": [],
     }, {"title": "T", "cue": "C", "conclusion": "X"})
     library.graph.updateTagAssociations("factual-1", [], [
-        TagAssociation(Tag("tag-topic", "topic"), RelationType.Association, "r"),
+        TagAssociation(Tag("tag-topic", "topic"), RelationType.Primary, "r"),
     ], [])
     library.save()
     captured = {}

@@ -24,11 +24,11 @@ def test_library_round_trip_uses_only_three_jsonl_files(tmp_path):
         "results": [["statement", [{"source": "run.log", "lines": [1, 2], "content": "observed"}]]],
     }, {"title": "Fact", "cue": "cue", "conclusion": "conclusion"})
     library.graph.updateTagAssociations(
-        "f", [], [TagAssociation(tag, RelationType.Association, "reason")], []
+        "f", [], [TagAssociation(tag, RelationType.Primary, "reason")], []
     )
     builder.createDerived("d", {
         "title": "Derived", "cue": "dc", "conclusion": "conditional", "desc": "## Body",
-        "tagAsso": [{"tag": "condition", "relation": "Association", "reason": "same tag"}],
+        "tagAsso": [{"tag": "condition", "relation": "Primary", "reason": "same tag"}],
     })
     library.save()
     assert {path.name for path in library.root.iterdir()} == {
@@ -62,6 +62,28 @@ def test_library_round_trip_uses_only_three_jsonl_files(tmp_path):
     } == {"f", "d"}
 
 
+def test_primary_and_related_associations_persist_with_reason(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    library.graph.createExperienceBuilder().createFactual("f", {
+        "environment": [], "background": "", "process": "", "results": [],
+    }, {"title": "T", "cue": "", "conclusion": ""})
+    library.graph.updateTagAssociations("f", [], [
+        TagAssociation(Tag("tag-primary", "primary"), RelationType.Primary, "belongs to the scope"),
+        TagAssociation(Tag("tag-related", "related"), RelationType.Related, "context only"),
+    ], [])
+    library.save()
+
+    loaded = KnowledgeLibrary(library.root)
+    associations = {
+        association.tag.name: (association.relation, association.reason)
+        for association in loaded.graph.getExperience("f").tagAssociations
+    }
+    assert associations == {
+        "primary": (RelationType.Primary, "belongs to the scope"),
+        "related": (RelationType.Related, "context only"),
+    }
+
+
 def test_loading_never_generates_tag_ids_and_keeps_orphans(tmp_path):
     root = tmp_path / "library"
     root.mkdir()
@@ -87,7 +109,7 @@ def test_rename_preserves_id_and_associations_across_reload(tmp_path):
     }, {"title": "T", "cue": "", "conclusion": ""})
     original = library.graph.createTag("旧名称")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(original, RelationType.Dependency, "reason"),
+        TagAssociation(original, RelationType.Related, "reason"),
     ], [])
     renamed = library.graph.renameTag(original.id, "新名称")
     assert renamed.id == original.id
@@ -119,7 +141,7 @@ def test_unknown_tag_reference_in_stored_association_is_rejected(tmp_path):
     (root / "tag.jsonl").write_text("", encoding="utf-8")
     (root / "fact.jsonl").write_text(json.dumps({"f": {
         "title": "T", "cue": "", "conclusion": "",
-        "tagAsso": [{"tag": "tag-missing", "relation": "Association", "reason": "r"}],
+        "tagAsso": [{"tag": "tag-missing", "relation": "Primary", "reason": "r"}],
         "facts": {"environment": [], "background": "", "process": "", "results": []},
     }}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unknown tag id: tag-missing"):
@@ -306,7 +328,7 @@ def test_parse_contents_builds_read_only_graph_without_io_or_current_graph(tmp_p
     contents = _snapshot(
         [{"tag-1": {"name": "条件"}}],
         [{"f": _associated_fact_body("F", [
-            {"tag": "tag-1", "relation": "Association", "reason": "same"},
+            {"tag": "tag-1", "relation": "Primary", "reason": "same"},
         ])}],
         [{"d": _derived_body("D")}],
     )
@@ -344,14 +366,14 @@ def test_compare_contents_reports_created_updated_deleted_and_tag_changes():
     before = _snapshot(
         [{"tag-1": {"name": "旧名"}}],
         [{"f": _associated_fact_body("F", [
-            {"tag": "tag-1", "relation": "Association", "reason": "r"},
+            {"tag": "tag-1", "relation": "Primary", "reason": "r"},
         ])}],
         [{"d": _derived_body("D")}],
     )
     after = _snapshot(
         [{"tag-1": {"name": "新名"}}, {"tag-2": {"name": "new"}}],
         [{"f": _associated_fact_body("F", [
-            {"tag": "tag-2", "relation": "Dependency", "reason": "r2"},
+            {"tag": "tag-2", "relation": "Related", "reason": "r2"},
         ])}, {"f2": _associated_fact_body("F2")}],
         [],
     )
@@ -372,14 +394,14 @@ def test_compare_contents_honors_visible_and_rejects_invalid_input():
         [{"tag-shared": {"name": "shared"}}],
         [],
         [{"secret": {**_derived_body("Secret"), "tagAsso": [
-            {"tag": "tag-shared", "relation": "Association", "reason": "hidden"},
+            {"tag": "tag-shared", "relation": "Primary", "reason": "hidden"},
         ]}}],
     )
     after = _snapshot(
         [{"tag-shared": {"name": "renamed"}}],
         [],
         [{"secret": {**_derived_body("Secret 2"), "tagAsso": [
-            {"tag": "tag-shared", "relation": "Association", "reason": "hidden"},
+            {"tag": "tag-shared", "relation": "Primary", "reason": "hidden"},
         ]}}],
     )
     visible = lambda experience: experience.id != "secret"
@@ -418,7 +440,7 @@ def test_parse_contents_rejects_invalid_snapshot_shape(tmp_path, contents, messa
         [{"tag-1": _associated_fact_body("T")}],
     ), "Duplicate"),
     (_snapshot(factBody=[{"f": _associated_fact_body("T", [
-        {"tag": "tag-missing", "relation": "Association", "reason": "r"},
+        {"tag": "tag-missing", "relation": "Primary", "reason": "r"},
     ])}]), "unknown tag id"),
 ])
 def test_resource_ids_rejects_invalid_snapshots_instead_of_skipping(

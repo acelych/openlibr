@@ -24,7 +24,7 @@ from uuid import uuid4
 from ..core.builder import parseAssociations
 from ..core.derived import DerivedExperience
 from ..core.factual import FactualExperience, parseFacts
-from ..core.tag import Tag
+from ..core.tag import RelationType, Tag
 from ..storage.library import KnowledgeLibrary
 
 
@@ -1145,7 +1145,7 @@ class WorkflowController:
                     self._task = self._newTask(
                         "reorganize_tags", None,
                         {"changes": [{"expId": "factual-example", "detach": [],
-                                      "connect": [{"tag": "split", "relation": "Association",
+                                      "connect": [{"tag": "split", "relation": "Primary",
                                                    "reason": "The fact belongs to a narrower class."}],
                                       "revise": []}]},
                         self._scopeDetails(),
@@ -1346,6 +1346,13 @@ class WorkflowController:
             )
             for experience in related:
                 if not isinstance(experience, FactualExperience):
+                    continue
+                applicable = any(
+                    association.tag.id == canonical.id
+                    and association.relation is RelationType.Primary
+                    for association in experience.tagAssociations
+                )
+                if not applicable:
                     continue
                 expId = experience.id
                 if expId in self._checked or expId in self._pendingMembers:
@@ -1930,7 +1937,7 @@ class WorkflowController:
         self._task = self._newTask(
             "tag_fact", expId,
             {"expId": expId, "connect": [
-                {"tag": "condition", "relation": "Association", "reason": "Why this tag applies."}
+                {"tag": "condition", "relation": "Primary", "reason": "Why this tag applies."}
             ]},
         )
 

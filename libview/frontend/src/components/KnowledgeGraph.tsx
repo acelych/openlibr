@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
@@ -236,7 +235,8 @@ export function KnowledgeGraph({
 
   useEffect(() => {
     const container = canvasRef.current;
-    if (!container) {
+    const graphContainer = containerRef.current;
+    if (!container || !graphContainer) {
       return;
     }
     const instance = createKnowledgeGraphCore(container);
@@ -266,15 +266,31 @@ export function KnowledgeGraph({
     const handleNodeDoubleTap = (event: cytoscape.EventObject): void => {
       callbacksRef.current.onOpenNode(event.target.id());
     };
+    const handleWheel = (event: WheelEvent): void => {
+      event.preventDefault();
+      event.stopPropagation();
+      const bounds = container.getBoundingClientRect();
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      zoomKnowledgeGraphCore(instance, Math.exp(-delta * 0.0025), {
+        x: event.clientX - bounds.left,
+        y: event.clientY - bounds.top,
+      });
+      callbacksRef.current.onViewportChange?.(
+        readKnowledgeGraphViewport(instance),
+      );
+      redrawMinimap(instance);
+    };
     instance.on('tap', handleTap);
     instance.on('tap', 'node', handleNodeTap);
     instance.on('dbltap', 'node', handleNodeDoubleTap);
+    graphContainer.addEventListener('wheel', handleWheel, { passive: false });
 
     return () => {
       unsubscribe();
       instance.off('tap', handleTap);
       instance.off('tap', 'node', handleNodeTap);
       instance.off('dbltap', 'node', handleNodeDoubleTap);
+      graphContainer.removeEventListener('wheel', handleWheel);
       instance.destroy();
       hasSizedCoreRef.current = false;
       hasAppliedSnapshotRef.current = false;
@@ -535,44 +551,6 @@ export function KnowledgeGraph({
     }
   };
 
-  const handleMinimapWheel = (
-    event: ReactWheelEvent<HTMLCanvasElement>,
-  ): void => {
-    const instance = coreRef.current;
-    if (!instance) {
-      return;
-    }
-    event.preventDefault();
-    zoomKnowledgeGraphCore(instance, event.deltaY < 0 ? 1.2 : 1 / 1.2);
-    callbacksRef.current.onViewportChange?.(
-      readKnowledgeGraphViewport(instance),
-    );
-    redrawMinimap(instance);
-  };
-
-  const handleGraphWheel = (
-    event: ReactWheelEvent<HTMLDivElement>,
-  ): void => {
-    const instance = coreRef.current;
-    const canvas = canvasRef.current;
-    if (!instance || !canvas) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    const bounds = canvas.getBoundingClientRect();
-    const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-    const factor = Math.exp(-delta * 0.0025);
-    zoomKnowledgeGraphCore(instance, factor, {
-      x: event.clientX - bounds.left,
-      y: event.clientY - bounds.top,
-    });
-    callbacksRef.current.onViewportChange?.(
-      readKnowledgeGraphViewport(instance),
-    );
-    redrawMinimap(instance);
-  };
-
   return (
     <div
       ref={containerRef}
@@ -586,7 +564,6 @@ export function KnowledgeGraph({
         ref={canvasRef}
         className="knowledge-graph__canvas"
         aria-hidden="true"
-        onWheelCapture={handleGraphWheel}
       />
       <canvas
         ref={minimapRef}
@@ -596,7 +573,6 @@ export function KnowledgeGraph({
         aria-hidden="true"
         onPointerDown={handleMinimapPointerDown}
         onPointerMove={handleMinimapPointerMove}
-        onWheel={handleMinimapWheel}
       />
       <div className="knowledge-graph__controls" role="group" aria-label="图视图控制">
         <button

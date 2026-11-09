@@ -27,26 +27,22 @@ This source serves two actions: derived tagging first, then fact tagging. Work o
 ## Current action: fact tagging
 
 - Read fixed content, editable descriptions, current associations, and the new organization for affected facts. Use fixed facts as primary evidence; editable text helps understanding but is not additional observation.
-- Connect affected facts to the updated organization. Detach an old association that no longer holds, revise a relation value or reason that clearly misstates the role, and retain associations that remain valid.
+- Connect affected facts to the updated organization. Detach an old association that no longer holds, revise a relation level or reason that clearly misstates the role, and retain associations that remain valid.
 - Do not use a tag as a substitute for the fact's conclusion, do not attach tags by keyword, and do not modify facts outside scope.
 - If a fact has no supportable association in the new organization, do not invent a synonymous definition to fill the gap. Report the gap honestly and defer the unresolved distinction to a future round; do not reopen problem discovery, edit derived content, or create a tag merely to fill the gap.
 
-## Relation values as tentative semantic cues
+## Relation levels
 
-These six values are provisional semantic cues, not a finalized interpretation mapping in DATA and not a canonical taxonomy. Use them to express the meaning of a connection; do not add values or treat them as strength rankings.
+These two levels describe whether the experience belongs to the tag's problem scope. They are not strength rankings, a taxonomy, or recursion depth. Use only these values.
 
-- Dependency: conditions, results, or usability depend on the premise denoted by the tag.
-- Association: the item has a parallel connection to the object or background denoted by the tag.
-- Aggregation: the item involves several component instances of, or a summary within, the whole denoted by the tag.
-- Composition: the item describes a whole-part relation between the tag's referent and its components.
-- Generalization: the item is an instance, special case, or more specific situation of the concept denoted by the tag.
-- Realization: the item demonstrates or realizes the method, process, or convention denoted by the tag.
+- Primary: the experience's conditions, results, or role fall within the scope the tag currently covers. Marking that tag for problem-scope review may expand review through this association.
+- Related: the experience has a concrete connection useful for organization or retrieval, but it does not place the experience inside the tag's problem scope. It must not trigger scope expansion.
 
-Choose the closest value and make the reason concrete. If several fit, state the condition that makes the reason testable.
+Choose the level from the experience's actual relation to the tag, not from word similarity. Make the reason concrete: state why the association applies and why this level is chosen. It explains the experience-to-tag association; it is not evidence, a tag definition, or recursion depth.
 
 ## Names, reasons, success, and failure
 
 - Prefer names from the applied organization. Connecting a name not currently present is allowed when the applied organization and the current task scope support a genuine distinction; the graph resolves the name at its boundary. Do not use that allowance to create synonyms, aliases, or definitions.
-- Every association or revision needs a testable one-sentence reason pointing to a fact condition, a concrete relation in a derived explanation, or a counterexample. Do not write a vague "related".
+- Every association or revision needs a testable one-sentence reason pointing to a fact condition, a concrete relation in a derived explanation, or a counterexample, and stating why the chosen Primary or Related level applies. Do not write a vague "related".
 - Success is conditional on the current action. In derived tagging, only derived associations change, with facts reserved for the next action; in fact tagging, derived associations are already complete and must not be redone, and only fact associations change. In both actions, objects stay in scope, no content is edited, no tag is renamed or deleted, and every reason is testable.
 - If the format is wrong or the action does not match, correct the CLI error and run `task --get` again. Do not submit an answer for the old action to a new task. If resources are insufficient or recording fails, stop and report rather than skipping unprocessed objects.

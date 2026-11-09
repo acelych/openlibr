@@ -48,10 +48,9 @@ function edge(
     id,
     source,
     target,
-    relation: 'Association',
+    relation: 'Primary',
     label: null,
     dashed: false,
-    marker: null,
     composite: false,
     count: 1,
     width: 1.3,
@@ -96,6 +95,11 @@ afterEach(() => {
 });
 
 describe('cytoscape knowledge graph adapter', () => {
+  it('leaves wheel zooming to the graph container', () => {
+    const core = trackedCore();
+    expect(core.userZoomingEnabled()).toBe(false);
+  });
+
   it('applies an instant snapshot with fixed positions and dim opacity', () => {
     const core = trackedCore();
     applyKnowledgeGraphSnapshot(
@@ -119,6 +123,7 @@ describe('cytoscape knowledge graph adapter', () => {
     expect(a.position()).toEqual({ x: 10, y: 20 });
     expect(Number(b.style('opacity'))).toBeCloseTo(0.42, 5);
     expect(Number(ab.style('opacity'))).toBeCloseTo(0.18, 5);
+    expect(ab.style('target-arrow-shape')).toBe('none');
   });
 
   it('normalizes cluster HSL colors for Cytoscape', () => {

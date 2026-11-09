@@ -247,7 +247,7 @@ profile 存在时必须装配，显式 profile 与 invocation.profile 不一致�
 | Agent 状态 | action → 方法 | 同一调用内推进 | 派生读取 |
 | --- | --- | --- | --- |
 | 初始化经验 | prepare_input → ingest；tag_fact → tag | 先整理事实再贴暂定标签；已有事实跳过创建 | 禁止 |
-| 经验质疑 | judge_current → question | 每次提交返回下一待查事实，队列清空后确认完成 | 禁止 |
+| 经验质疑 | judge_current → question | 每次提交返回下一待查事实，只有标记标签的 Primary 关联扩展队列；队列清空后确认完成 | 禁止 |
 | 先验知识重组 | reorganize_tags → reorganize；edit_derived → maintain_derived | 先应用重组或 noChange，再交付派生维护任务 | 重组前禁止，应用后开放 |
 | 经验再标签化 | tag_derived／tag_facts → retag | 派生关联先于事实新标签 | 允许 |
 | 事实描述维护 | edit_description → maintain_factual | 更新事实共有可编辑字段，固定事实不变 | 允许 |

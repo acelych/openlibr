@@ -15,7 +15,7 @@ function node(id: string, kind: ResourceKind): GraphNode {
 }
 
 function link(source: string, target: string): GraphLink {
-  return { source, target, relation: 'Association', reason: null };
+  return { source, target, relation: 'Primary', reason: null };
 }
 
 const emptySelection: KnowledgeGraphSelection = {

@@ -43,7 +43,6 @@ import {
   KnowledgeGraph,
   type KnowledgeGraphCenterRequest,
 } from '../components/KnowledgeGraph';
-import { KnowledgeEdgeMarkers } from '../components/KnowledgeEdgeMarkers';
 import { PageHeader } from '../components/Panel';
 import { ResourceView } from '../components/ResourceView';
 import {
@@ -74,7 +73,6 @@ import type { KnowledgeGraphViewport } from '../lib/cytoscapeAdapter';
 import {
   RELATION_KINDS,
   relationLabel,
-  relationMarkerId,
   relationVisual,
 } from '../lib/relations';
 import { navigate } from '../lib/routes';
@@ -1343,7 +1341,6 @@ export function KnowledgePage({
                 </div>
               ) : null}
 
-              <KnowledgeEdgeMarkers />
               {tagNodes.length === 0 &&
               hyperedges.length === 0 &&
               !graphPending &&
@@ -1618,7 +1615,6 @@ export function KnowledgePage({
                   <span className="legend-item legend-note">线宽代表累计经验</span>
                   {RELATION_KINDS.map((relation) => {
                     const visual = relationVisual(relation);
-                    const markerId = relationMarkerId(relation);
                     return (
                       <span className="legend-item" key={relation}>
                         <svg
@@ -1629,12 +1625,11 @@ export function KnowledgePage({
                           <line
                             x1="2"
                             y1="7"
-                            x2={markerId ? '26' : '36'}
+                            x2="36"
                             y2="7"
                             stroke="var(--line-strong)"
                             strokeWidth="1.4"
                             strokeDasharray={visual.dashed ? '4 3' : undefined}
-                            markerEnd={markerId ? `url(#${markerId})` : undefined}
                           />
                         </svg>
                         {visual.label}

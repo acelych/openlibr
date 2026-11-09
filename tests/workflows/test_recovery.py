@@ -268,10 +268,10 @@ def test_recovery_never_opens_derived_permission_early(tmp_path):
     addFact(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.save()
     holder, persist = memoryStore()
@@ -324,10 +324,10 @@ def test_recovery_resumes_the_same_queue_and_task_ids_without_rechecking(tmp_pat
     addFact(library, "e2")
     addFact(library, "e3")
     library.graph.updateTagAssociations("e1", [], [
-        TagAssociation(Tag("tag-a", "a"), RelationType.Association, "a"),
+        TagAssociation(Tag("tag-a", "a"), RelationType.Primary, "a"),
     ], [])
     library.graph.updateTagAssociations("e2", [], [
-        TagAssociation(Tag("tag-a", "a"), RelationType.Association, "a"),
+        TagAssociation(Tag("tag-a", "a"), RelationType.Primary, "a"),
     ], [])
     library.save()
     holder, persist = memoryStore()
@@ -486,10 +486,10 @@ def test_faulted_reorganize_blocks_task_and_seek_until_recovery(tmp_path, monkey
     addFact(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.save()
     holder, persist = memoryStore()
@@ -512,7 +512,7 @@ def test_faulted_reorganize_blocks_task_and_seek_until_recovery(tmp_path, monkey
     with pytest.raises(OSError, match="disk full"):
         controller.submit({"changes": [{
             "expId": "f", "detach": [], "revise": [],
-            "connect": [{"tag": "new", "relation": "Association", "reason": "r"}],
+            "connect": [{"tag": "new", "relation": "Primary", "reason": "r"}],
         }]}, task.taskId)
     assert holder["checkpoint"]["pending"] is not None
     assert controller.faulted is True
@@ -678,13 +678,13 @@ def _question_state_with_derived(tmp_path):
     addDerived(library, "d")
     addDerived(library, "d2")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.graph.updateTagAssociations("d2", [], [
-        TagAssociation(Tag("tag-other", "other"), RelationType.Association, "d2"),
+        TagAssociation(Tag("tag-other", "other"), RelationType.Primary, "d2"),
     ], [])
     library.save()
     return library
@@ -720,7 +720,7 @@ def test_external_write_between_journal_and_install_is_rejected_and_preserved(tm
     task = controller.task()
     with pytest.raises(WorkflowError, match="refusing to install"):
         controller.submit({"expId": "f", "connect": [
-            {"tag": "new", "relation": "Association", "reason": "r"},
+            {"tag": "new", "relation": "Primary", "reason": "r"},
         ]}, task.taskId)
     externalText = (library.root / "fact.jsonl").read_text(encoding="utf-8")
     assert json.loads(externalText)["f"]["title"] == "External"
@@ -910,7 +910,7 @@ def test_three_file_journal_recovers_a_partial_tag_install_by_id(tmp_path, monke
     with pytest.raises(OSError, match="crash after tag.jsonl"):
         controller.submit({
             "expId": "f",
-            "connect": [{"tag": "共享", "relation": "Association", "reason": "r"}],
+            "connect": [{"tag": "共享", "relation": "Primary", "reason": "r"}],
         }, task.taskId)
 
     checkpoint = holder["checkpoint"]
@@ -939,10 +939,10 @@ def test_checkpoint_reserves_ids_deleted_during_the_run(tmp_path):
     addDerived(library, "derived-1")
     tag = Tag("tag-shared", "shared")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(tag, RelationType.Association, "f"),
+        TagAssociation(tag, RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("derived-1", [], [
-        TagAssociation(tag, RelationType.Association, "d"),
+        TagAssociation(tag, RelationType.Primary, "d"),
     ], [])
     library.save()
     holder, persist = memoryStore()
@@ -988,10 +988,10 @@ def test_workflow_finalize_persists_reserved_ids_in_message_trailer(tmp_path):
     addDerived(library, "derived-1")
     tag = Tag("tag-shared", "shared")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(tag, RelationType.Association, "f"),
+        TagAssociation(tag, RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("derived-1", [], [
-        TagAssociation(tag, RelationType.Association, "d"),
+        TagAssociation(tag, RelationType.Primary, "d"),
     ], [])
     library.save()
     holder, persist = memoryStore()
@@ -1136,7 +1136,7 @@ def test_recovery_rejects_scope_snapshot_with_unknown_tag(tmp_path):
     checkpoint = deepcopy(holder["checkpoint"])
     records = json.loads(checkpoint["knowledge"]["fact.jsonl"])
     records["f"]["tagAsso"].append({
-        "tag": "tag-missing", "relation": "Association", "reason": "forged scope",
+        "tag": "tag-missing", "relation": "Primary", "reason": "forged scope",
     })
     checkpoint["knowledge"]["fact.jsonl"] = json.dumps(records) + "\n"
     with pytest.raises(WorkflowError, match="knowledge snapshot is invalid"):

@@ -309,7 +309,7 @@ function makeGraph(
       {
         source: 'exp-11111111',
         target: 'tag-22222222',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '工作流关联',
         ...linkOverrides,
       },
@@ -321,45 +321,15 @@ function makeGraph(
 
 const relationCases = [
   {
-    relation: 'Dependency',
-    tagId: 'tag-dependency',
-    title: '依赖标签',
-    marker: 'open-arrow',
-    dashed: true,
-  },
-  {
-    relation: 'Association',
-    tagId: 'tag-association',
-    title: '关联标签',
-    marker: null,
+    relation: 'Primary',
+    tagId: 'tag-primary',
+    title: '主要标签',
     dashed: false,
   },
   {
-    relation: 'Aggregation',
-    tagId: 'tag-aggregation',
-    title: '聚合标签',
-    marker: 'hollow-diamond',
-    dashed: false,
-  },
-  {
-    relation: 'Composition',
-    tagId: 'tag-composition',
-    title: '组合标签',
-    marker: 'filled-diamond',
-    dashed: false,
-  },
-  {
-    relation: 'Generalization',
-    tagId: 'tag-generalization',
-    title: '泛化标签',
-    marker: 'hollow-triangle',
-    dashed: false,
-  },
-  {
-    relation: 'Realization',
-    tagId: 'tag-realization',
-    title: '实现标签',
-    marker: 'hollow-triangle',
+    relation: 'Related',
+    tagId: 'tag-related',
+    title: '相关标签',
     dashed: true,
   },
 ] as const;
@@ -388,7 +358,6 @@ interface TestEdge {
   relation: string | null;
   label: string | null;
   dashed: boolean;
-  marker: string | null;
   composite: boolean;
   count: number;
   width: number;
@@ -427,13 +396,13 @@ function makeGrowthGraph(): GraphResponse {
       {
         source: 'exp-11111111',
         target: 'tag-22222222',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '工作流关联',
       },
       {
         source: 'exp-11111111',
         target: 'tag-00000000',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '新关联',
       },
     ],
@@ -477,13 +446,13 @@ function makeFocusMembershipGraph(): GraphResponse {
       {
         source: first.id,
         target: focusTag.id,
-        relation: 'Association',
+        relation: 'Primary',
         reason: '可见事实关联',
       },
       {
         source: second.id,
         target: focusTag.id,
-        relation: 'Association',
+        relation: 'Primary',
         reason: '可见派生关联',
       },
     ],
@@ -493,10 +462,10 @@ function makeFocusMembershipGraph(): GraphResponse {
         associations: [
           {
             tag: focusTag,
-            relation: 'Association',
+            relation: 'Primary',
             reason: '可见事实关联',
           },
-          { tag: tagA, relation: 'Dependency', reason: '事实完整关联 A' },
+          { tag: tagA, relation: 'Related', reason: '事实完整关联 A' },
         ],
       },
       {
@@ -504,10 +473,10 @@ function makeFocusMembershipGraph(): GraphResponse {
         associations: [
           {
             tag: focusTag,
-            relation: 'Association',
+            relation: 'Primary',
             reason: '可见派生关联',
           },
-          { tag: tagB, relation: 'Aggregation', reason: '派生完整关联 B' },
+          { tag: tagB, relation: 'Related', reason: '派生完整关联 B' },
         ],
       },
     ],
@@ -547,25 +516,25 @@ function makeAggregatedGraph(): GraphResponse {
       {
         source: 'exp-11111111',
         target: 'tag-alpha',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '事实关联甲',
       },
       {
         source: 'exp-11111111',
         target: 'tag-beta',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '事实关联乙',
       },
       {
         source: 'exp-33333333',
         target: 'tag-alpha',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '派生关联甲',
       },
       {
         source: 'exp-33333333',
         target: 'tag-beta',
-        relation: 'Association',
+        relation: 'Primary',
         reason: '派生关联乙',
       },
     ],
@@ -574,7 +543,7 @@ function makeAggregatedGraph(): GraphResponse {
   });
 }
 
-function makeCompositeDependencyGraph(): GraphResponse {
+function makeCompositeGraph(): GraphResponse {
   return withMemberships({
     snapshotId: snapshot,
     nodes: [
@@ -586,13 +555,13 @@ function makeCompositeDependencyGraph(): GraphResponse {
       {
         source: 'exp-composite-a',
         target: 'tag-composite',
-        relation: 'Dependency',
+        relation: 'Related',
         reason: '依赖甲',
       },
       {
         source: 'exp-composite-b',
         target: 'tag-composite',
-        relation: 'Dependency',
+        relation: 'Related',
         reason: '依赖乙',
       },
     ],
@@ -612,7 +581,7 @@ function makeReverseGraph(): GraphResponse {
       {
         source: 'tag-22222222',
         target: 'exp-11111111',
-        relation: 'Dependency',
+        relation: 'Related',
         reason: '反向输入',
       },
     ],
@@ -655,7 +624,7 @@ function makeSpokeDenseGraph(
       .map((tag) => ({
         source: experience.id,
         target: tag.id,
-        relation: 'Association',
+        relation: 'Primary',
         reason: `经验 ${index} 与 ${tag.title}`,
       })),
   );
@@ -841,7 +810,7 @@ describe('knowledge browsing journey', () => {
     vi.mocked(api.layout).mockClear();
 
     vi.mocked(api.graph).mockResolvedValue(
-      makeGraph({ relation: 'Dependency', reason: '新的关联理由' }),
+      makeGraph({ relation: 'Related', reason: '新的关联理由' }),
     );
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
 
@@ -861,8 +830,40 @@ describe('knowledge browsing journey', () => {
     await waitFor(() =>
       expect(within(inspector).getByText('新的关联理由')).toBeVisible(),
     );
-    expect(within(inspector).getByText('依赖')).toBeVisible();
+    expect(within(inspector).getByText('相关')).toBeVisible();
     expect(api.layout).not.toHaveBeenCalled();
+  });
+
+  it('uses wheel input for graph zoom without scrolling the page', async () => {
+    renderPage(<KnowledgePage version={null} view="graph" />);
+
+    const graph = await screen.findByRole('region', { name: '资源关系图' });
+    const canvas = graph.querySelector('.knowledge-graph__canvas');
+    const minimap = graph.querySelector('.knowledge-minimap');
+    expect(canvas).not.toBeNull();
+    expect(minimap).not.toBeNull();
+    const pageWheel = vi.fn();
+    document.body.addEventListener('wheel', pageWheel);
+    for (const target of [canvas!, minimap!]) {
+      const wheel = new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 120,
+        clientY: 90,
+        deltaY: 100,
+      });
+      target.dispatchEvent(wheel);
+      expect(wheel.defaultPrevented).toBe(true);
+    }
+
+    expect(pageWheel).not.toHaveBeenCalled();
+    expect(adapterMock.zoom).toHaveBeenCalledTimes(2);
+    expect(adapterMock.zoom).toHaveBeenLastCalledWith(
+      expect.anything(),
+      Math.exp(-0.25),
+      { x: 120, y: 90 },
+    );
+    document.body.removeEventListener('wheel', pageWheel);
   });
 
   it('renders tags and hyperedges, highlights members, and locates a node from search', async () => {
@@ -1068,7 +1069,6 @@ describe('knowledge browsing journey', () => {
     expect(hyperedges[0].count).toBe(2);
     for (const edge of lastSnapshot().edges) {
       expect(edge.width).toBeCloseTo(3.1, 5);
-      expect(edge.marker).toBeNull();
       expect(edge.dashed).toBe(false);
     }
 
@@ -1093,14 +1093,13 @@ describe('knowledge browsing journey', () => {
   });
 
   it('draws composite spokes as one thick solid line without relation symbols', async () => {
-    vi.mocked(api.graph).mockResolvedValue(makeCompositeDependencyGraph());
+    vi.mocked(api.graph).mockResolvedValue(makeCompositeGraph());
 
     renderPage(<KnowledgePage version={null} view="graph" />);
 
     const graph = await screen.findByRole('region', { name: '资源关系图' });
     await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1));
     const edge = lastSnapshot().edges[0];
-    expect(edge.marker).toBeNull();
     expect(edge.dashed).toBe(false);
     expect(edge.width).toBeCloseTo(3.1, 5);
 
@@ -1112,7 +1111,7 @@ describe('knowledge browsing journey', () => {
     expect(within(inspector).getByText('依赖乙')).toBeVisible();
   });
 
-  it('drops the specific relation marker when a tag carries mixed relations', async () => {
+  it('drops the specific relation when a tag carries mixed relations', async () => {
     vi.mocked(api.graph).mockResolvedValue(makeSharedTagRelationGraph());
 
     renderPage(<KnowledgePage version={null} view="graph" />);
@@ -1120,7 +1119,7 @@ describe('knowledge browsing journey', () => {
     const graph = await screen.findByRole('region', { name: '资源关系图' });
     await waitFor(() => expect(lastSnapshot().edges).toHaveLength(1));
     const edge = lastSnapshot().edges[0];
-    expect(edge.marker).toBeNull();
+    expect(edge.relation).toBeNull();
     expect(edge.dashed).toBe(false);
     expect(edge.width).toBeCloseTo(1.3, 5);
 
@@ -1502,7 +1501,7 @@ describe('knowledge browsing journey', () => {
     expect(screen.queryByText('历史快照')).toBeNull();
   });
 
-  it('preserves each relation marker and line style on spokes from one multi-tag hyperedge', async () => {
+  it('preserves each relation line style on spokes from one multi-tag hyperedge', async () => {
     vi.mocked(api.graph).mockResolvedValue(makeRelationGraph());
 
     renderPage(<KnowledgePage version={null} view="graph" />);
@@ -1527,7 +1526,6 @@ describe('knowledge browsing journey', () => {
         throw new Error(`missing edge for ${relationCase.relation}`);
       }
       expect(edge.relation).toBe(relationCase.relation);
-      expect(edge.marker).toBe(relationCase.marker);
       expect(edge.dashed).toBe(relationCase.dashed);
       expect(edge.composite).toBe(false);
     }
@@ -1553,8 +1551,8 @@ describe('knowledge browsing journey', () => {
     expect(lastSnapshot().edges[0]).toMatchObject({
       source: expect.stringMatching(/^hyperedge:/),
       target: 'tag-22222222',
-      marker: 'open-arrow',
-      relation: 'Dependency',
+      relation: 'Related',
+      dashed: true,
     });
   });
 

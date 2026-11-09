@@ -21,7 +21,7 @@ function node(id: string, kind: ResourceKind): GraphNode {
 function link(
   source: string,
   target: string,
-  relation = 'Association',
+  relation = 'Primary',
   reason: string | null = null,
 ): GraphLink {
   return { source, target, relation, reason };
@@ -228,14 +228,14 @@ describe('buildExperienceHyperedges', () => {
       node('tag-3', 'tag'),
     ];
     const links: GraphLink[] = [
-      link('fact-a', 'tag-1', 'Association', null),
-      link('fact-a', 'tag-2', 'Dependency', '依赖一'),
-      link('fact-a', 'tag-3', 'Association', null),
-      link('tag-3', 'derived-b', 'Generalization', '泛化一'),
-      link('derived-b', 'tag-1', 'Association', null),
-      link('tag-2', 'derived-b', 'Association', '关联二'),
-      link('fact-c', 'tag-1', 'Association', null),
-      link('fact-c', 'tag-2', 'Association', null),
+      link('fact-a', 'tag-1', 'Primary', null),
+      link('fact-a', 'tag-2', 'Related', '相关一'),
+      link('fact-a', 'tag-3', 'Primary', null),
+      link('tag-3', 'derived-b', 'Related', '相关二'),
+      link('derived-b', 'tag-1', 'Primary', null),
+      link('tag-2', 'derived-b', 'Primary', '主要关联'),
+      link('fact-c', 'tag-1', 'Primary', null),
+      link('fact-c', 'tag-2', 'Primary', null),
     ];
 
     const hyperedges = buildExperienceHyperedges(nodes, links);
@@ -248,7 +248,7 @@ describe('buildExperienceHyperedges', () => {
     expect(shared!.count).toBe(2);
     expect(shared!.entries).toHaveLength(6);
     expect(
-      shared!.entries.some((entry) => entry.relation === 'Generalization'),
+      shared!.entries.some((entry) => entry.relation === 'Related'),
     ).toBe(true);
     expect(
       shared!.entries.some((entry) => entry.experienceId === 'derived-b'),

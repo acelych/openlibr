@@ -50,15 +50,15 @@ def test_question_queue_marks_only_facts_reached_from_new_tags(tmp_path):
     addFacts(library, "e2")
     addFacts(library, "e3")
     library.graph.updateTagAssociations("e1", [], [
-        TagAssociation(Tag("tag-a", "a"), RelationType.Association, "a"),
-        TagAssociation(Tag("tag-b", "b"), RelationType.Association, "b"),
+        TagAssociation(Tag("tag-a", "a"), RelationType.Primary, "a"),
+        TagAssociation(Tag("tag-b", "b"), RelationType.Primary, "b"),
     ], [])
     library.graph.updateTagAssociations("e2", [], [
-        TagAssociation(Tag("tag-b", "b"), RelationType.Association, "b"),
-        TagAssociation(Tag("tag-c", "c"), RelationType.Association, "c"),
+        TagAssociation(Tag("tag-b", "b"), RelationType.Primary, "b"),
+        TagAssociation(Tag("tag-c", "c"), RelationType.Primary, "c"),
     ], [])
     library.graph.updateTagAssociations("e3", [], [
-        TagAssociation(Tag("tag-c", "c"), RelationType.Association, "c"),
+        TagAssociation(Tag("tag-c", "c"), RelationType.Primary, "c"),
     ], [])
     library.save()
 
@@ -78,15 +78,40 @@ def test_question_queue_marks_only_facts_reached_from_new_tags(tmp_path):
     assert controller.counts()["markedTagCount"] == 3
 
 
+def test_marked_tag_expands_only_primary_associations(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    addFacts(library, "e1")
+    addFacts(library, "e2")
+    addFacts(library, "e3")
+    library.graph.updateTagAssociations("e2", [], [
+        TagAssociation(Tag("tag-a", "a"), RelationType.Primary, "belongs to scope a"),
+    ], [])
+    library.graph.updateTagAssociations("e3", [], [
+        TagAssociation(Tag("tag-a", "a"), RelationType.Related, "context for a only"),
+    ], [])
+    library.save()
+
+    controller = WorkflowController(library, WorkflowRequest("merge", mergeIds=("e1",)))
+    submit(controller, {"expId": "e1", "connect": []})
+    advance(controller)
+    assert controller.task().itemId == "e1"
+    submit(controller, {"questionTags": [{"tag": "a", "reason": "scope is mixed"}]})
+    assert controller.task().itemId == "e2"
+    submit(controller, {"questionTags": []})
+    assert controller.stateComplete
+    assert controller.counts()["checkedFactCount"] == 2
+    assert "e3" not in controller.checkpoint()["controller"]["checked"]
+
+
 def test_derived_content_is_hidden_until_reorganize_applies_and_then_readable(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addFacts(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.save()
 
@@ -116,10 +141,10 @@ def test_no_change_false_does_not_confirm_reorganization_or_open_derived(tmp_pat
     addFacts(library, "f")
     addDerived(library, "d")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d"),
     ], [])
     library.save()
 
@@ -215,10 +240,10 @@ def test_reorganize_and_fact_maintenance_reject_out_of_scope_targets(tmp_path):
     addDerived(library, "d1")
     addDerived(library, "d2")
     library.graph.updateTagAssociations("f1", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f1"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d1"),
     ], [])
     library.save()
 
@@ -277,10 +302,10 @@ def test_batch_changes_prevalidate_every_item_before_applying(tmp_path):
     addFacts(library, "f1")
     addDerived(library, "d1")
     library.graph.updateTagAssociations("f1", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f1"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d1"),
     ], [])
     library.save()
 
@@ -349,7 +374,7 @@ def test_checkpoint_failure_before_install_rolls_back_and_does_not_consume(tmp_p
     task = controller.task()
     with pytest.raises(OSError, match="disk full"):
         controller.submit({"expId": "f", "connect": [
-            {"tag": "new", "relation": "Association", "reason": "r"}
+            {"tag": "new", "relation": "Primary", "reason": "r"}
         ]}, task.taskId)
     assert controller.task().taskId == task.taskId
     assert controller.counts()["checkedFactCount"] == 0
@@ -369,7 +394,7 @@ def test_full_update_lifecycle_persists_facts_derived_and_description(tmp_path):
     assert factId is not None
     assert prepared.text == f"已创建 1 条事实：《T》（{factId}）。"
     tagged = submit(controller, {"expId": factId, "connect": [
-        {"tag": "a", "relation": "Association", "reason": "r"}
+        {"tag": "a", "relation": "Primary", "reason": "r"}
     ]})
     assert tagged.text == f"已为 《T》（{factId}） 应用暂定标签：a。"
     advance(controller)
@@ -390,7 +415,7 @@ def test_full_update_lifecycle_persists_facts_derived_and_description(tmp_path):
     advance(controller)
     taggedDerived = submit(controller, {"changes": [{
         "expId": derivedId, "detach": [],
-        "connect": [{"tag": "a", "relation": "Association", "reason": "r"}], "revise": [],
+        "connect": [{"tag": "a", "relation": "Primary", "reason": "r"}], "revise": [],
     }]})
     assert "1 个派生经验应用标签关联变更" in taggedDerived.text
     taggedFacts = submit(controller, {"changes": [{
@@ -419,7 +444,7 @@ def test_summaries_report_only_actual_content_and_association_changes(tmp_path, 
     addFacts(library, "f", title="T", cue="C")
     addDerived(library, "d", title="D", cue="DC")
     addDerived(library, "d2", title="D2", cue="DC2")
-    shared = TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "r")
+    shared = TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "r")
     for expId in ("f", "d", "d2"):
         library.graph.updateTagAssociations(expId, [], [shared], [])
     library.save()
@@ -466,7 +491,7 @@ def test_prepare_input_accepts_empty_tag_asso_but_rejects_nonempty(tmp_path):
     with pytest.raises(ValueError, match="tagAsso"):
         controller.submit({"facts": [{
             **fact,
-            "tagAsso": [{"tag": "a", "relation": "Association", "reason": "r"}],
+            "tagAsso": [{"tag": "a", "relation": "Primary", "reason": "r"}],
         }]}, task.taskId)
     assert controller.task().taskId == task.taskId
     assert library.graph.getExperiences() == []
@@ -509,7 +534,7 @@ def test_edit_derived_create_accepts_empty_tag_asso_but_rejects_nonempty(tmp_pat
     with pytest.raises(ValueError, match="非空 tagAsso"):
         submit(controller, {"create": [{
             "title": "D", "desc": "body",
-            "tagAsso": [{"tag": "a", "relation": "Association", "reason": "r"}],
+            "tagAsso": [{"tag": "a", "relation": "Primary", "reason": "r"}],
         }]})
     assert not any(isinstance(experience, DerivedExperience)
                    for experience in library.graph.getExperiences())
@@ -529,13 +554,13 @@ def test_edit_derived_reads_only_related_derived_scope(tmp_path):
     addDerived(library, "d1")
     addDerived(library, "d2")
     library.graph.updateTagAssociations("f", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "f"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "f"),
     ], [])
     library.graph.updateTagAssociations("d1", [], [
-        TagAssociation(Tag("tag-shared", "shared"), RelationType.Association, "d1"),
+        TagAssociation(Tag("tag-shared", "shared"), RelationType.Primary, "d1"),
     ], [])
     library.graph.updateTagAssociations("d2", [], [
-        TagAssociation(Tag("tag-other", "other"), RelationType.Association, "d2"),
+        TagAssociation(Tag("tag-other", "other"), RelationType.Primary, "d2"),
     ], [])
     library.save()
 
@@ -611,7 +636,7 @@ def test_cli_tag_names_resolve_to_allocated_tag_resources(tmp_path):
     submit(controller, {
         "expId": "f",
         "connect": [{
-            "tag": "共享条件", "relation": "Association", "reason": "r",
+            "tag": "共享条件", "relation": "Primary", "reason": "r",
         }],
     })
     tag = library.graph.findTag("共享条件")

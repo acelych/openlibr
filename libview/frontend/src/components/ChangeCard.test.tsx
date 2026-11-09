@@ -77,7 +77,7 @@ describe('ChangeCard', () => {
         relations: [
           {
             experience: 'exp-11111111',
-            relation: 'Dependency',
+            relation: 'Related',
             reason: '旧理由',
           },
         ],
@@ -90,7 +90,7 @@ describe('ChangeCard', () => {
         relations: [
           {
             experience: 'exp-11111111',
-            relation: 'Dependency',
+            relation: 'Related',
             reason: '新理由',
           },
         ],
@@ -111,7 +111,7 @@ describe('ChangeCard', () => {
     expect(screen.getAllByText('经验关联').length).toBeGreaterThan(0);
     expect(screen.getByText('旧理由')).toBeInTheDocument();
     expect(screen.getByText('新理由')).toBeInTheDocument();
-    expect(screen.getAllByText('依赖').length).toBe(2);
+    expect(screen.getAllByText('相关').length).toBe(2);
   });
 });
 
@@ -203,12 +203,12 @@ describe('ResourceView', () => {
         relations: [
           {
             experience: 'exp-11111111',
-            relation: 'Dependency',
+            relation: 'Related',
             reason: '批量大小决定处理时间。',
           },
           {
             experience: 'exp-22222222',
-            relation: 'Association',
+            relation: 'Primary',
             reason: '同一轮观测中的关联经验。',
           },
         ],
@@ -220,8 +220,8 @@ describe('ResourceView', () => {
     expect(screen.getByText('经验关联')).toBeInTheDocument();
     expect(screen.getAllByText('exp-11111111').length).toBeGreaterThan(0);
     expect(screen.getAllByText('exp-22222222').length).toBeGreaterThan(0);
-    expect(screen.getByText('依赖')).toBeInTheDocument();
-    expect(screen.getByText('关联')).toBeInTheDocument();
+    expect(screen.getByText('相关')).toBeInTheDocument();
+    expect(screen.getByText('主要')).toBeInTheDocument();
     expect(screen.getByText('批量大小决定处理时间。')).toBeInTheDocument();
     expect(screen.getByText('同一轮观测中的关联经验。')).toBeInTheDocument();
   });

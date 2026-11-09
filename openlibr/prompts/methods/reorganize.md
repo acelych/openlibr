@@ -24,8 +24,9 @@ After the problem scope has closed, use this round's facts and marks to propose 
 ## Change decisions
 
 - Connect: a fact has a concrete relation to an existing name, or to a new name that is genuinely needed, and that association is currently absent. The connection needs factual support and a testable reason.
+- Primary or Related: use Primary when the fact's conditions, results, or role fall within the tag's problem scope, so a later mark on that tag can expand review through this association. Use Related for a concrete organizational or query connection that does not place the fact in that scope. The reason must state why the association applies and why that level is chosen; it is not evidence, a tag definition, or recursion depth.
 - Detach: an old association links a fact to a tag that no longer applies or would mislead. Detach only when the association itself is wrong; a more precise tag alone is not enough reason to remove a still-correct broader connection.
-- Revise: a connection exists, but its relation value or reason clearly misstates the fact's role. Change only the relation or reason, not the name.
+- Revise: a connection exists, but its relation level or reason clearly misstates the fact's role. Change only the relation or reason, not the name.
 - Overbroad or mixed: connect facts that expose different conditions to more specific names, and detach from the broad tag only when it no longer applies. Keep the broad tag if it remains a valid entry point.
 - Missing distinction: create a name that expresses a distinction shared by facts with concrete conditions or results. Do not name each fact separately, and do not create several tags for synonymous descriptions.
 - Valid connection with stale reasoning: revise the reason without changing topology when that is all that is needed. If the wording is merely imperfect and has no organizational effect, leave it alone.
