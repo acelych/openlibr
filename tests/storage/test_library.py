@@ -163,6 +163,20 @@ def test_malformed_tag_record_is_rejected(tmp_path):
         KnowledgeLibrary(root)
 
 
+@pytest.mark.parametrize("name,message", [
+    ("invalid name", "whitespace"),
+    ("x" * 33, "at most 32"),
+])
+def test_loading_rejects_invalid_tag_name(tmp_path, name, message):
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "tag.jsonl").write_text(
+        json.dumps({"tag-1": {"name": name}}) + "\n", encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=message):
+        KnowledgeLibrary(root)
+
+
 def _commit(library, message):
     library.save()
     marker = library.finalizeIteration({

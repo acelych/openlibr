@@ -260,6 +260,36 @@ def test_tag_name_is_unique_unicode_and_separate_from_identity(description):
     assert graph.getTag(other.id).name == "another"
 
 
+@pytest.mark.parametrize("name,message", [
+    ("two words", "whitespace"),
+    ("tab\tseparated", "whitespace"),
+    ("line\nbreak", "whitespace"),
+    ("全角　空白", "whitespace"),
+    ("标" * 33, "at most 32"),
+])
+def test_tag_name_format_is_validated_at_graph_boundaries(name, message):
+    graph = KnowledgeGraph()
+    with pytest.raises(ValueError, match=message):
+        graph.createTag(name)
+    with pytest.raises(ValueError, match=message):
+        graph.resolveTagName(name, {})
+    with pytest.raises(ValueError, match=message):
+        graph.registerTag(Tag("tag-explicit", name))
+    assert graph.getAllTags() == []
+
+
+def test_tag_name_accepts_thirty_two_characters_and_invalid_rename_is_atomic():
+    graph = KnowledgeGraph()
+    name = "标" * 32
+    tag = graph.createTag(name)
+    assert graph.findTag(name) is tag
+
+    with pytest.raises(ValueError, match="whitespace"):
+        graph.renameTag(tag.id, "invalid name")
+    assert graph.getTag(tag.id) is tag
+    assert graph.findTag(name) is tag
+
+
 def test_rename_preserves_identity_and_associations(description, facts):
     graph = KnowledgeGraph()
     tag = graph.createTag("before")
@@ -529,7 +559,7 @@ def test_factory_reserves_explicit_experience_id_for_pending_tags(description):
     graph = KnowledgeGraph()
     builder = graph.createExperienceBuilder()
     fields = {key: value for key, value in description.items() if key != "id"}
-    tagName = "new tag"
+    tagName = "new-tag"
     expId = f"tag-{sha256(tagName.encode('utf-8')).hexdigest()[:8]}"
     derived = builder.createDerived(expId, {
         **fields, "title": "D", "desc": "",

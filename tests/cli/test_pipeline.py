@@ -624,6 +624,46 @@ def test_task_submit_io_failure_keeps_task_set_operation(
         assert stop.is_set()
 
 
+def test_task_set_reports_invalid_tag_name_without_consuming_task(
+    tmp_path, monkeypatch, capsys,
+):
+    library = KnowledgeLibrary(tmp_path / "library")
+    controller = WorkflowController(
+        library, WorkflowRequest("add", text="raw"),
+    )
+    task = controller.task()
+    controller.submit({"facts": [{
+        "title": "T", "cue": "C", "conclusion": "X",
+        "facts": {
+            "environment": [], "background": "", "process": "", "results": [],
+        },
+    }]}, task.taskId)
+    tagTask = controller.task()
+    assert tagTask.action == "tag_fact"
+
+    with WorkflowChannel("invocation", controller) as channel:
+        for name, value in channel.environment().items():
+            monkeypatch.setenv(name, value)
+        assert main(["task", "--get"]) == 0
+        capsys.readouterr()
+        payload = json.dumps({
+            "expId": tagTask.itemId,
+            "connect": [{
+                "tag": "invalid name",
+                "relation": "Association",
+                "reason": "reason",
+            }],
+        })
+        assert main(["task", "--set", payload]) == 1
+        captured = capsys.readouterr()
+
+    assert captured.out == ""
+    assert "第 1 段 task --set" in captured.err
+    assert "Tag names must not contain whitespace" in captured.err
+    assert controller.task().taskId == tagTask.taskId
+    assert library.graph.getAllTags() == []
+
+
 def _ast_tree(relative):
     import ast
     from pathlib import Path

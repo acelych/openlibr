@@ -9,6 +9,9 @@ from .experience import Experience, JsonObject
 from .tag import RelationType, Tag, TagAssociation
 
 
+_MAX_TAG_NAME_LENGTH = 32
+
+
 class KnowledgeGraph:
     """Owns tags, experiences and the tag-to-experience adjacency.
 
@@ -79,8 +82,7 @@ class KnowledgeGraph:
 
     def findTag(self, name: str) -> Tag | None:
         """Name lookup; distinct from resource identity."""
-        if not isinstance(name, str) or not name:
-            raise ValueError("Tag names must be nonempty strings")
+        self._validateTagName(name)
         return self._tagsByName.get(name)
 
     def registerTag(self, tag: Tag) -> Tag:
@@ -99,8 +101,7 @@ class KnowledgeGraph:
 
     def createTag(self, name: str, id: str | None = None) -> Tag:
         """Create a tag, allocating a hash id unless an id is explicitly given."""
-        if not isinstance(name, str) or not name:
-            raise ValueError("Tag names must be nonempty strings")
+        self._validateTagName(name)
         if name in self._tagsByName:
             raise ValueError(f"Tag name already exists: {name}")
         tagId = self.nextResourceId("tag", name) if id is None else id
@@ -109,8 +110,7 @@ class KnowledgeGraph:
     def renameTag(self, tagId: str, name: str) -> Tag:
         """Rename a tag while preserving its id and every association."""
         tag = self.getTag(tagId)
-        if not isinstance(name, str) or not name:
-            raise ValueError("Tag names must be nonempty strings")
+        self._validateTagName(name)
         if name == tag.name:
             return tag
         existing = self._tagsByName.get(name)
@@ -145,8 +145,7 @@ class KnowledgeGraph:
         candidate from taking an id already claimed by the surrounding
         experience.
         """
-        if not isinstance(name, str) or not name:
-            raise ValueError("Tag names must be nonempty strings")
+        self._validateTagName(name)
         existing = self._tagsByName.get(name)
         if existing is not None:
             return existing
@@ -496,12 +495,22 @@ class KnowledgeGraph:
             raise ValueError(f"Duplicate tag association: {duplicate}")
         return canonical, created
 
-    @staticmethod
-    def _validateTagFields(tag: Tag) -> None:
+    @classmethod
+    def _validateTagFields(cls, tag: Tag) -> None:
         if not isinstance(tag.id, str) or not tag.id:
             raise ValueError("Tag ids must be nonempty strings")
-        if not isinstance(tag.name, str) or not tag.name:
+        cls._validateTagName(tag.name)
+
+    @staticmethod
+    def _validateTagName(name: str) -> None:
+        if not isinstance(name, str) or not name:
             raise ValueError("Tag names must be nonempty strings")
+        if any(character.isspace() for character in name):
+            raise ValueError("Tag names must not contain whitespace")
+        if len(name) > _MAX_TAG_NAME_LENGTH:
+            raise ValueError(
+                f"Tag names must be at most {_MAX_TAG_NAME_LENGTH} characters"
+            )
 
     def _detachName(self, value: Tag | str) -> str:
         if isinstance(value, Tag):
@@ -510,7 +519,6 @@ class KnowledgeGraph:
                 raise ValueError(f"Unknown tag id: {value.id}")
             return resource.name
         if isinstance(value, str):
-            if not value:
-                raise ValueError("Tag names must be nonempty strings")
+            self._validateTagName(value)
             return value
         raise TypeError("Tags are identified by Tag or name string")

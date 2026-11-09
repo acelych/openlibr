@@ -9,7 +9,8 @@ class Tag:
     """A stable resource id and a unique, human-readable name.
 
     The id is the resource identity used by persisted associations; the name is
-    an independent, unique lookup key and may be any nonempty Unicode text.
+    an independent, unique lookup key of at most 32 non-whitespace Unicode
+    characters.
     """
 
     id: str

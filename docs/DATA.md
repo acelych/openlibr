@@ -158,7 +158,7 @@ UML2 对组合属性包含对象或值的说明见 [Property 文档](https://dow
 
 ### 1.3 Tag、经验身份与共有字段
 
-Tag 是冻结的 `Tag(id, name)` 资源：`id` 是程序生成并持久化的稳定身份，`name` 是唯一、非空的 Unicode 名称，可以包含中文。名称用于查找和提交输入，不替代资源身份；改名只替换名称，保留 id 和全部既有关联。范围由事实关联形成，不增加 definition、boundary、aliases、revision 等成员。它可指平台、运算、方法、环境、问题或条件，不预设同一概念层级。
+Tag 是冻结的 `Tag(id, name)` 资源：`id` 是程序生成并持久化的稳定身份，`name` 是唯一、非空、不得含空白字符且最长 32 个字符的 Unicode 名称，可以包含中文。名称用于查找和提交输入，不替代资源身份；改名只替换名称，保留 id 和全部既有关联。范围由事实关联形成，不增加 definition、boundary、aliases、revision 等成员。它可指平台、运算、方法、环境、问题或条件，不预设同一概念层级。名称格式由 graph 统一校验，创建、关联候选、加载和改名不能绕过。
 
 Experience 声明 id、title、cue、conclusion 和标签关联，两个子类继承共有成员，不再单列 furtherThoughts。事实经验增加 environment、background、process、results 固定字段；派生经验增加 desc 文本字段。desc 可像百科条目那样自由分节、展开管理员自己的理解，不要求固定栏目，也不压缩到共有的 conclusion 中。经验 id 来自 JSONL 记录键，不通过可编辑内容补丁改名。
 
