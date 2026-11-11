@@ -179,11 +179,6 @@ def alwaysOnSources() -> tuple[tuple[str, str, str], ...]:
     return tuple(_source(relative) for relative in _ALWAYS_ON_SOURCES)
 
 
-def startupSource(*, finishOnly: bool = False) -> tuple[str, str, str]:
-    """Return the startup or finish template as a source triple."""
-    return _source("finish.md" if finishOnly else "startup.md")
-
-
 def _materialSections(data: Mapping[str, object]) -> str:
     parts: list[str] = []
     if data.get("text"):

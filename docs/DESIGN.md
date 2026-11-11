@@ -878,7 +878,7 @@ adapter 仓库由 cfg.save/saveContext 显式保存。产品会话 id 与上下�
 | --- | --- |
 | timestamp | UTC ISO 8601 时间，带毫秒及 Z；耗时使用单调时钟计算，不能用墙上时间差判断耗时或底层有界操作超时 |
 | level | DEBUG、INFO、WARNING、ERROR、CRITICAL，沿用 Python logging 语义 |
-| owner | 稳定的模块／职责名称，例如 openlibr.workflows.runner、openlibr.agent.executor、openlibr.agent.harness.runtime、openlibr.agent.harness.entry.opencode、openlibr.agent.exec.process |
+| owner | 稳定的模块／职责名称，例如 openlibr.workflows.runner、openlibr.agent.executor、openlibr.agent.harness.base、openlibr.agent.harness.entry.opencode、openlibr.agent.exec.process |
 | message | 面向人的简短事件说明，不靠它作为业务协议 |
 | event | 运行设施使用 run_started、state_changed、previous_state_found、run_finished；调用方可用 extra 指定自己的事件名 |
 | runId、invocationId | 顶层运行标识和可空的本次 Agent 调用标识；原生 sessionID 不代替二者 |

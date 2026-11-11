@@ -2,7 +2,6 @@
 
 from argparse import ArgumentParser, ArgumentTypeError, Namespace, RawDescriptionHelpFormatter
 from collections.abc import Sequence
-import hashlib
 from importlib.metadata import PackageNotFoundError, version
 import json
 import os
@@ -13,10 +12,7 @@ from uuid import uuid4
 
 import yaml
 
-from openlibr.agent import (
-    AgentInvocation, AgentResult, AlwaysOnContext, ContextBlock, ContextManifest,
-    ContextPlan, EnvironmentUnavailable, StartupMessage,
-)
+from openlibr.agent import AgentResult, EnvironmentUnavailable
 from ..pipeline import createExecutor
 from ..config import Config
 from ..logging import RunLog
@@ -715,16 +711,21 @@ class TerminalOutlet:
 
     def _agentDocument(self, result: AgentResult) -> dict:
         return {
-            "status": result.status, "sessionID": result.sessionID,
+            "status": result.status,
             "artifacts": {key: str(value) for key, value in result.artifacts.items()},
             "text": result.text, "error": result.error,
-            "stderr": result.stderr,
             "complete": result.complete,
         }
 
 
 class ChatInvocation:
     """One generic chat call: configuration, context, execution and settlement."""
+
+    class _Call:
+        def __init__(self, context, message: str, invocationId: str) -> None:
+            self.context = context
+            self.message = message
+            self.invocationId = invocationId
 
     def __init__(
         self, args: Namespace, config: Config, run: RunLog,
@@ -740,21 +741,23 @@ class ChatInvocation:
         self.log.publish(
             "running", activity="chat", action="assembling", trigger="request_received",
         )
-        invocation = self._prepare()
+        call = self._prepare()
         self.log.publish(
             "running", activity="chat", action="executing",
-            current={"invocationId": invocation.id}, trigger="invocation_prepared",
+            current={"invocationId": call.invocationId}, trigger="invocation_prepared",
         )
-        self.log.logger(__name__, invocationId=invocation.id).info(
+        self.log.logger(__name__, invocationId=call.invocationId).info(
             "Starting agent invocation", extra={"event": "invocation_started"})
-        result = self.executor.run(invocation)
+        result = self.executor.run(
+            call.context, call.message, invocationId=call.invocationId,
+        )
         self.log.publish("running", activity="chat", action="result_received", current={
-            "invocationId": result.invocationId, "runtimeStatus": result.status,
+            "invocationId": call.invocationId, "runtimeStatus": result.status,
             "complete": result.complete,
         }, trigger="invocation_finished")
         return self._settle(result)
 
-    def _prepare(self) -> AgentInvocation:
+    def _prepare(self) -> "ChatInvocation._Call":
         overrides = {}
         for item in self.args.harness_option:
             key, separator, value = item.partition("=")
@@ -768,25 +771,18 @@ class ChatInvocation:
             self.config, self.args.harness, projectDirectory=self.args.work_dir,
             overrides=overrides,
         )
-        path = self.args.always_on_file
+        context = self.executor.newContext()
         if self.args.always_on is not None:
-            text = self.args.always_on
+            source = self.args.always_on
         else:
-            path = path if path is not None else self.config.getPath("alwaysOn")
-            text = path.read_text(encoding="utf-8") if path else ""
-        message = self.args.message
-        plan = ContextPlan(
-            uuid4().hex, "ready",
-            AlwaysOnContext([ContextBlock(
-                str(path or "argument"),
-                hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                "text", "full", text,
-            )] if text else []),
-            StartupMessage(message), ContextManifest([], [], []),
-        )
-        return AgentInvocation(
-            plan.id, contextPlan=plan, sessionID=self.args.session,
-        )
+            source = self.args.always_on_file
+            if source is None:
+                source = self.config.getPath("alwaysOn")
+        if source is not None:
+            context.setAlwaysOn(source, mode="replace")
+        if self.args.session:
+            context.setProductSessionID(self.args.session)
+        return self._Call(context, self.args.message, uuid4().hex)
 
     def _settle(self, result: AgentResult) -> AgentResult | _CliError:
         if result.complete:

@@ -9,26 +9,31 @@ import sys
 
 import pytest
 
-from openlibr.agent.harness import HarnessRuntime
-from openlibr.agent.harness.entry.opencode import OpenCodeRuntime
+from openlibr.agent.harness import Harness
+from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 
 
 pytestmark = pytest.mark.unit
 
 
-def test_single_abstract_runtime_and_shared_lifecycle():
-    assert isabstract(HarnessRuntime)
-    assert HarnessRuntime.__abstractmethods__ == {"_executeNative"}
-    assert not isabstract(OpenCodeRuntime)
-    assert OpenCodeRuntime.run is HarnessRuntime.run
+def test_single_abstract_harness_and_shared_lifecycle():
+    assert isabstract(Harness)
+    assert Harness.__abstractmethods__ == {"_executeNative"}
+    assert not isabstract(OpenCodeHarness)
+    assert not isabstract(NativeHarness)
+    assert OpenCodeHarness.run is Harness.run
+    assert NativeHarness.run is Harness.run
     with pytest.raises(TypeError, match="Override _executeNative"):
-        class Bypass(HarnessRuntime):
+        class Bypass(Harness):
             def run(self):
                 pass
 
 
 def imports(path):
-    return [node for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.ImportFrom)]
+    return [
+        node for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.ImportFrom)
+    ]
 
 
 def module_imports(path, root):
@@ -45,9 +50,7 @@ def module_imports(path, root):
 def test_upstream_dependencies_and_construction_boundary():
     root = Path(__file__).resolve().parents[2] / "openlibr" / "agent"
     downstream = (
-        "openlibr.agent.executor", "openlibr.agent.context",
-        "openlibr.agent.bootstrap",
-        "openlibr.agent.prompts",
+        "openlibr.agent.executor",
     )
     for file in root.rglob("*.py"):
         dependencies = set(module_imports(file, root))
@@ -63,41 +66,48 @@ def test_upstream_dependencies_and_construction_boundary():
         if file.is_relative_to(root / "harness"):
             assert not any(
                 name == "openlibr.agent"
-                or any(name == item or name.startswith(item + ".") for item in downstream)
+                or any(
+                    name == item or name.startswith(item + ".")
+                    for item in downstream
+                )
                 for name in dependencies
             ), file
         if file.is_relative_to(root / "exec"):
             assert not any(
                 name == "openlibr.agent"
-                or (
-                    name.startswith("openlibr.agent.")
-                    and name != "openlibr.agent.exec"
-                    and not name.startswith("openlibr.agent.exec.")
-                )
+                or name == "openlibr.agent.harness"
+                or name.startswith("openlibr.agent.harness.")
                 for name in dependencies
             ), file
-    # Ordinary binding may use registry/exec; execution itself communicates only
-    # through HarnessRuntime, not through a concrete entry or environment handle.
     dependencies = set(module_imports(root / "executor.py", root))
-    assert "openlibr.agent.harness" in dependencies
+    assert any(
+        name == "openlibr.agent.harness"
+        or name.startswith("openlibr.agent.harness.")
+        for name in dependencies
+    )
     assert not any(
-        name.startswith(("openlibr.agent.exec", "openlibr.agent.harness.entry"))
+        name.startswith("openlibr.agent.harness.entry")
         for name in dependencies
     )
 
 
-def test_execution_facilities_do_not_import_entries_or_runtime():
+def test_execution_facilities_do_not_import_entries_or_harness():
     package = Path(__file__).resolve().parents[2] / "openlibr" / "agent"
     assert (package / "harness" / "entry" / "opencode.py").is_file()
     for file in (package / "exec").glob("*.py"):
-        assert all(
-            not name.startswith("openlibr.agent.harness")
-            for name in module_imports(file, package)
+        dependencies = set(module_imports(file, package))
+        assert not any(
+            name == "openlibr.agent"
+            or name == "openlibr.agent.harness"
+            or name.startswith("openlibr.agent.harness.")
+            for name in dependencies
         ), file
 
 
 @pytest.mark.integration
-def test_public_import_is_independent_of_downstream_and_product_registration(tmp_path):
+def test_public_import_is_independent_of_downstream_and_product_registration(
+    tmp_path,
+):
     root = Path(__file__).resolve().parents[2]
     code = '''
 import importlib.abc
@@ -131,7 +141,10 @@ assert "RunEnvironment" not in agent.__all__
 def test_cli_leaves_execution_policy_assembly_to_pipeline():
     package = Path(__file__).resolve().parents[2] / "openlibr"
     nodes = imports(package / "cli" / "workflows.py")
-    assert all(not node.module or "harness" not in node.module.split(".") for node in nodes)
+    assert all(
+        not node.module or "harness" not in node.module.split(".")
+        for node in nodes
+    )
     assert any(node.module == "pipeline" for node in nodes)
 
 

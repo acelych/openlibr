@@ -1,382 +1,510 @@
-"""Context declarations, strict source resolution and input-mode assembly."""
+"""AgentContext public editing surface: ordering, rules and documents."""
 
-import hashlib
-import os
 from pathlib import Path
 
 import pytest
 
-from openlibr.agent.context import (
-    AlwaysOnContext,
-    ContextAssembler,
-    ContextManifest,
-    ContextPlan,
-    ContextProfile,
-    ContextSource,
-    ReferenceResolver,
-    StartupMessage,
+from openlibr.agent.utils.context import (
+    AgentContext,
+    Entry,
+    ResourceRef,
+    ToolCall,
 )
-from openlibr.agent.executor import AgentInvocation
 
 
 pytestmark = pytest.mark.unit
 
 
-def text(path: Path, content: str) -> Path:
-    path.write_text(content, encoding="utf-8")
-    return path
+def entriesOf(context: AgentContext) -> list[dict]:
+    return context.toDocument()["body"]["entries"]
 
 
-def source(path: Path, mode="full", *, purpose="auxiliary", required=True, revision=None):
-    return ContextSource(str(path), purpose, mode, required, revision)
+def eachTurnOf(context: AgentContext) -> list[dict]:
+    return context.toDocument()["body"]["eachTurnEntries"]
 
 
-def profile(tmp_path: Path, *, withStartup: bool = False) -> ContextProfile:
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    system = text(tmp_path / "system.md", "system")
-    tools = text(tmp_path / "tools.md", "tools")
-    sources = [source(tools, purpose="auxiliary")]
-    if withStartup:
-        sources.append(source(text(tmp_path / "startup.md", "go"), purpose="startup"))
-    return ContextProfile(
-        "librarian",
-        source(system, purpose="system"),
-        (),
-        tuple(sources),
+def test_always_on_replace_and_append_keep_body_order(tmp_path):
+    context = AgentContext("context", tmp_path)
+    first = context.appendUser("first")
+    assistant = context.appendAssistant("answer")
+    context.injectEachTurn("each turn")
+
+    context.setAlwaysOn(["rule one", "rule two"])
+    context.setAlwaysOn("rule three", mode="append")
+
+    entries = entriesOf(context)
+    assert [entry["content"]["text"] for entry in entries[:3]] == [
+        "rule one", "rule two", "rule three",
+    ]
+    assert [entry["role"] for entry in entries[:3]] == ["system"] * 3
+    assert [entry["id"] for entry in entries[3:]] == [first.id, assistant.id]
+    assert len(eachTurnOf(context)) == 1
+
+    context.setAlwaysOn("only rule", mode="replace")
+
+    entries = entriesOf(context)
+    assert [entry["role"] for entry in entries] == ["system", "user", "assistant"]
+    assert entries[0]["content"] == {"type": "text", "text": "only rule"}
+    assert [entry["id"] for entry in entries[1:]] == [first.id, assistant.id]
+    assert context.get(first.id).content == "first"
+    assert len(eachTurnOf(context)) == 1
+
+    with pytest.raises(ValueError):
+        context.setAlwaysOn("rule", mode="invalid")
+    with pytest.raises(ValueError):
+        context.setAlwaysOn("")
+    with pytest.raises(TypeError):
+        context.setAlwaysOn([object()])
+
+
+def test_inject_each_turn_accepts_paths_and_text_outside_the_body(tmp_path):
+    guidance = tmp_path / "guidance.md"
+    guidance.write_text("from file", encoding="utf-8")
+    context = AgentContext("context", tmp_path)
+
+    context.injectEachTurn([Path("guidance.md"), "literal"])
+    entries = context._body.eachTurnEntries()
+
+    assert [entry.section for entry in entries] == ["eachTurn", "eachTurn"]
+    assert [entry.role for entry in entries] == ["system", "system"]
+    assert [entry.turnId for entry in entries] == [None, None]
+    assert isinstance(entries[0].content, ResourceRef)
+    assert context._resources.materialize(entries[0].content.id) == "from file"
+    assert entries[1].content == "literal"
+    assert entriesOf(context) == []
+
+    document = context.toDocument()
+    assert [entry["id"] for entry in eachTurnOf(context)] == [
+        entry.id for entry in entries
+    ]
+    assert [entry["content"]["type"] for entry in eachTurnOf(context)] == [
+        "resource", "text",
+    ]
+    resourceIds = {
+        resource["id"] for resource in document["resources"]["resources"]
+    }
+    assert entries[0].content.id in resourceIds
+
+
+def test_paths_are_relative_to_base_while_strings_are_literal_text(tmp_path):
+    nested = tmp_path / "docs"
+    nested.mkdir()
+    (nested / "policy.md").write_text("policy body", encoding="utf-8")
+    context = AgentContext("context", tmp_path)
+
+    context.setAlwaysOn("docs/policy.md")
+    textEntry = context._body.entries()[0]
+    assert textEntry.content == "docs/policy.md"
+    assert not isinstance(textEntry.content, ResourceRef)
+
+    fileEntry = context.insertFile(Path("docs/policy.md"))
+
+    assert fileEntry.section == "body"
+    assert fileEntry.role == "user"
+    assert fileEntry.turnId is not None
+    assert isinstance(fileEntry.content, ResourceRef)
+    assert context._resources.materialize(fileEntry.content.id) == "policy body"
+    origins = {
+        Path(resource["origin"])
+        for resource in context.toDocument()["resources"]["resources"]
+    }
+    assert (nested / "policy.md").resolve() in origins
+
+
+def test_entry_editing_keeps_stable_ids_and_rejects_identity_changes(tmp_path):
+    context = AgentContext("context", tmp_path)
+    first = context.appendUser("first")
+    second = context.appendUser("second")
+
+    with pytest.raises(ValueError):
+        context.insert(0, first)
+    with pytest.raises(ValueError):
+        context.insert(3, Entry("extra", None, "body", "user", "extra"))
+    with pytest.raises(KeyError):
+        context.get("missing")
+
+    moved = context.move(first.id, 1)
+    assert moved.id == first.id
+    assert [entry["id"] for entry in entriesOf(context)] == [second.id, first.id]
+
+    with pytest.raises(ValueError):
+        context.move(first.id, 5)
+    assert context.get(first.id).id == first.id
+    assert [entry["id"] for entry in entriesOf(context)] == [second.id, first.id]
+    assert context.move(first.id, 0).id == first.id
+
+    with pytest.raises(ValueError):
+        context.replace(
+            first.id, Entry("other", first.turnId, "body", "user", "changed"),
+        )
+    assert context.get(first.id).content == "first"
+
+    replacement = Entry(first.id, first.turnId, "body", "user", "updated")
+    assert context.replace(first.id, replacement).id == first.id
+    assert context.get(first.id).content == "updated"
+
+    removed = context.remove(first.id)
+    assert removed.id == first.id
+    with pytest.raises(KeyError):
+        context.get(first.id)
+    with pytest.raises(KeyError):
+        context.remove(first.id)
+    with pytest.raises(KeyError):
+        context.replace(first.id, replacement)
+
+
+def test_retention_rules_prune_turns_and_keep_non_turn_entries(tmp_path):
+    context = AgentContext("retain", tmp_path)
+    context.setAlwaysOn("system rule")
+    context.injectEachTurn("each rule")
+    first = context.appendUser("first")
+    context.appendAssistant("first answer")
+    second = context.appendUser("second")
+    context.appendAssistant("second answer")
+
+    context.onEachTurn().turns().last(1).keep()
+
+    remaining = entriesOf(context)
+    assert {
+        entry["turnId"] for entry in remaining if entry["turnId"] is not None
+    } == {second.turnId}
+    assert any(entry["role"] == "system" for entry in remaining)
+    assert context.toDocument()["body"]["retainRule"] == {
+        "kind": "last", "n": 1,
+    }
+    assert len(eachTurnOf(context)) == 1
+
+    third = context.appendUser("third")
+    context.appendAssistant("third answer")
+    remaining = entriesOf(context)
+    assert {
+        entry["turnId"] for entry in remaining if entry["turnId"] is not None
+    } == {third.turnId}
+    assert first.turnId not in {entry["turnId"] for entry in remaining}
+
+    kept = AgentContext("kept", tmp_path)
+    kept.setAlwaysOn("system rule")
+    kept.appendUser("only user")
+    kept.onEachTurn().turns().last(0).keep()
+    assert [entry["role"] for entry in entriesOf(kept)] == ["system"]
+    assert kept.toDocument()["body"]["retainRule"] == {
+        "kind": "last", "n": 0,
+    }
+
+    dropped = AgentContext("dropped", tmp_path)
+    dropped.appendUser("old user")
+    dropped.appendAssistant("old answer")
+    newUser = dropped.appendUser("new user")
+    dropped.appendAssistant("new answer")
+
+    dropped.onEachTurn().turns().exceptLast().dropUserMessages()
+
+    userTurns = [
+        entry["turnId"] for entry in entriesOf(dropped)
+        if entry["role"] == "user"
+    ]
+    assert userTurns == [newUser.turnId]
+    assert len([
+        entry for entry in entriesOf(dropped) if entry["role"] == "assistant"
+    ]) == 2
+    assert dropped.toDocument()["body"]["dropUserRule"] == {
+        "kind": "allExceptLast", "n": 1,
+    }
+
+    cleared = AgentContext("cleared", tmp_path)
+    cleared.appendUser("user")
+    cleared.turns().range(0, 1).dropUserMessages()
+    assert entriesOf(cleared) == []
+
+
+def test_validate_rejects_malformed_tool_pairing(tmp_path):
+    early = AgentContext("early", tmp_path)
+    early.appendUser("run")
+    early.appendToolResult("call-1", "result")
+    with pytest.raises(ValueError, match="no earlier tool call"):
+        early.validate()
+
+    duplicate = AgentContext("duplicate", tmp_path)
+    duplicate.appendUser("run")
+    duplicate.appendAssistant("", [ToolCall("same", "run_command", "{}")])
+    duplicate.appendAssistant("", [ToolCall("same", "run_command", "{}")])
+    duplicate.appendToolResult("same", "done")
+    with pytest.raises(ValueError, match="Duplicate tool call id"):
+        duplicate.validate()
+
+    missingId = AgentContext("missing-id", tmp_path)
+    user = missingId.appendUser("run")
+    missingId.appendAssistant("", [ToolCall("call-1", "run_command", "{}")])
+    missingId.insert(
+        2, Entry("tool-without-id", user.turnId, "body", "tool", "done"),
     )
+    with pytest.raises(ValueError, match="must name a tool call"):
+        missingId.validate()
 
-
-def readyPlan(*, message="go", blocks=(), manifest=None) -> ContextPlan:
-    return ContextPlan(
-        "work",
-        "ready",
-        AlwaysOnContext(tuple(blocks)),
-        StartupMessage(message),
-        manifest if manifest is not None else ContextManifest((), (), ()),
-    )
-
-
-def test_reference_resolver_supports_declared_load_modes(tmp_path):
-    path = text(tmp_path / "source.txt", "alpha\nbeta\ngamma\n")
-    resolver = ReferenceResolver()
-    revision = hashlib.sha256(path.read_bytes()).hexdigest()
-
-    full = resolver.resolve(source(path))
-    assert full.content == "alpha\nbeta\ngamma\n"
-    assert full.loadedRange == "full" and full.resolvedRevision == revision
-
-    reference = resolver.resolve(source(path, "reference", purpose="background"))
-    assert reference.content == ""
-    assert reference.loadedRange == "none" and reference.resolvedRevision == revision
-
-    excerpt = resolver.resolve(source(path, ("excerpt", 2, 3)))
-    assert excerpt.content == "beta\ngamma" and excerpt.loadedRange == (2, 3)
-
-
-@pytest.mark.parametrize("mode", [("excerpt", 0, 1), ("excerpt", 2, 4)])
-def test_reference_resolver_rejects_invalid_or_out_of_range_excerpt(tmp_path, mode):
-    path = text(tmp_path / "source.txt", "one\ntwo\nthree\n")
-    with pytest.raises(ValueError, match="load mode|out of range"):
-        ReferenceResolver().resolve(source(path, mode))
-
-
-def test_reference_resolver_rejects_revision_mismatch_and_non_utf8(tmp_path):
-    path = text(tmp_path / "source.txt", "text")
-    with pytest.raises(ValueError, match="revision"):
-        ReferenceResolver().resolve(source(path, required=False, revision="0" * 64))
-
-    binary = tmp_path / "binary.txt"
-    binary.write_bytes(b"\xff\xfe")
-    with pytest.raises(ValueError, match="UTF-8"):
-        ReferenceResolver().resolve(source(binary, required=False))
-
-
-def test_reference_resolver_rejects_symlinks_and_non_regular_files(tmp_path):
-    real = text(tmp_path / "real.txt", "real")
-    link = tmp_path / "link.txt"
-    os.symlink(real, link)
-    resolver = ReferenceResolver()
-
-    with pytest.raises(ValueError, match="symlink"):
-        resolver.resolve(source(link))
-    with pytest.raises(ValueError, match="symlink"):
-        resolver.resolve(source(link, required=False))
-
-    directory = tmp_path / "directory"
-    directory.mkdir()
-    with pytest.raises(ValueError, match="regular file"):
-        resolver.resolve(source(directory, required=False))
-
-    realDirectory = tmp_path / "real-directory"
-    realDirectory.mkdir()
-    text(realDirectory / "file.txt", "linked")
-    directoryLink = tmp_path / "directory-link"
-    os.symlink(realDirectory, directoryLink)
-    with pytest.raises(ValueError, match="symlink"):
-        resolver.resolve(source(directoryLink / "file.txt", required=False))
-
-
-def test_optional_source_with_file_ancestor_is_not_treated_as_missing(tmp_path):
-    parent = text(tmp_path / "parent", "file")
-    with pytest.raises(ValueError, match="ancestor is not a directory"):
-        ReferenceResolver().resolve(source(parent / "child", required=False))
-
-
-def test_direct_message_needs_no_profile_or_template(tmp_path):
-    plan = ContextAssembler().assemble(AgentInvocation("work", message="hello"))
-
-    assert plan.assemblyStatus == "ready"
-    assert plan.startupMessage.content == "hello"
-    assert plan.alwaysOnContext.blocks == ()
-    assert plan.manifest.unresolvedReferences == ()
-
-
-def test_direct_message_uses_stable_profile_sources_without_a_template(tmp_path):
-    declared = profile(tmp_path)
-    plan = ContextAssembler().assemble(
-        AgentInvocation("work", message="hello", profile=declared)
-    )
-
-    assert plan.startupMessage.content == "hello"
-    assert [block.content for block in plan.alwaysOnContext.blocks] == ["system", "tools"]
-    assert plan.manifest.unresolvedReferences == ()
-    assert plan.manifest.sourceStates[-1]["source"] == declared.alwaysOnSources[0].reference
-
-
-def test_startup_sources_are_rejected_when_mixed_into_always_on(tmp_path):
-    with pytest.raises(ValueError, match="Startup templates must not be mixed"):
-        profile(tmp_path, withStartup=True)
-
-
-def test_explicit_template_calls_the_generic_callback_and_records_the_source(tmp_path):
-    declared = profile(tmp_path)
-    template = text(tmp_path / "startup.md", "activity={{activity}}")
-    calls = []
-
-    def compose(body, data):
-        calls.append((body, dict(data)))
-        return body.replace("{{activity}}", data["activity"])
-
-    invocation = AgentInvocation(
-        "work",
-        profile=declared,
-        startupSource=source(template, purpose="startup"),
-        startupData={"activity": "tagging"},
-    )
-    plan = ContextAssembler(compose).assemble(invocation)
-
-    assert calls == [("activity={{activity}}", {"activity": "tagging"})]
-    assert plan.startupMessage.content == "activity=tagging"
-    assert [block.content for block in plan.alwaysOnContext.blocks] == ["system", "tools"]
-    states = {state["source"]: state for state in plan.manifest.sourceStates}
-    assert states[str(template)]["state"] == "loaded"
-    assert states[str(template)]["revision"] == hashlib.sha256(
-        template.read_bytes()
-    ).hexdigest()
-
-
-def test_explicit_template_requires_a_callback_and_a_nonempty_body(tmp_path):
-    declared = profile(tmp_path)
-    template = text(tmp_path / "startup.md", "go")
-    invocation = AgentInvocation(
-        "work", profile=declared, startupSource=source(template, purpose="startup"),
-    )
-    with pytest.raises(ValueError, match="composeStartup callback"):
-        ContextAssembler().assemble(invocation)
-
-    with pytest.raises(ValueError, match="empty text"):
-        ContextAssembler(lambda body, data: "  ").assemble(invocation)
-
-    referenceOnly = AgentInvocation(
-        "work",
-        profile=declared,
-        startupSource=source(
-            text(tmp_path / "reference.md", "body"), "reference", purpose="startup",
+    wrongOwner = AgentContext("wrong-owner", tmp_path)
+    owner = wrongOwner.appendUser("run")
+    wrongOwner.insert(
+        1,
+        Entry(
+            "assistant-with-call-id", owner.turnId, "body", "assistant",
+            "text", (), "call-1",
         ),
     )
-    with pytest.raises(ValueError, match="no text body"):
-        ContextAssembler(lambda body, data: body).assemble(referenceOnly)
+    with pytest.raises(ValueError, match="Only tool result entries"):
+        wrongOwner.validate()
 
-
-def test_mixed_or_unused_explicit_inputs_fail_before_execution(tmp_path):
-    declared = profile(tmp_path)
-    template = text(tmp_path / "startup.md", "go")
-    with pytest.raises(ValueError, match="cannot be combined with a direct message"):
-        ContextAssembler(lambda body, data: body).assemble(AgentInvocation(
-            "work", message="hello", profile=declared,
-            startupSource=source(template, purpose="startup"),
-        ))
-    with pytest.raises(ValueError, match="Startup data is unused"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", message="hello", profile=declared, startupData={"x": 1},
-        ))
-    with pytest.raises(ValueError, match="message, startup source, or context plan"):
-        ContextAssembler().assemble(AgentInvocation("work", profile=declared))
-
-
-def test_explicit_plan_is_adopted_without_a_profile(tmp_path):
-    plan = readyPlan()
-    assert ContextAssembler().assemble(AgentInvocation("work", contextPlan=plan)) is plan
-    assert ContextAssembler().assemble(
-        AgentInvocation("work", message="go", contextPlan=plan)
-    ) is plan
-
-    with pytest.raises(ValueError, match="does not match"):
-        ContextAssembler().assemble(
-            AgentInvocation("work", message="different", contextPlan=plan)
-        )
-    with pytest.raises(ValueError, match="cannot be combined with startupSource"):
-        ContextAssembler(lambda body, data: body).assemble(AgentInvocation(
-            "work", contextPlan=plan,
-            startupSource=source(tmp_path / "template.md", purpose="startup"),
-        ))
-    with pytest.raises(ValueError, match="does not use startupData"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=plan, startupData={"x": 1},
-        ))
-
-
-def test_profile_assembly_wins_and_the_candidate_plan_is_compared_in_full(tmp_path):
-    declared = profile(tmp_path)
-    candidate = readyPlan()
-    with pytest.raises(ValueError, match="does not match the profile assembly"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=candidate, profile=declared,
-        ))
-
-    plan = ContextAssembler().assemble(
-        AgentInvocation("work", message="go", profile=declared)
+    orphan = AgentContext("orphan", tmp_path)
+    orphan.appendUser("run")
+    orphan.insert(
+        1, Entry("orphan", "turn-99", "body", "assistant", "text"),
     )
-    matched = ContextAssembler().assemble(AgentInvocation(
-        "work", message="go", contextPlan=plan, profile=declared,
-    ))
-    assert matched == plan
-    assert [block.content for block in matched.alwaysOnContext.blocks] == ["system", "tools"]
-
-    replacement = profile(tmp_path / "other")
-    with pytest.raises(ValueError, match="profiles differ"):
-        ContextAssembler().assemble(
-            AgentInvocation("work", message="go", profile=declared), replacement,
-        )
+    with pytest.raises(ValueError, match="unknown turn"):
+        orphan.validate()
 
 
-def test_optional_missing_stable_source_is_recorded_without_failing(tmp_path):
-    declared = profile(tmp_path)
-    missing = tmp_path / "missing.md"
-    declared = ContextProfile(
-        declared.role,
-        declared.systemPromptReference,
-        (),
-        (*declared.alwaysOnSources, source(missing, purpose="background", required=False)),
+def test_document_round_trip_preserves_entries_rules_and_resources(tmp_path):
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    system = sources / "system.md"
+    system.write_text("SYSTEM BODY", encoding="utf-8")
+
+    context = AgentContext(
+        "roundtrip", tmp_path, revision=4, productSessionID="session-7",
     )
-    plan = ContextAssembler().assemble(
-        AgentInvocation("work", message="hello", profile=declared)
+    context.setAlwaysOn([Path("sources/system.md"), "literal rule"])
+    ruleEntry = context._body.entries()[0]
+    context.setAlwaysOn("appended rule", mode="append")
+    context.injectEachTurn("each turn rule")
+    context.insertFile(Path("sources/system.md"), role="user")
+    user = context.appendUser("question")
+    context.appendAssistant("answer")
+    context.onEachTurn().turns().last(1).keep()
+    context.onEachTurn().turns().exceptLast().dropUserMessages()
+
+    document = context.toDocument()
+    restored = AgentContext.fromDocument(document)
+
+    assert restored.id == "roundtrip"
+    assert restored.base == tmp_path.resolve()
+    assert restored.revision == 4
+    assert restored.productSessionID == "session-7"
+
+    body = restored.toDocument()["body"]
+    assert body["alwaysOnMode"] == "append"
+    assert body["retainRule"] == {"kind": "last", "n": 1}
+    assert body["dropUserRule"] == {"kind": "allExceptLast", "n": 1}
+    assert [entry["id"] for entry in body["entries"]] == [
+        entry["id"] for entry in entriesOf(context)
+    ]
+    assert [entry["section"] for entry in body["entries"]] == [
+        entry["section"] for entry in entriesOf(context)
+    ]
+    assert [entry["turnId"] for entry in body["entries"]] == [
+        entry["turnId"] for entry in entriesOf(context)
+    ]
+    assert [entry["id"] for entry in body["eachTurnEntries"]] == [
+        entry["id"] for entry in eachTurnOf(context)
+    ]
+
+    assert restored.get(user.id).content == "question"
+    restoredRule = restored.get(ruleEntry.id)
+    assert isinstance(restoredRule.content, ResourceRef)
+    assert restored._resources.materialize(restoredRule.content.id) == "SYSTEM BODY"
+    assert restored.toDocument()["resources"] == document["resources"]
+    restored.validate()
+
+
+def test_source_load_modes_apply_to_each_sequence_item(tmp_path):
+    first = tmp_path / "first.md"
+    first.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    second = tmp_path / "second.md"
+    second.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    context = AgentContext("context", tmp_path)
+
+    context.setAlwaysOn(
+        [Path("first.md"), Path("second.md")],
+        loadMode=("excerpt", 2, 2),
     )
 
-    assert plan.assemblyStatus == "ready"
-    assert plan.manifest.unresolvedReferences == (str(missing),)
-    assert any(
-        state["source"] == str(missing) and state["state"] == "unresolved"
-        for state in plan.manifest.sourceStates
+    entries = context._body.entries()
+    assert len(entries) == 2
+    assert [entry.content.loadMode for entry in entries] == [
+        ("excerpt", 2, 2), ("excerpt", 2, 2),
+    ]
+
+    context.injectEachTurn(
+        [Path("first.md"), Path("second.md")], loadMode="reference",
     )
-    assert any(
-        decision["source"] == str(missing) and decision["decision"] == "skip"
-        for decision in plan.manifest.loadDecisions
+    injected = context._body.eachTurnEntries()
+    assert [entry.content.loadMode for entry in injected] == [
+        "reference", "reference",
+    ]
+
+
+def test_optional_missing_sources_are_skipped(tmp_path):
+    context = AgentContext("context", tmp_path)
+
+    context.setAlwaysOn([Path("missing.md"), "fallback"], required=False)
+    entries = context._body.entries()
+    assert len(entries) == 1
+    assert entries[0].content == "fallback"
+    assert context.toDocument()["resources"]["resources"] == []
+
+    assert context.injectEachTurn(Path("missing.md"), required=False) is context
+    assert eachTurnOf(context) == []
+    assert context.insertFile(Path("missing.md"), required=False) is None
+    assert [entry["content"]["text"] for entry in entriesOf(context)] == ["fallback"]
+
+    with pytest.raises(FileNotFoundError):
+        context.setAlwaysOn(Path("missing.md"))
+    with pytest.raises(FileNotFoundError):
+        context.injectEachTurn(Path("missing.md"))
+    with pytest.raises(FileNotFoundError):
+        context.insertFile(Path("missing.md"))
+
+
+def test_text_sources_reject_non_full_load_modes(tmp_path):
+    context = AgentContext("context", tmp_path)
+
+    with pytest.raises(ValueError, match="loadMode full"):
+        context.setAlwaysOn("literal", loadMode="reference")
+    with pytest.raises(ValueError, match="loadMode full"):
+        context.injectEachTurn(["literal"], loadMode=("excerpt", 1, 1))
+
+
+def test_document_round_trip_preserves_source_load_modes(tmp_path):
+    path = tmp_path / "source.md"
+    path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    context = AgentContext("context", tmp_path)
+    context.setAlwaysOn(Path("source.md"), loadMode="reference")
+    context.injectEachTurn(Path("source.md"), loadMode=("excerpt", 2, 3))
+    context.insertFile(Path("source.md"), required=False)
+
+    restored = AgentContext.fromDocument(context.toDocument())
+    resources = restored.toDocument()["resources"]["resources"]
+
+    modes = {
+        resource["loadMode"] if isinstance(resource["loadMode"], str)
+        else tuple(resource["loadMode"].values())
+        for resource in resources
+    }
+    assert modes == {"full", "reference", ("excerpt", 2, 3)}
+    assert any(resource["required"] is False for resource in resources)
+    restored.validate()
+
+
+def test_turn_view_snapshots_slices_last_first_except_last_and_range(tmp_path):
+    context = AgentContext("turns", tmp_path)
+    turns = []
+    for index in range(5):
+        turns.append(context.appendUser(f"user-{index}").turnId)
+        context.appendAssistant(f"answer-{index}")
+
+    assert len(context.turns()) == 5
+    assert context.turns()[-2:]._turnIds == tuple(turns[-2:])
+    assert context.turns().last(2)._turnIds == tuple(turns[-2:])
+    assert context.turns().first(3)._turnIds == tuple(turns[:3])
+    assert context.turns().exceptLast()._turnIds == tuple(turns[:-1])
+    assert context.turns().range(1, 4)._turnIds == tuple(turns[1:4])
+
+    with pytest.raises(ValueError):
+        context.turns().range(0, 6)
+    with pytest.raises(ValueError):
+        context.turns().range(-1, 2)
+    with pytest.raises(ValueError):
+        context.turns().range(3, 2)
+    with pytest.raises(ValueError):
+        context.turns().last(-1)
+    with pytest.raises(TypeError):
+        context.turns()["turn-1"]
+
+    assert context.turns()[-2:].keep() is context
+    context.validate()
+    assert {
+        entry["turnId"] for entry in entriesOf(context)
+        if entry["turnId"] is not None
+    } == set(turns[-2:])
+
+
+def test_immediate_turn_selection_edits_keep_validation_valid(tmp_path):
+    context = AgentContext("immediate", tmp_path)
+    turns = []
+    for index in range(3):
+        turns.append(context.appendUser(f"user-{index}").turnId)
+        context.appendAssistant(f"answer-{index}")
+
+    assert context.turns().range(1, 3).dropUserMessages() is context
+    context.validate()
+    assert [
+        entry["turnId"] for entry in entriesOf(context)
+        if entry["role"] == "user"
+    ] == [turns[0]]
+
+    assert context.turns().last(1).keep() is context
+    context.validate()
+    assert {
+        entry["turnId"] for entry in entriesOf(context)
+        if entry["turnId"] is not None
+    } == {turns[-1]}
+
+
+def test_per_turn_turn_rules_apply_after_every_append(tmp_path):
+    retained = AgentContext("retained", tmp_path)
+    retained.onEachTurn().turns().last(2).keep()
+    turns = []
+    for index in range(4):
+        turns.append(retained.appendUser(f"user-{index}").turnId)
+        retained.appendAssistant(f"answer-{index}")
+
+    assert {
+        entry["turnId"] for entry in entriesOf(retained)
+        if entry["turnId"] is not None
+    } == set(turns[-2:])
+    retained.validate()
+
+    dropped = AgentContext("dropped", tmp_path)
+    dropped.onEachTurn().turns().exceptLast().dropUserMessages()
+    turns = []
+    for index in range(4):
+        turns.append(dropped.appendUser(f"user-{index}").turnId)
+        dropped.appendAssistant(f"answer-{index}")
+
+    assert [
+        entry["turnId"] for entry in entriesOf(dropped)
+        if entry["role"] == "user"
+    ] == [turns[-1]]
+    dropped.validate()
+
+
+def test_chained_context_editing_returns_the_context(tmp_path):
+    context = AgentContext("chained", tmp_path)
+    for index in range(3):
+        context.appendUser(f"user-{index}")
+        context.appendAssistant(f"answer-{index}")
+
+    chained = (
+        context.setAlwaysOn("rule")
+        .turns().last(2).keep()
+        .injectEachTurn("each rule")
     )
 
-
-def test_explicit_plan_allows_only_a_recorded_optional_skip():
-    valid = readyPlan(manifest=ContextManifest(
-        ({"source": "missing", "state": "unresolved", "required": "false"},),
-        ({"source": "missing", "decision": "skip", "reason": "not found"},),
-        ("missing",),
-    ))
-    assert ContextAssembler().assemble(AgentInvocation("work", contextPlan=valid)) is valid
-
-    with pytest.raises(ValueError, match="optional skip"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=readyPlan(manifest=ContextManifest((), (), ("required",))),
-        ))
-
-    incomplete = readyPlan(manifest=ContextManifest(
-        ({"source": "missing", "state": "unresolved", "required": "true"},),
-        ({"source": "missing", "decision": "skip", "reason": "not found"},),
-        ("missing",),
-    ))
-    with pytest.raises(ValueError, match="optional skip"):
-        ContextAssembler().assemble(AgentInvocation("work", contextPlan=incomplete))
+    assert chained is context
+    assert len(context._body.eachTurnEntries()) == 1
+    assert len(context.turns()) == 2
+    context.validate()
 
 
-def test_ready_plan_rejects_invalid_context_types():
-    with pytest.raises(TypeError, match="alwaysOnContext"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=ContextPlan(
-                "work", "ready", object(), StartupMessage("go"), ContextManifest((), (), ()),
-            ),
-        ))
-    with pytest.raises(TypeError, match="startupMessage"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=ContextPlan(
-                "work", "ready", AlwaysOnContext(()), object(), ContextManifest((), (), ()),
-            ),
-        ))
-    with pytest.raises(TypeError, match="manifest"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=ContextPlan(
-                "work", "ready", AlwaysOnContext(()), StartupMessage("go"), object(),
-            ),
-        ))
-    with pytest.raises(TypeError, match="block 0"):
-        ContextAssembler().assemble(AgentInvocation(
-            "work", contextPlan=ContextPlan(
-                "work", "ready", AlwaysOnContext((object(),)), StartupMessage("go"),
-                ContextManifest((), (), ()),
-            ),
-        ))
+def test_document_round_trip_preserves_selectors(tmp_path):
+    context = AgentContext("selectors", tmp_path)
+    for index in range(3):
+        context.appendUser(f"user-{index}")
+        context.appendAssistant(f"answer-{index}")
+    context.onEachTurn().turns().last(2).keep()
+    context.onEachTurn().turns().exceptLast().dropUserMessages()
 
-
-def test_required_system_and_auxiliary_sources_reject_empty_text(tmp_path):
-    system = text(tmp_path / "system.md", "")
-    tools = text(tmp_path / "tools.md", "tools")
-    emptySystem = ContextProfile(
-        "role",
-        source(system, purpose="system"),
-        (),
-        (source(tools, purpose="auxiliary"),),
-    )
-    with pytest.raises(ValueError, match="Required context source is empty"):
-        ContextAssembler().assemble(
-            AgentInvocation("work", message="hello", profile=emptySystem)
-        )
-
-    system = text(tmp_path / "system-ok.md", "system")
-    emptyTools = text(tmp_path / "tools-empty.md", "   \n")
-    emptyAuxiliary = ContextProfile(
-        "role",
-        source(system, purpose="system"),
-        (),
-        (source(emptyTools, purpose="auxiliary"),),
-    )
-    with pytest.raises(ValueError, match="Required context source is empty"):
-        ContextAssembler().assemble(
-            AgentInvocation("work", message="hello", profile=emptyAuxiliary)
-        )
-
-
-def test_reference_only_background_block_is_not_required_to_have_text(tmp_path):
-    declared = profile(tmp_path)
-    background = text(tmp_path / "background.md", "")
-    declared = ContextProfile(
-        declared.role,
-        declared.systemPromptReference,
-        (),
-        (*declared.alwaysOnSources, source(background, "reference", purpose="background")),
-    )
-    plan = ContextAssembler().assemble(
-        AgentInvocation("work", message="hello", profile=declared)
-    )
-    referenceBlock = next(
-        block for block in plan.alwaysOnContext.blocks
-        if block.sourceReference == str(background)
-    )
-    assert referenceBlock.content == "" and referenceBlock.loadedRange == "none"
+    document = context.toDocument()
+    restored = AgentContext.fromDocument(document)
+    body = restored.toDocument()["body"]
+    assert body["retainRule"] == {"kind": "last", "n": 2}
+    assert body["dropUserRule"] == {"kind": "allExceptLast", "n": 1}
+    restored.validate()

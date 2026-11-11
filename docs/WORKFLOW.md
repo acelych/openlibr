@@ -144,14 +144,14 @@ controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供
 
 | 接口 | 用途 | 所有权 |
 | --- | --- | --- |
-| `openlibr.agent.Agent(agentConfig)` | 静态复核后构造活动 Harness，子类校验动态 options；运行资源由 Harness 公共 run 在调用时打开 | 上游执行入口 |
+| `openlibr.agent.Agent(builder)` | 从 AgentConfigBuilder 构建设置并成为 AgentConfig 唯一所有者，构造活动 Harness；子类校验动态 options，运行资源由 Harness 公共 run 在调用时打开 | 上游执行入口 |
 | `openlibr.pipeline.createExecutor(...) -> Agent` | 应用 Config 转 AgentConfig、环境与资源声明 | OpenLibr 应用适配；返回上游 Agent |
 | `validateWorkflowResources(config, materialPaths, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检；素材路径可指向普通文件或目录 | OpenLibr 业务装配 |
 | `createWorkflowExecutor(config, workDirectory, materialPaths, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和显式客户端资源，要求 sandbox；业务提示词由下游组合 | OpenLibr 业务装配；调用上游公开入口 |
 
 CLI 的 workflow 预检由 `WorkflowInvocation.prepare()` 在打开 RunLog 前完成，并缓存已解析材料与请求 key；`createWorkflowExecutor` 在创建执行器、挂载材料和临时目录时复核隔离条件。两次检查分别负责入口准备和实际运行资源的验证。通用 Agent 可在 library 为 None 或不可读时运行非知识管理任务；知识库和 controller 由应用装配。workflow executor 要求已配置知识库并使用 sandbox，这些业务条件由应用装配检查。
 
-应用从 Config 解析绝对路径、合并 common／产品环境，构造 utils 中 AgentConfig 的固定字段与 harnesses 配置组；executionEnvironment 转入 cfg.exec。解释器、客户端代码与依赖通过显式资源声明形成运行需求。Harness 和 exec 消费同一 AgentConfig，环境策略约束挂载、网络和原生会话，能力要求约束本次调用的执行条件。
+应用从 Config 解析绝对路径、合并 common／产品环境，通过 AgentConfigBuilder 构造 utils 中 AgentConfig 的固定字段与 harnesses 配置组；executionEnvironment 转入 cfg.exec。解释器、客户端代码与依赖通过显式资源声明形成运行需求。Harness 和 exec 消费同一 AgentConfig，环境策略约束挂载、网络和原生会话，能力要求约束本次调用的执行条件。
 
 ### 2.2 当前优先级与管理面
 
@@ -179,7 +179,7 @@ SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明
 
 | 责任 | 接入方式 | 不变量 |
 | --- | --- | --- |
-| pipeline 用 Config 构造 Agent | 转换为 AgentConfig 配置组、环境策略与资源声明，再构造 Agent(config) | 上游处理通用配置、上下文与执行控制；应用管理知识库、日志和业务恢复记录 |
+| pipeline 用 Config 构造 Agent | 转换为 AgentConfig 配置组、环境策略与资源声明，再构造 Agent(builder) | 上游处理通用配置、上下文与执行控制；应用管理知识库、日志和业务恢复记录 |
 | runner 准备本状态调用 | 每状态 newContext，设置授权稳定来源；prompts 组合 startup/finish 消息，调用 run(context, message, controls) | 一次业务状态调用内持续处理阶段和工作项 |
 | 来源与消息组合 | runner 选择来源；prompts 组合正文；AgentContext 资源记录保存来源与修订 | 业务语义由下游解释，正文来自 prompts 资源 |
 | 建通道前生成 invocationId | 原样传给 run；runner 持有该调用的作用域，并将返回结果关联到同一身份 | channel、执行事件与观测使用同一身份 |

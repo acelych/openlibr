@@ -1,125 +1,226 @@
-"""Native model loop over the shared runtime lifecycle and exec boundary."""
+"""Native harness: one OpenAI-compatible model loop over the exec boundary."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
 import json
+import math
 from pathlib import Path
+import re
 import sys
+import sysconfig
+from urllib.parse import urlsplit
 
-from ..runtime import HarnessRuntime
-from ...exec.process import ProcessRunner
-from .model import (
-    assistantMessage,
-    conversation,
-    parseCompletion,
-    parseStrictJson,
-    toolMessage,
-)
-from .tools import (
-    RUN_COMMAND,
-    executionContent,
-    failureContent,
-    toolDefinitions,
-    validateRunCommand,
-)
+from ..base import Harness
+from ...exec.environment import EnvironmentRequirements
+from ...utils.context import ToolCall
+from .model import NativeProtocol
+from .tools import NativeTools
 
 
-TRANSPORT_PATH = Path(__file__).with_name("transport.py").resolve()
+class NativeHarness(Harness):
+    """Non-streaming chat completions with the explicitly allowed tools."""
 
-
-def _policyFingerprint(policy) -> tuple:
-    return (
-        policy.mode,
-        policy.workspaceAccess,
-        policy.network,
-        policy.persistSessions,
-        tuple(str(path) for path in policy.readOnlyPaths),
-        tuple(str(path) for path in policy.writablePaths),
-        tuple(
-            (str(binding.source), binding.target, binding.writable)
-            for binding in policy.bindings
-        ),
-        tuple(str(path) for path in policy.protectedRoots),
-        tuple(str(path) for path in policy.runtimePaths),
-        tuple(policy.inheritEnvironment),
+    name = "native"
+    contextStages = ("beforeRequest", "afterTurn")
+    features = (
+        "alwaysOn", "nativeTools", "cancellation", "streaming",
+        "scopedEnvironment",
     )
+    _options = ("baseUrl", "apiKeyEnv", "requestTimeout", "allowedTools")
+    _environmentName = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+    _transport = Path(__file__).with_name("transport.py").resolve()
 
+    class _ToolOutcome:
+        def __init__(
+            self, content: str, status: str, output: object = None,
+            error: str | None = None, infrastructure: bool = False,
+            cancelled: bool = False,
+        ) -> None:
+            self.content = content
+            self.status = status
+            self.output = output
+            self.error = error
+            self.infrastructure = infrastructure
+            self.cancelled = cancelled
 
-def _workerDiagnostic(error: object) -> str | None:
-    if not isinstance(error, str) or not error.strip():
-        return None
-    cleaned = " ".join(error.split())
-    return cleaned[:300]
+    @classmethod
+    def configSchema(cls) -> tuple[str, ...]:
+        return cls._options
 
+    @classmethod
+    def validateConfig(cls, options) -> None:
+        super().validateConfig(options)
+        unknown = set(options) - set(cls._options)
+        if unknown:
+            raise ValueError(f"Unknown native option: {sorted(unknown)[0]}")
+        cls._baseUrlValue(options.get("baseUrl"))
+        apiKeyEnv = options.get("apiKeyEnv")
+        if apiKeyEnv is not None and (
+            not isinstance(apiKeyEnv, str)
+            or cls._environmentName.fullmatch(apiKeyEnv) is None
+        ):
+            raise ValueError(
+                "apiKeyEnv must be an environment variable name or null"
+            )
+        cls._timeoutValue(options.get("requestTimeout", 60.0))
+        cls._toolValue(options.get("allowedTools"))
 
-def _displayArguments(arguments: str):
-    try:
-        return parseStrictJson(arguments)
-    except (TypeError, ValueError):
-        return arguments
+    @staticmethod
+    def _baseUrlValue(value: object) -> str:
+        if not isinstance(value, str) or not value:
+            raise ValueError("baseUrl must be a nonempty HTTP or HTTPS URL")
+        if any(
+            character.isspace() or ord(character) < 32 for character in value
+        ):
+            raise ValueError(
+                "baseUrl must not contain whitespace or control characters"
+            )
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.netloc or not parts.hostname:
+            raise ValueError("baseUrl must be an absolute HTTP or HTTPS URL")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("baseUrl must not contain user information")
+        if "?" in value or "#" in value or parts.query or parts.fragment:
+            raise ValueError("baseUrl must not contain a query or fragment")
+        try:
+            port = parts.port
+        except ValueError as error:
+            raise ValueError("baseUrl has an invalid port") from error
+        if port is not None and not 0 < port < 65536:
+            raise ValueError("baseUrl has an invalid port")
+        return value.rstrip("/")
 
+    @staticmethod
+    def _timeoutValue(value: object) -> float:
+        if (
+            isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0
+        ):
+            raise ValueError("requestTimeout must be a finite positive number")
+        return float(value)
 
-@dataclass(frozen=True)
-class _ToolOutcome:
-    content: str
-    status: str
-    output: object = None
-    error: str | None = None
-    infrastructure: bool = False
-    cancelled: bool = False
+    @classmethod
+    def _toolValue(cls, value: object) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("allowedTools must be an array of tool names")
+        tools: list[str] = []
+        for name in value:
+            if not isinstance(name, str) or name not in NativeTools.KNOWN_TOOLS:
+                raise ValueError(f"Unknown native tool: {name!r}")
+            if name in tools:
+                raise ValueError(f"Duplicate native tool: {name}")
+            tools.append(name)
+        return tuple(tools)
 
+    @staticmethod
+    def _modelValue(value: object) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("model must be a nonempty string")
+        return value.strip()
 
-class NativeRuntime(HarnessRuntime):
-    """One isolated OpenAI-compatible conversation and its system tools."""
+    def __init__(self, config) -> None:
+        super().__init__(config)
+        options = config.optionsFor(self.name)
+        self._model = self._modelValue(config.harnesses[self.name].model)
+        self._baseUrl = self._baseUrlValue(options.get("baseUrl"))
+        self._endpoint = self._baseUrl + "/chat/completions"
+        apiKeyEnv = options.get("apiKeyEnv")
+        self._apiKeyEnv = apiKeyEnv if apiKeyEnv is not None else None
+        self._requestTimeout = self._timeoutValue(
+            options.get("requestTimeout", 60.0)
+        )
+        self._allowedTools = self._toolValue(options.get("allowedTools"))
+        self._toolDefinitions = NativeTools.definitions(self._allowedTools)
+        if config.exec.mode == "host" and not config.exec.network:
+            raise ValueError(
+                "Native HTTP cannot enforce network=False in host mode"
+            )
+        if not self._transport.is_file():
+            raise FileNotFoundError(
+                f"Native HTTP transport resource is missing: {self._transport}"
+            )
 
-    def __init__(self, config, environment, sessions, runner: ProcessRunner | None = None) -> None:
-        super().__init__(environment, features={
-            "alwaysOn", "sessionResume", "nativeTools", "cancellation",
-            "streaming", "scopedEnvironment",
-        })
-        self._config = config
-        self._sessions = sessions
-        self._toolDefinitions = toolDefinitions(config.allowedTools)
-        self._runner = runner if runner is not None else ProcessRunner()
+    @staticmethod
+    def _lexicalPath(value: object) -> Path:
+        path = Path(value)
+        return path if path.is_absolute() else path.absolute()
+
+    @classmethod
+    def _pythonResources(cls) -> tuple[Path, ...]:
+        executable = cls._lexicalPath(sys.executable)
+        candidates: list[Path] = [
+            cls._transport, executable, executable.resolve(),
+        ]
+        for name in ("stdlib", "platstdlib"):
+            value = sysconfig.get_path(name)
+            if not value:
+                continue
+            path = cls._lexicalPath(value)
+            if not path.exists():
+                continue
+            candidates.append(path)
+            dynamic = cls._lexicalPath(path / "lib-dynload")
+            if dynamic.exists():
+                candidates.append(dynamic)
+        libdir = sysconfig.get_config_var("LIBDIR")
+        if libdir:
+            directory = cls._lexicalPath(libdir)
+            for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
+                value = sysconfig.get_config_var(name)
+                if not value:
+                    continue
+                library = cls._lexicalPath(directory / value)
+                if library.exists():
+                    candidates.extend((library, library.resolve()))
+        unique: list[Path] = []
+        seen: set[Path] = set()
+        for path in candidates:
+            lexical = cls._lexicalPath(path)
+            if not lexical.exists() or lexical in seen:
+                continue
+            seen.add(lexical)
+            unique.append(lexical)
+        return tuple(unique)
+
+    def _requirements(self) -> EnvironmentRequirements:
+        return EnvironmentRequirements(
+            workDirectory=self._cfg.paths.workspace,
+            executable=sys.executable,
+            readOnlyPaths=self._pythonResources(),
+            environment=self._cfg.environment,
+        )
 
     def _executeNative(self) -> None:
-        scope = self._runEnvironment
-        persist = scope.policy.persistSessions
-        history: list[dict] = []
-        turn: list[dict] = [{"role": "user", "content": self._message}]
-        pending: list = []
-        sessionID = None
-        if persist:
-            sessionID, history = self._sessions.acquire(
-                self._sessionID,
-                (self._config.fingerprint, _policyFingerprint(scope.policy)),
-            )
-            self._sessionID = sessionID
-        elif self._sessionID is not None:
-            raise ValueError("Native session recovery is disabled for this invocation")
+        pending: list[NativeProtocol.ToolRequest] = []
         try:
-            self._runConversation(history, turn, pending)
+            self._runConversation(pending)
         finally:
-            try:
-                for call in pending:
-                    turn.append(toolMessage(
-                        call.id,
-                        failureContent("not_executed", "run ended before this tool call"),
-                    ))
-                if persist and sessionID is not None:
-                    self._sessions.commit(sessionID, [*history, *turn])
-            finally:
-                if persist and sessionID is not None:
-                    self._sessions.release(sessionID)
+            for call in pending:
+                self._context.appendToolResult(
+                    call.id,
+                    NativeTools.failureContent(
+                        "not_executed",
+                        "run ended before this tool call",
+                    ),
+                )
 
-    def _runConversation(self, history: list[dict], turn: list[dict], pending: list) -> None:
+    def _runConversation(
+        self, pending: list[NativeProtocol.ToolRequest],
+    ) -> None:
         while True:
             if self._cancelled():
                 self._status = "cancelled"
                 return
-            reply = self._request(conversation(history, turn, self._alwaysOnText))
+            reply = self._request(self._messages())
             if reply is None:
                 return
-            turn.append(assistantMessage(reply))
+            calls = tuple(
+                ToolCall(call.id, call.name, call.arguments)
+                for call in reply.toolCalls
+            )
+            self._context.appendAssistant(reply.content, calls)
             pending[:] = list(reply.toolCalls)
             if reply.content:
                 self._text = reply.content
@@ -132,12 +233,12 @@ class NativeRuntime(HarnessRuntime):
                     self._status = "cancelled"
                     return
                 outcome = self._invokeTool(call)
-                turn.append(toolMessage(call.id, outcome.content))
+                self._context.appendToolResult(call.id, outcome.content)
                 pending.pop(0)
                 self._emit("tool", json.dumps({
                     "name": call.name,
                     "status": outcome.status,
-                    "arguments": _displayArguments(call.arguments),
+                    "arguments": self._displayArguments(call.arguments),
                     "output": outcome.output,
                     "error": outcome.error,
                 }, ensure_ascii=True, allow_nan=False))
@@ -145,34 +246,47 @@ class NativeRuntime(HarnessRuntime):
                     self._status = "cancelled"
                     return
                 if outcome.infrastructure:
-                    raise RuntimeError(outcome.error or "System tool infrastructure failed")
+                    raise RuntimeError(
+                        outcome.error or "System tool infrastructure failed"
+                    )
+
+    def _messages(self) -> list[dict]:
+        serialized = self._serializer.serialize(self._context)
+        messages: list[dict] = []
+        if serialized.alwaysOnText:
+            messages.append({
+                "role": "system", "content": serialized.alwaysOnText,
+            })
+        messages.extend(serialized.messages)
+        return messages
 
     def _request(self, messages: list[dict]):
         scope = self._runEnvironment
-        config = self._config
-        environment = scope.environment(config.environment, self._variables)
+        environment = scope.environment(
+            self._cfg.environment, self._variables,
+        )
         apiKey = None
-        if config.apiKeyEnv is not None:
-            apiKey = environment.get(config.apiKeyEnv)
+        if self._apiKeyEnv is not None:
+            apiKey = environment.get(self._apiKeyEnv)
             if not apiKey:
                 raise RuntimeError(
-                    f"Missing API key environment variable: {config.apiKeyEnv}"
+                    f"Missing API key environment variable: {self._apiKeyEnv}"
                 )
-            environment.pop(config.apiKeyEnv, None)
+            environment.pop(self._apiKeyEnv, None)
         payload = {
-            "url": config.endpoint,
-            "model": config.model,
+            "url": self._endpoint,
+            "model": self._model,
             "messages": messages,
             "tools": self._toolDefinitions,
             "apiKey": apiKey,
-            "requestTimeout": config.requestTimeout,
+            "requestTimeout": self._requestTimeout,
         }
         process = self._runner.run(
-            [sys.executable, "-I", str(TRANSPORT_PATH)],
+            [sys.executable, "-I", str(self._transport)],
             cwd=scope.workDirectory,
             environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
-            timeout=config.requestTimeout,
+            timeout=self._requestTimeout,
             cancellation=self._cancelled,
             runEnvironment=scope,
             encodingErrors="strict",
@@ -182,10 +296,11 @@ class NativeRuntime(HarnessRuntime):
             return None
         if process.status == "timed_out":
             raise RuntimeError(
-                f"Model HTTP request timed out after {config.requestTimeout:g} seconds"
+                "Model HTTP request timed out after "
+                f"{self._requestTimeout:g} seconds"
             )
         if process.status == "failed":
-            detail = _workerDiagnostic(process.error)
+            detail = self._workerDiagnostic(process.error)
             if detail:
                 raise RuntimeError(f"Model HTTP worker failed: {detail}")
             raise RuntimeError("Model HTTP worker failed")
@@ -194,37 +309,53 @@ class NativeRuntime(HarnessRuntime):
                 f"Model HTTP worker ended with status: {process.status}"
             )
         if process.returncode != 0:
-            raise RuntimeError(f"Model HTTP worker exited with code {process.returncode}")
+            raise RuntimeError(
+                f"Model HTTP worker exited with code {process.returncode}"
+            )
         try:
             result = json.loads(process.stdout)
         except (TypeError, ValueError) as error:
-            raise RuntimeError("Model HTTP worker returned invalid JSON") from error
+            raise RuntimeError(
+                "Model HTTP worker returned invalid JSON"
+            ) from error
         if not isinstance(result, dict) or type(result.get("ok")) is not bool:
-            raise RuntimeError("Model HTTP worker returned an invalid result")
+            raise RuntimeError(
+                "Model HTTP worker returned an invalid result"
+            )
         if not result["ok"]:
             message = result.get("error")
             if not isinstance(message, str) or not message:
                 message = "request failed"
             raise RuntimeError("Model HTTP request failed: " + message)
-        return parseCompletion(result.get("body"))
+        return NativeProtocol.parseCompletion(result.get("body"))
 
-    def _invokeTool(self, call) -> _ToolOutcome:
-        config = self._config
-        if call.name not in config.allowedTools:
+    def _invokeTool(
+        self, call: NativeProtocol.ToolRequest,
+    ) -> "NativeHarness._ToolOutcome":
+        if call.name not in self._allowedTools:
             message = f"tool is not allowed: {call.name}"
-            return _ToolOutcome(failureContent("error", message), "error", error=message)
-        if call.name != RUN_COMMAND:
+            return self._ToolOutcome(
+                NativeTools.failureContent("error", message),
+                "error", error=message,
+            )
+        if call.name != NativeTools.RUN_COMMAND:
             message = f"unknown tool: {call.name}"
-            return _ToolOutcome(failureContent("error", message), "error", error=message)
+            return self._ToolOutcome(
+                NativeTools.failureContent("error", message),
+                "error", error=message,
+            )
         try:
-            values = validateRunCommand(call.arguments)
+            values = NativeTools.validateRunCommand(call.arguments)
         except ValueError as error:
             message = f"invalid run_command arguments: {error}"
-            return _ToolOutcome(failureContent("error", message), "error", error=message)
+            return self._ToolOutcome(
+                NativeTools.failureContent("error", message),
+                "error", error=message,
+            )
         scope = self._runEnvironment
-        environment = scope.environment(config.environment, self._variables)
-        if config.apiKeyEnv is not None:
-            environment.pop(config.apiKeyEnv, None)
+        environment = scope.environment(self._cfg.environment, self._variables)
+        if self._apiKeyEnv is not None:
+            environment.pop(self._apiKeyEnv, None)
         process = self._runner.run(
             values["argv"],
             cwd=scope.workDirectory,
@@ -236,8 +367,10 @@ class NativeRuntime(HarnessRuntime):
             encodingErrors="replace",
         )
         if process.status == "cancelled":
-            return _ToolOutcome(
-                failureContent("cancelled", "run_command was cancelled"),
+            return self._ToolOutcome(
+                NativeTools.failureContent(
+                    "cancelled", "run_command was cancelled",
+                ),
                 "cancelled",
                 error="run_command was cancelled",
                 cancelled=True,
@@ -246,14 +379,16 @@ class NativeRuntime(HarnessRuntime):
             message = "run_command infrastructure failed: " + (
                 process.error or process.status
             )
-            return _ToolOutcome(
-                failureContent("failed", message),
+            return self._ToolOutcome(
+                NativeTools.failureContent("failed", message),
                 "failed",
                 error=message,
                 infrastructure=True,
             )
-        content = executionContent(process.returncode, process.stdout, process.stderr)
-        return _ToolOutcome(
+        content = NativeTools.executionContent(
+            process.returncode, process.stdout, process.stderr,
+        )
+        return self._ToolOutcome(
             content,
             "completed",
             output={
@@ -262,3 +397,17 @@ class NativeRuntime(HarnessRuntime):
                 "stderr": process.stderr,
             },
         )
+
+    @staticmethod
+    def _workerDiagnostic(error: object) -> str | None:
+        if not isinstance(error, str) or not error.strip():
+            return None
+        cleaned = " ".join(error.split())
+        return cleaned[:300]
+
+    @staticmethod
+    def _displayArguments(arguments: str):
+        try:
+            return NativeProtocol.parseStrictJson(arguments)
+        except (TypeError, ValueError):
+            return arguments

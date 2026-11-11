@@ -14,6 +14,7 @@ from openlibr.agent.exec.environment import (
     EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment, EnvironmentUnavailable, PathBinding,
 )
 from openlibr.agent.exec.process import ProcessRunner
+from openlibr.agent.utils import AgentConfig, HarnessConfig, PathConfig
 
 
 pytestmark = pytest.mark.integration
@@ -21,6 +22,16 @@ pytestmark = pytest.mark.integration
 
 def policy(tmp_path, **kwargs):
     return EnvironmentPolicy(tempRoot=tmp_path / "temporary", artifactDirectory=tmp_path / "artifacts", **kwargs)
+
+
+def config(tmp_path, **kwargs):
+    return AgentConfig(
+        PathConfig(tmp_path, tmp_path),
+        {},
+        policy(tmp_path, **kwargs),
+        "opencode",
+        {"opencode": HarnessConfig("opencode")},
+    )
 
 
 def pythonResources():
@@ -69,7 +80,7 @@ def isolated(tmp_path, requirements=None, **kwargs):
             )),
         )
     try:
-        return ExecutionEnvironment(policy(tmp_path, **kwargs), requirements)
+        return ExecutionEnvironment(config(tmp_path, **kwargs), requirements)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
 
@@ -133,7 +144,7 @@ def test_environment_is_allowlisted_and_home_is_per_run(tmp_path, monkeypatch):
 def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
     state = tmp_path / "persistent" / "session.db"
     requirements = EnvironmentRequirements(statePaths={"session": state})
-    manager = ExecutionEnvironment(policy(tmp_path, mode="host"), requirements)
+    manager = ExecutionEnvironment(config(tmp_path, mode="host"), requirements)
     with manager.open("first") as scope:
         scope.statePath("session").write_text("saved")
         root = scope.root
@@ -141,7 +152,7 @@ def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
     assert not root.exists()
     with manager.open("second") as scope:
         assert scope.statePath("session").read_text() == "saved"
-    ephemeral = ExecutionEnvironment(policy(tmp_path, mode="host", persistSessions=False), requirements)
+    ephemeral = ExecutionEnvironment(config(tmp_path, mode="host", persistSessions=False), requirements)
     with ephemeral.open("third") as scope:
         temporary_state = scope.statePath("session")
         temporary_state.write_text("temporary")
@@ -151,7 +162,7 @@ def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
 
 
 def test_owned_files_are_cleaned_on_exception_and_declared_artifacts_survive(tmp_path):
-    manager = ExecutionEnvironment(policy(tmp_path, mode="host"))
+    manager = ExecutionEnvironment(config(tmp_path, mode="host"))
     with pytest.raises(ValueError):
         with manager.open("failure") as scope:
             root = scope.root
@@ -166,7 +177,7 @@ def test_owned_files_are_cleaned_on_exception_and_declared_artifacts_survive(tmp
 
 
 def test_retained_failure_diagnostics_do_not_export_private_home(tmp_path):
-    manager = ExecutionEnvironment(policy(tmp_path, mode="host", retainOnFailure=True))
+    manager = ExecutionEnvironment(config(tmp_path, mode="host", retainOnFailure=True))
     with manager.open("failure") as scope:
         (scope.home / "credential.txt").write_text("must not be retained")
         (scope.contextDirectory / "AGENTS.md").write_text("context")
@@ -192,8 +203,8 @@ def test_explicit_resource_projection_does_not_copy_or_delete_source(tmp_path):
 
 def test_unavailable_backend_never_falls_back_and_closed_scope_is_unusable(tmp_path):
     with pytest.raises(EnvironmentUnavailable):
-        ExecutionEnvironment(policy(tmp_path, backendExecutable="nonexistent-openlibr-bwrap"))
-    manager = ExecutionEnvironment(policy(tmp_path, mode="host"))
+        ExecutionEnvironment(config(tmp_path, backendExecutable="nonexistent-openlibr-bwrap"))
+    manager = ExecutionEnvironment(config(tmp_path, mode="host"))
     with manager.open("closed") as scope:
         root = scope.root
     with pytest.raises(RuntimeError, match="not active"):
@@ -285,7 +296,7 @@ def test_unprotected_host_state_parent_keeps_explicit_directory_semantics(tmp_pa
     (sessions / "auth.json").write_text("host side data", encoding="utf-8")
     database = sessions / "opencode.db"
     manager = ExecutionEnvironment(
-        policy(tmp_path, mode="host"),
+        config(tmp_path, mode="host"),
         EnvironmentRequirements(statePaths={"database": database}),
     )
     with manager.open("host-explicit") as scope:
@@ -336,7 +347,7 @@ def test_protected_state_parent_allows_all_declared_files_and_sqlite_sidecars(tm
     (sessions / "opencode.db-shm").write_text("shm", encoding="utf-8")
     (sessions / "opencode.db-journal").write_text("journal", encoding="utf-8")
     manager = ExecutionEnvironment(
-        policy(
+        config(
             tmp_path, mode="host", protectedRoots=(protected,),
         ),
         EnvironmentRequirements(statePaths={
@@ -362,7 +373,7 @@ def test_defaults_use_a_neutral_user_cache_and_application_conversion_is_removed
 def test_python_and_package_sources_are_not_projected_implicitly(tmp_path):
     import openlibr.agent.exec.environment as environmentModule
 
-    manager = ExecutionEnvironment(policy(tmp_path, mode="host"))
+    manager = ExecutionEnvironment(config(tmp_path, mode="host"))
     with manager.open("explicit-resources") as scope:
         sources = {source for source, _, _ in scope._bindings}
     packageRoot = Path(environmentModule.__file__).resolve().parents[2]
@@ -380,7 +391,7 @@ def test_readonly_projection_preserves_declared_symlink_target(tmp_path, declare
         if declared == "requirements" else None
     )
     settings = {"readOnlyPaths": (link,)} if declared == "policy" else {}
-    manager = ExecutionEnvironment(policy(tmp_path, mode="host", **settings), requirements)
+    manager = ExecutionEnvironment(config(tmp_path, mode="host", **settings), requirements)
     with manager.open("projection") as scope:
         resolved = Path(sys.executable).resolve()
         assert (resolved, link.absolute(), False) in scope._bindings
@@ -398,7 +409,7 @@ def test_real_sandbox_runs_symlinked_interpreter_at_declared_path(tmp_path):
         executable=sys.executable, readOnlyPaths=(library,),
     )
     try:
-        manager = ExecutionEnvironment(policy(tmp_path, readOnlyPaths=(link,)), requirements)
+        manager = ExecutionEnvironment(config(tmp_path, readOnlyPaths=(link,)), requirements)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with manager.open("symlink-interpreter") as scope:
@@ -423,4 +434,4 @@ def test_sandbox_probe_timeout_is_an_explicit_environment_error(tmp_path, monkey
 
     monkeypatch.setattr(environmentModule.subprocess, "run", timeout)
     with pytest.raises(EnvironmentUnavailable, match="namespace probe timed out after 5 seconds"):
-        ExecutionEnvironment(policy(tmp_path))
+        ExecutionEnvironment(config(tmp_path))

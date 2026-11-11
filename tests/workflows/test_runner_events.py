@@ -2,12 +2,12 @@
 
 from http.client import HTTPConnection
 import json
-from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import pytest
 
 from openlibr import Config
+from openlibr.agent import AgentContext, AgentResult
 from openlibr.logging import RunLog
 from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest
@@ -123,15 +123,21 @@ def test_state_completed_logged_after_normal_confirmation(tmp_path):
     controller = askController(tmp_path)
 
     class AskExecutor:
-        def run(self, invocation, onEvent=None):
-            environment = invocation.environment
+        def newContext(self):
+            return AgentContext("ask", tmp_path)
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation=None, onEvent=None,
+        ):
+            assert "loopback" in requiredCapabilities
             task = call(environment, "/task")["task"]
             call(environment, "/task", {
-                "invocationId": environment["OPENLIBR_INVOCATION_ID"],
+                "invocationId": invocationId,
                 "payload": ANSWER,
                 "taskId": task["taskId"],
             })
-            return SimpleNamespace(status="succeeded", complete=True)
+            return AgentResult("succeeded")
 
     with RunLog.open(config, "ask") as run:
         result = WorkflowRunner(controller).run(AskExecutor(), run)
@@ -157,8 +163,15 @@ def test_state_completed_logged_on_finish_only_confirmation(tmp_path):
     assert controller.stateComplete and not controller.stateEndConfirmed
 
     class FinishExecutor:
-        def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="succeeded", complete=True)
+        def newContext(self):
+            return AgentContext("finish", tmp_path)
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation=None, onEvent=None,
+        ):
+            assert "loopback" in requiredCapabilities
+            return AgentResult("succeeded")
 
     with RunLog.open(config, "ask") as run:
         result = WorkflowRunner(controller).run(FinishExecutor(), run)
@@ -178,8 +191,15 @@ def test_agent_success_without_state_completion_does_not_log_state_completed(tmp
     controller = addController(tmp_path)
 
     class SuccessfulButIdleExecutor:
-        def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="succeeded", complete=False)
+        def newContext(self):
+            return AgentContext("idle", tmp_path)
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation=None, onEvent=None,
+        ):
+            assert "loopback" in requiredCapabilities
+            return AgentResult("succeeded")
 
     with RunLog.open(config, "add") as run:
         result = WorkflowRunner(controller).run(SuccessfulButIdleExecutor(), run)
@@ -203,8 +223,15 @@ def test_confirmation_persistence_failure_does_not_log_state_completed(tmp_path)
     assert controller.stateComplete and not controller.stateEndConfirmed
 
     class FinishExecutor:
-        def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="succeeded", complete=True)
+        def newContext(self):
+            return AgentContext("finish", tmp_path)
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation=None, onEvent=None,
+        ):
+            assert "loopback" in requiredCapabilities
+            return AgentResult("succeeded")
 
     with pytest.raises(OSError, match="disk full"):
         with RunLog.open(config, "ask") as run:

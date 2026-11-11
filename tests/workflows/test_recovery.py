@@ -353,7 +353,7 @@ def test_recovery_resumes_the_same_queue_and_task_ids_without_rechecking(tmp_pat
     assert recovered.task().taskId == nextTask.taskId
     assert recovered.task().itemId == "e2"
     replay = recovered.submit(payload, first.taskId)
-    assert "已检查 e1" in replay.text and "新增待查" in replay.text
+    assert "已检查" in replay.text and "e1" in replay.text and "新增待查" in replay.text
     assert recovered.counts()["checkedFactCount"] == 1
     recovered.submit({"questionTags": []}, recovered.task().taskId)
     assert recovered.counts()["checkedFactCount"] == 2

@@ -2,17 +2,12 @@
 
 import json
 from pathlib import Path
-import sys
 from threading import Event, Lock, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from openlibr.agent.exec import (
-    EnvironmentPolicy,
-    EnvironmentRequirements,
-    ExecutionEnvironment,
-    ProcessExecution,
-)
-from openlibr.agent.harness.native import NativeConfig, NativeRuntime
+from openlibr.agent.exec import EnvironmentPolicy
+from openlibr.agent.harness.native import NativeHarness
+from openlibr.agent.utils import AgentConfigBuilder, HarnessConfig
 
 
 def hostPolicy(
@@ -30,79 +25,52 @@ def hostPolicy(
     )
 
 
-def hostEnvironment(
-    tmp_path, *, persistSessions=True, network=True, workspaceAccess="read-write",
-    readOnlyPaths=(),
+def nativeBuilder(
+    tmp_path, *, model="test/model", policy=None, workspace=None,
+    environment=None, **options,
 ):
-    work = tmp_path / "work"
+    work = Path(workspace or tmp_path / "work")
     work.mkdir(parents=True, exist_ok=True)
-    return ExecutionEnvironment(
-        hostPolicy(
-            tmp_path, persistSessions=persistSessions, network=network,
-            workspaceAccess=workspaceAccess, readOnlyPaths=readOnlyPaths,
-        ),
-        EnvironmentRequirements(workDirectory=work, executable=sys.executable),
+    values = {"baseUrl": "http://127.0.0.1:1/v1", "requestTimeout": 5.0}
+    values.update(options)
+    group = HarnessConfig("native", model, values)
+    builder = (
+        AgentConfigBuilder()
+        .workspace(work)
+        .adapter(tmp_path / "adapter")
+        .execPolicy(policy or hostPolicy(tmp_path))
+        .group(group)
+        .active("native")
     )
+    for key, value in (environment or {}).items():
+        builder = builder.environment(key, value)
+    return builder
 
 
-def nativeConfig(tmp_path, **overrides):
-    work = overrides.pop("workDirectory", tmp_path / "work")
-    work = Path(work)
-    work.mkdir(parents=True, exist_ok=True)
-    values = {
-        "model": "test/model",
-        "baseUrl": "http://127.0.0.1:1/v1",
-        "requestTimeout": 5.0,
-        "allowedTools": (),
-        "workDirectory": work,
-    }
-    values.update(overrides)
-    return NativeConfig(**values)
+def nativeConfig(
+    tmp_path, *, model="test/model", policy=None, workspace=None,
+    environment=None, **options,
+):
+    return nativeBuilder(
+        tmp_path,
+        model=model,
+        policy=policy,
+        workspace=workspace,
+        environment=environment,
+        **options,
+    ).build()
 
 
-class ScriptRunner:
-    """Scripted ProcessRunner double: no subprocess is started."""
-
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls = []
-
-    def run(self, command, **options):
-        self.calls.append((list(command), options))
-        if not self.responses:
-            raise AssertionError("Unexpected extra process request")
-        response = self.responses.pop(0)
-        if callable(response):
-            return response(command, options)
-        return response
-
-    @property
-    def httpCalls(self):
-        return [
-            call for call in self.calls
-            if any("transport.py" in str(part) for part in call[0])
-        ]
-
-    @property
-    def commandCalls(self):
-        return [
-            call for call in self.calls
-            if not any("transport.py" in str(part) for part in call[0])
-        ]
+def nativeHarness(tmp_path, **options):
+    config = nativeConfig(tmp_path, **options)
+    return NativeHarness(config), config
 
 
-def workerResponse(body):
-    return ProcessExecution("exited", 0, json.dumps({"ok": True, "body": body}))
-
-
-def workerFailure(message):
-    return ProcessExecution(
-        "exited", 0, json.dumps({"ok": False, "error": message})
-    )
-
-
-def toolCompleted(returncode=0, stdout="", stderr=""):
-    return ProcessExecution("exited", returncode, stdout, stderr)
+def invoke(harness, context, message, *, invocationId="invocation", **options):
+    harness.load(context)
+    context.appendUser(message)
+    harness.run(invocationId=invocationId, **options)
+    return harness
 
 
 class ModelServer:
@@ -174,7 +142,3 @@ def toolCall(identifier, name, arguments):
             "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments),
         },
     }
-
-
-def runtimeFor(tmp_path, config, sessions, runner):
-    return NativeRuntime(config, hostEnvironment(tmp_path), sessions, runner=runner)

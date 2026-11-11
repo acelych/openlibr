@@ -171,21 +171,41 @@ def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, mo
 def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, capsys, status, outcome):
     config = Config.load(tmp_path / "config.json")
 
-    def execute(invocation):
-        state = json.loads(config.getPath("state").read_text())
-        assert state["current"] == {"invocationId": invocation.id}
-        return AgentResult(
-            invocation.id, status, text="private reply", error="private native error",
-            stderr="private stderr",
-        )
+    class FakeExecutor:
+        def newContext(self):
+            class Context:
+                def setAlwaysOn(self, source, mode="replace"):
+                    self.alwaysOn = (source, mode)
 
-    monkeypatch.setattr("openlibr.cli.main.createExecutor", lambda *args, **kwargs: SimpleNamespace(run=execute))
+                def setProductSessionID(self, value):
+                    self.productSessionID = value
+
+            return Context()
+
+        def run(
+            self, context, message, *, invocationId=None,
+            requiredCapabilities=(), environment=None, cancellation=None,
+            onEvent=None,
+        ):
+            state = json.loads(config.getPath("state").read_text())
+            assert state["current"] == {"invocationId": invocationId}
+            return AgentResult(
+                status, text="private reply", error="private native error",
+            )
+
+    monkeypatch.setattr(
+        "openlibr.cli.main.createExecutor", lambda *args, **kwargs: FakeExecutor(),
+    )
     args = ["--config", str(config.configFile), "chat", "--message", "private prompt"]
     assert main(args) == (0 if outcome == "succeeded" else 1)
     captured = capsys.readouterr()
     if outcome == "succeeded":
         output = yaml.safe_load(captured.out)
+        assert set(output) == {"status", "artifacts", "text", "error", "complete"}
         assert output["status"] == status
+        assert output["artifacts"] == {}
+        assert output["text"] == "private reply"
+        assert output["error"] == "private native error"
         assert output["complete"] is True
         assert "submitted" not in output and "submission" not in output
         complete = True
@@ -204,6 +224,59 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     assert any(line["owner"] == "openlibr.cli.main" for line in records)
     for private in ("private prompt", "private reply", "private native error", "private stderr"):
         assert private not in log.read_text()
+
+
+def test_chat_maps_session_and_always_on_sources_to_the_context(
+    capsys, tmp_path, monkeypatch,
+):
+    config = Config.load(tmp_path / "config.json")
+    source = tmp_path / "instructions.md"
+    source.write_text("file instructions")
+    seen = []
+
+    class Context:
+        def __init__(self):
+            self.alwaysOn = []
+            self.productSessionID = None
+
+        def setAlwaysOn(self, source, mode="replace"):
+            self.alwaysOn.append((source, mode))
+
+        def setProductSessionID(self, value):
+            self.productSessionID = value
+
+    class FakeExecutor:
+        def newContext(self):
+            context = Context()
+            seen.append(context)
+            return context
+
+        def run(
+            self, context, message, *, invocationId=None,
+            requiredCapabilities=(), environment=None, cancellation=None,
+            onEvent=None,
+        ):
+            return AgentResult("succeeded", text="ok")
+
+    monkeypatch.setattr(
+        "openlibr.cli.main.createExecutor", lambda *args, **kwargs: FakeExecutor(),
+    )
+
+    assert main([
+        "--config", str(config.configFile), "chat", "--message", "first",
+        "--session", "ses_1", "--always-on", "inline text",
+    ]) == 0
+    capsys.readouterr()
+    assert seen[0].productSessionID == "ses_1"
+    assert seen[0].alwaysOn == [("inline text", "replace")]
+
+    assert main([
+        "--config", str(config.configFile), "chat", "--message", "second",
+        "--always-on-file", str(source),
+    ]) == 0
+    capsys.readouterr()
+    assert seen[1].productSessionID is None
+    assert seen[1].alwaysOn == [(source, "replace")]
 
 
 def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys):

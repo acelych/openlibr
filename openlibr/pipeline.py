@@ -9,10 +9,15 @@ import sys
 from typing import Iterable
 
 from openlibr import agent as agentPackage
-from openlibr.agent import Agent, ContextAssembler, EnvironmentPolicy, PathBinding
+from openlibr.agent import (
+    Agent,
+    AgentConfigBuilder,
+    EnvironmentPolicy,
+    HarnessConfig,
+    PathBinding,
+)
 
 from .config import Config
-from .prompts import composeStartup as _composePrompt
 
 
 def environmentPolicyFromConfig(config: Config) -> EnvironmentPolicy:
@@ -58,13 +63,6 @@ def environmentPolicyFromConfig(config: Config) -> EnvironmentPolicy:
     )
 
 
-def composeWorkflowStartup(template: str, data) -> str:
-    """Adapt OpenLibr's business templates to the upstream composition callback."""
-    return _composePrompt(
-        data, finishOnly=data.get("finishOnly") is True, template=template,
-    )
-
-
 def clientPythonPath() -> str:
     """Return the package parents needed to run ``python -m openlibr``."""
     roots: list[Path] = []
@@ -104,59 +102,87 @@ def clientReadOnlyPaths() -> tuple[Path, ...]:
 
 def createExecutor(
     config: Config, name: str | None = None, *, projectDirectory: Path | None = None,
-    overrides: dict | None = None, registry=None,
-    assembler: ContextAssembler | None = None, environmentPolicy: EnvironmentPolicy | None = None,
+    overrides: dict | None = None, environmentPolicy: EnvironmentPolicy | None = None,
 ) -> Agent:
-    if registry is None:
-        from openlibr.agent.harness.entry import registry
     snapshot = Config(config.configFile, config.toDict())
-    descriptor = registry.get(name if name is not None else snapshot.defaultHarness)
+    selected = name if name is not None else snapshot.defaultHarness
+    rawGroups = snapshot.toDict()["harnesses"]
+    if selected not in rawGroups:
+        raise ValueError(f"Unknown harness: {selected}")
     options = deepcopy(overrides or {})
     if not isinstance(options, dict):
         raise TypeError("Harness overrides must be a mapping")
-    descriptor.validateOptions(options)
-    settings, runtimeOverrides = _harnessSettings(
-        snapshot, descriptor.name, projectDirectory, options,
-    )
+    overrideEnvironment = options.get("environment", {})
+    if overrideEnvironment is None:
+        overrideEnvironment = {}
+    if not isinstance(overrideEnvironment, dict):
+        raise TypeError("environment overrides must be a mapping")
+
+    explicit = snapshot.getPath("workDirectory")
+    if projectDirectory is not None:
+        workspace = projectDirectory
+    elif "workDirectory" in options:
+        workspace = options["workDirectory"]
+    elif explicit is not None:
+        workspace = explicit
+    else:
+        workspace = Path.cwd()
+    workspace = Path(workspace).expanduser().resolve()
+
+    environment = {**snapshot.getEnvironment(selected), **overrideEnvironment}
     policy = (
         environmentPolicy if environmentPolicy is not None
         else environmentPolicyFromConfig(snapshot)
     )
-    projectDirectory = _effectiveProjectDirectory(
-        descriptor.name, settings, runtimeOverrides, projectDirectory,
+    harnesses = _harnessGroups(
+        snapshot, selected, options, overrideEnvironment,
     )
-
-    def buildRuntime():
-        return descriptor.build(
-            deepcopy(settings), projectDirectory, deepcopy(runtimeOverrides), policy,
-        )
-
-    return Agent(
-        assembler=assembler if assembler is not None else ContextAssembler(),
-        buildRuntime=buildRuntime,
+    builder = (
+        AgentConfigBuilder()
+        .workspace(workspace)
+        .adapter(snapshot.configDirectory / "agent")
+        .execPolicy(policy)
     )
+    for key, value in environment.items():
+        builder = builder.environment(key, value)
+    for group in harnesses.values():
+        builder = builder.group(group)
+    builder = builder.active(selected)
+    return Agent(builder)
 
 
-def _harnessSettings(
-    config: Config, name: str, projectDirectory: Path | None, overrides: dict,
-) -> tuple[dict, dict]:
-    if name == "opencode":
-        return _openCodeSettings(
-            config, name, config.getHarnessSettings(name), projectDirectory, overrides,
-        ), {}
-    settings = deepcopy(config.getHarnessSettings(name))
-    harnessEnvironment = settings.get("environment")
-    if harnessEnvironment is None:
-        harnessEnvironment = {}
-    if not isinstance(harnessEnvironment, dict):
-        raise ValueError(f"harnesses.{name}.environment must be an object")
-    # Product settings are the lowest layer; common/name scopes override them.
-    # Run-time overrides stay separate and product merge applies them last.
-    settings["environment"] = deepcopy({
-        **harnessEnvironment,
-        **config.getEnvironment(name),
-    })
-    return settings, deepcopy(overrides)
+def _harnessGroups(
+    config: Config, selected: str, overrides: dict,
+    overrideEnvironment: dict,
+) -> dict[str, HarnessConfig]:
+    """Translate each application harness group without interpreting options."""
+    groups: dict[str, HarnessConfig] = {}
+    for name, raw in config.toDict()["harnesses"].items():
+        settings = deepcopy(raw)
+        environment = config.getEnvironment(name)
+        if name == selected:
+            environment = {**environment, **overrideEnvironment}
+        model = settings.get("model")
+        options = {
+            key: value for key, value in settings.items()
+            if key not in {"model", "environment", "workDirectory"}
+        }
+        if name == "opencode":
+            nativeConfig, database = openCodeNativePaths(config, environment, name)
+            options.update({
+                "configFile": nativeConfig,
+                "database": database,
+                "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
+            })
+        if name == selected:
+            if "model" in overrides:
+                model = overrides["model"]
+            for key, value in overrides.items():
+                if key in {"model", "environment", "workDirectory"}:
+                    continue
+                options[key] = value
+        groups[name] = HarnessConfig(name, model, options)
+    return groups
 
 
 def _dependencyPackagePaths() -> tuple[Path, ...]:
@@ -181,35 +207,6 @@ def _dependencyPackagePaths() -> tuple[Path, ...]:
         if path.exists() and path not in paths:
             paths.append(path)
     return tuple(paths)
-
-
-def _effectiveProjectDirectory(
-    name: str, settings: dict, overrides: dict, projectDirectory: Path | None,
-) -> Path:
-    """Freeze one final directory and make every build input agree.
-
-    Priority is run overrides, explicit projectDirectory, product settings,
-    then the construction cwd. Normalizing the winner into settings and
-    overrides prevents a product from rejecting its own second assignment.
-    """
-    if name == "opencode":
-        value = settings.get("workDirectory")
-    else:
-        value = overrides.get("workDirectory")
-        if value is None:
-            value = projectDirectory
-        if value is None:
-            value = settings.get("workDirectory")
-        if value is None:
-            value = Path.cwd()
-        value = Path(value).expanduser().resolve()
-        settings["workDirectory"] = value
-        if "workDirectory" in overrides:
-            overrides["workDirectory"] = value
-    if value is None:
-        value = Path.cwd()
-        settings["workDirectory"] = value
-    return Path(value).expanduser().resolve()
 
 
 def openCodeNativePaths(
@@ -237,59 +234,6 @@ def openCodeNativePaths(
         return path.resolve() if resolve else path
 
     return anchored(nativeConfig), anchored(database)
-
-
-def _openCodeSettings(
-    config: Config, name: str, baseSettings: dict,
-    projectDirectory: Path | None, overrides: dict,
-) -> dict:
-    """Apply OpenLibr's configuration, path and environment priority rules."""
-    settings = deepcopy(baseSettings)
-    if "environment" in settings:
-        raise ValueError(
-            "harnesses.opencode.environment is not supported; use environment.opencode"
-        )
-    expected = {"executable", "model", "agent", "promptMode", "permissions"}
-    unknown = set(settings) - expected
-    if unknown:
-        raise ValueError(f"Unknown harnesses.opencode settings: {sorted(unknown)}")
-    if "executable" in settings and (
-        not isinstance(settings["executable"], str) or not settings["executable"]
-    ):
-        raise ValueError("harnesses.opencode.executable must be a nonempty string")
-    if settings.get("agent") is not None and (
-        not isinstance(settings["agent"], str) or not settings["agent"]
-    ):
-        raise ValueError("harnesses.opencode.agent must be a nonempty string or null")
-    if settings.get("model") is not None and not isinstance(settings["model"], str):
-        raise ValueError("harnesses.opencode.model must be a string or null")
-    overrideEnvironment = overrides.get("environment", {})
-    if overrideEnvironment is None:
-        overrideEnvironment = {}
-    if not isinstance(overrideEnvironment, dict):
-        raise TypeError("environment overrides must be a mapping")
-    environment = {**config.getEnvironment(name), **overrideEnvironment}
-    nativeConfig, database = openCodeNativePaths(config, environment, name)
-    work = config.getPath("workDirectory")
-    for variable in ("OPENCODE_CONFIG", "OPENCODE_DB", "PWD"):
-        if variable in environment and not environment[variable]:
-            raise ValueError(f"environment.opencode.{variable} must not be empty")
-    if "PWD" in environment:
-        work = config.resolvePath(environment["PWD"])
-    settings.update({
-        "configFile": nativeConfig,
-        "database": database,
-        "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
-        "workDirectory": (
-            projectDirectory if projectDirectory is not None else work or Path.cwd()
-        ),
-        "environment": environment,
-    })
-    settings.update({key: value for key, value in overrides.items() if key != "environment"})
-    for key in ("configFile", "alwaysOnFile", "database", "workDirectory"):
-        if settings.get(key) is not None:
-            settings[key] = Path(settings[key]).expanduser().resolve()
-    return settings
 
 
 def validateWorkflowResources(
@@ -320,7 +264,6 @@ def createWorkflowExecutor(
     )
     return createExecutor(
         config, projectDirectory=workDirectory, environmentPolicy=policy,
-        assembler=ContextAssembler(composeStartup=composeWorkflowStartup),
     )
 
 
@@ -351,6 +294,7 @@ def _protectedResources(config: Config, libraryRoot: Path) -> tuple[Path, ...]:
     roots = [
         libraryRoot,
         config.configFile,
+        config.configDirectory / "agent",
         config.getPath("state"),
         config.getPath("logs"),
         config.getPath("artifacts"),

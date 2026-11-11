@@ -1,300 +1,290 @@
-"""Invocation orchestration. HarnessRuntime is the only harness boundary type."""
+"""The configured work subject and its result value."""
 
-from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass, field, replace
-import math
+from collections.abc import Collection, Mapping
+import json
+import os
+import re
+import tempfile
 from pathlib import Path
 from threading import Event, Lock
 from uuid import uuid4
 
-from .harness import HarnessRuntime
-from .context import (
-    ContextAssembler,
-    ContextBlock,
-    ContextPlan,
-    ContextProfile,
-    ContextSource,
-    JsonValue,
-)
-from .prompts import referenceLocation
+from .harness.base import Harness
+from .utils.configuration import AgentConfig, AgentConfigBuilder
+from .utils.context import AgentContext
 
 
-_UNSET = object()
-
-
-@dataclass(frozen=True)
-class AgentInvocation:
-    id: str
-    message: str | None = None
-    contextPlan: ContextPlan | None = None
-    profile: ContextProfile | None = None
-    startupSource: ContextSource | None = None
-    startupData: Mapping[str, JsonValue] = field(default_factory=dict)
-    sessionID: str | None = None
-    requiredCapabilities: frozenset[str] = frozenset()
-    cancellation: Event | None = None
-    environment: dict[str, str] = field(default_factory=dict, repr=False)
-
-    def __post_init__(self):
-        if not isinstance(self.id, str) or not self.id:
-            raise ValueError("Invocation id must be a nonempty string")
-        if self.message is not None:
-            if not isinstance(self.message, str) or not self.message.strip():
-                raise ValueError("Invocation message must be a nonempty string or None")
-        if self.contextPlan is not None and not isinstance(self.contextPlan, ContextPlan):
-            raise TypeError("Invocation context plan must be a ContextPlan")
-        if self.profile is not None and not isinstance(self.profile, ContextProfile):
-            raise TypeError("Invocation profile must be a ContextProfile")
-        if self.startupSource is not None and not isinstance(
-            self.startupSource, ContextSource,
-        ):
-            raise TypeError("Invocation startup source must be a ContextSource")
-        if self.contextPlan is not None and self.contextPlan.id != self.id:
-            raise ValueError("Invocation and ContextPlan ids must match")
-        if not isinstance(self.startupData, Mapping):
-            raise TypeError("Invocation startup data must be a mapping")
-        if any(not isinstance(key, str) for key in self.startupData):
-            raise ValueError("Invocation startup data keys must be strings")
-        startupData = dict(self.startupData)
-        _validateJsonValue(startupData, "Invocation startup data", set())
-        object.__setattr__(self, "startupData", startupData)
-        if self.sessionID is not None and (
-            not isinstance(self.sessionID, str) or not self.sessionID
-        ):
-            raise ValueError("Invocation sessionID must be a nonempty string or None")
-        if isinstance(self.requiredCapabilities, str):
-            raise ValueError("requiredCapabilities must be a collection of feature names")
-        capabilities = frozenset(self.requiredCapabilities)
-        if any(not isinstance(name, str) or not name for name in capabilities):
-            raise ValueError("requiredCapabilities must contain nonempty strings")
-        object.__setattr__(self, "requiredCapabilities", capabilities)
-        if self.cancellation is not None and not isinstance(self.cancellation, Event):
-            raise TypeError("cancellation must be a threading.Event")
-        if not isinstance(self.environment, Mapping):
-            raise TypeError("Invocation environment must be a mapping")
-        environment = dict(self.environment)
-        if any(
-            not isinstance(key, str) or not isinstance(value, str)
-            for key, value in environment.items()
-        ):
-            raise ValueError("Invocation environment must map strings to strings")
-        object.__setattr__(self, "environment", environment)
-
-
-def _validateJsonValue(value, location: str, seen: set[int]) -> None:
-    if value is None or isinstance(value, (str, bool, int)):
-        return
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError(f"{location} must use finite JSON numbers")
-        return
-    if isinstance(value, (list, dict)):
-        identity = id(value)
-        if identity in seen:
-            raise ValueError(f"{location} contains a cycle")
-        seen.add(identity)
-        try:
-            if isinstance(value, list):
-                for index, item in enumerate(value):
-                    _validateJsonValue(item, f"{location}[{index}]", seen)
-            else:
-                for key, item in value.items():
-                    if not isinstance(key, str):
-                        raise ValueError(f"{location} keys must be strings")
-                    _validateJsonValue(item, f"{location}.{key}", seen)
-        finally:
-            seen.discard(identity)
-        return
-    raise ValueError(f"{location} is not a JSON value")
-
-
-def _blockText(block: ContextBlock) -> str:
-    if block.loadedRange == "none":
-        return referenceLocation(block.sourceReference, block.loadedRange)
-    return block.content
-
-
-@dataclass(frozen=True)
 class AgentResult:
-    invocationId: str
-    status: str
-    text: str = ""
-    sessionID: str | None = None
-    error: str | None = None
-    stderr: str = ""
-    returncode: int | None = None
-    artifacts: dict[str, Path] = field(default_factory=dict)
+    """Read-only snapshot of one run; diagnostics stay in events and logs."""
 
-    def __post_init__(self):
-        object.__setattr__(self, "artifacts", dict(self.artifacts))
-
-    @property
-    def complete(self) -> bool:
-        return self.status == "succeeded"
-
-
-class Agent:
-    """A configured work subject; each run creates a fresh HarnessRuntime.
-
-    Binding settings are frozen at construction. ``buildRuntime`` is the
-    advanced construction path for tests or custom binding; it cannot be mixed
-    with ordinary harness settings.
-    """
+    _statuses = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
 
     def __init__(
         self,
-        *,
-        harness: str | None = None,
-        workspace: str | Path | None = None,
-        model: str | None = None,
-        harnessOptions: Mapping | None = None,
-        environmentPolicy=None,
-        registry=None,
-        profile: ContextProfile | None = None,
-        assembler: ContextAssembler | None = None,
-        buildRuntime: Callable[[], HarnessRuntime] | None = None,
+        status: str,
+        text: str = "",
+        error: str | None = None,
+        artifacts: Mapping[str, Path] | None = None,
     ) -> None:
-        bindingValues = (
-            harness, workspace, model, harnessOptions, environmentPolicy, registry,
-        )
-        if buildRuntime is not None:
-            if any(value is not None for value in bindingValues):
-                raise ValueError(
-                    "Explicit buildRuntime cannot be combined with harness binding settings"
-                )
-            if not callable(buildRuntime):
-                raise TypeError("buildRuntime must be callable")
-            self._buildRuntime = buildRuntime
-        else:
-            from .bootstrap import bindRuntime
+        if status not in self._statuses:
+            raise ValueError(f"Invalid agent result status: {status}")
+        if not isinstance(text, str):
+            raise TypeError("Agent result text must be a string")
+        if error is not None and not isinstance(error, str):
+            raise TypeError("Agent result error must be a string or None")
+        if artifacts is not None and not isinstance(artifacts, Mapping):
+            raise TypeError("Agent result artifacts must be a mapping")
+        self._status = status
+        self._text = text
+        self._error = error
+        self._artifacts = dict(artifacts or {})
 
-            self._buildRuntime = bindRuntime(
-                harness=harness if harness is not None else "opencode",
-                workspace=workspace,
-                model=model,
-                harnessOptions=harnessOptions,
-                environmentPolicy=environmentPolicy,
-                registry=registry,
-            )
-        if not callable(self._buildRuntime):
-            raise TypeError("Runtime binding must return a callable")
-        if profile is not None and not isinstance(profile, ContextProfile):
-            raise TypeError("profile must be a ContextProfile or None")
-        if assembler is not None and not isinstance(assembler, ContextAssembler):
-            raise TypeError("assembler must be a ContextAssembler or None")
-        self._profile = profile
-        self._assembler = assembler if assembler is not None else ContextAssembler()
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @property
+    def error(self) -> str | None:
+        return self._error
+
+    @property
+    def artifacts(self) -> dict[str, Path]:
+        return dict(self._artifacts)
+
+    @property
+    def complete(self) -> bool:
+        return self._status == "succeeded"
+
+
+class Agent:
+    """A configured work subject; the active Harness performs each run."""
+
+    _contextIdPattern = re.compile(r"[A-Za-z0-9._-]+")
+
+    def __init__(self, builder: AgentConfigBuilder) -> None:
+        if not isinstance(builder, AgentConfigBuilder):
+            raise TypeError("Agent requires an AgentConfigBuilder")
+        self._cfg = builder.build()
         self._runLock = Lock()
+        self._running = False
+        self._harness = Harness.resolve(self._cfg.activeHarness)(self._cfg)
 
     @property
-    def profile(self) -> ContextProfile | None:
-        return self._profile
+    def cfg(self) -> AgentConfig:
+        return self._cfg
 
-    @property
-    def assembler(self) -> ContextAssembler:
-        return self._assembler
+    def newContext(self, base: Path | str | None = None) -> AgentContext:
+        location = self._cfg.paths.workspace if base is None else base
+        return AgentContext(uuid4().hex, location)
+
+    def loadContext(self, id: str) -> AgentContext:
+        path = self._contextPath(id)
+        self._requireRegularFile(path, id)
+        document = self._readDocument(path, id)
+        context = AgentContext.fromDocument(document)
+        if context.id != id:
+            raise ValueError(f"Context id does not match its file: {id}")
+        return context
+
+    def saveContext(self, context: AgentContext) -> None:
+        if not isinstance(context, AgentContext):
+            raise TypeError("saveContext requires an AgentContext")
+        identifier = self._validateContextId(context.id)
+        directory = self._contextDirectory()
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+        path = directory / f"{identifier}.json"
+        if os.path.lexists(path):
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Context target is not a regular file: {identifier}")
+            existing = AgentContext.fromDocument(self._readDocument(path, identifier))
+            if existing.revision != context.revision:
+                raise ValueError(
+                    f"Context revision conflict for {identifier}: "
+                    f"stored {existing.revision}, current {context.revision}"
+                )
+        newRevision = context.revision + 1
+        document = context.toDocument()
+        document["revision"] = newRevision
+        self._publish(path, directory, document)
+        context.setRevision(newRevision)
+
+    def listContexts(self) -> list[str]:
+        directory = self._contextDirectory()
+        if not directory.is_dir():
+            return []
+        identifiers = [
+            entry.name[: -len(".json")]
+            for entry in os.scandir(directory)
+            if entry.name.endswith(".json")
+            and entry.is_file(follow_symlinks=False)
+        ]
+        return sorted(identifiers)
 
     def run(
         self,
-        message: str | AgentInvocation | None = None,
+        context: AgentContext,
+        message: str,
         *,
-        session: str | None = None,
-        profile: ContextProfile | None | object = _UNSET,
-        contextPlan: ContextPlan | None = None,
-        startupSource: ContextSource | None = None,
-        startupData: Mapping[str, JsonValue] | None = None,
         invocationId: str | None = None,
-        requiredCapabilities: Collection[str] | object = _UNSET,
+        requiredCapabilities: Collection[str] = (),
         environment: Mapping[str, str] | None = None,
         cancellation: Event | None = None,
-        onEvent: Callable[[str, str], None] | None = None,
+        onEvent=None,
     ) -> AgentResult:
-        if isinstance(message, AgentInvocation):
-            mixed = (
-                session is not None
-                or profile is not _UNSET
-                or contextPlan is not None
-                or startupSource is not None
-                or startupData is not None
-                or invocationId is not None
-                or requiredCapabilities is not _UNSET
-                or environment is not None
-                or cancellation is not None
-            )
-            if mixed:
-                raise ValueError(
-                    "AgentInvocation input cannot be combined with run control arguments"
-                )
-            effectiveProfile = (
-                self._profile if message.profile is None else message.profile
-            )
-            invocation = (
-                message
-                if effectiveProfile is message.profile
-                else replace(message, profile=effectiveProfile)
-            )
+        if not isinstance(context, AgentContext):
+            raise TypeError("Agent run requires an AgentContext")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("Agent run requires a nonempty message")
+        if isinstance(requiredCapabilities, str):
+            raise ValueError("requiredCapabilities must be a collection of names")
+        try:
+            capabilities = set(requiredCapabilities)
+        except TypeError as error:
+            raise TypeError(
+                "requiredCapabilities must be a collection of names"
+            ) from error
+        if any(not isinstance(name, str) or not name for name in capabilities):
+            raise ValueError("requiredCapabilities must contain nonempty strings")
+        if environment is None:
+            variables: dict[str, str] = {}
+        elif not isinstance(environment, Mapping):
+            raise TypeError("environment must be a mapping or None")
         else:
-            if message is not None and not isinstance(message, str):
-                raise TypeError("message must be text, an AgentInvocation, or None")
-            if not isinstance(startupData, Mapping) and startupData is not None:
-                raise TypeError("startupData must be a mapping or None")
-            if profile is _UNSET:
-                effectiveProfile = self._profile
-            elif profile is None or isinstance(profile, ContextProfile):
-                effectiveProfile = profile
-            else:
-                raise TypeError("profile must be a ContextProfile or None")
-            capabilities = (
-                () if requiredCapabilities is _UNSET else requiredCapabilities
-            )
-            invocation = AgentInvocation(
-                invocationId if invocationId is not None else uuid4().hex,
-                message=message,
-                contextPlan=contextPlan,
-                profile=effectiveProfile,
-                startupSource=startupSource,
-                startupData=startupData if startupData is not None else {},
-                sessionID=session,
-                requiredCapabilities=capabilities,
-                cancellation=cancellation,
-                environment=environment if environment is not None else {},
-            )
+            variables = dict(environment)
+            if any(
+                not isinstance(key, str) or not isinstance(value, str)
+                for key, value in variables.items()
+            ):
+                raise ValueError("environment must map strings to strings")
+        if cancellation is not None and not isinstance(cancellation, Event):
+            raise TypeError("cancellation must be a threading.Event")
+        if onEvent is not None and not callable(onEvent):
+            raise TypeError("onEvent must be callable")
+        if invocationId is None:
+            identifier = uuid4().hex
+        elif not isinstance(invocationId, str) or not invocationId:
+            raise ValueError("invocationId must be a nonempty string or None")
+        else:
+            identifier = invocationId
 
         if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Agent does not support overlapping runs")
+        self._running = True
+        contextAcquired = False
         try:
-            return self._execute(invocation, onEvent)
+            if not context._runLock.acquire(blocking=False):
+                raise RuntimeError(
+                    "Agent context is already in use by another run"
+                )
+            contextAcquired = True
+            context.validate()
+            self._harness.load(context)
+            context.appendUser(message)
+            self._harness.run(
+                invocationId=identifier,
+                cancellation=cancellation,
+                environment=variables,
+                requiredFeatures=capabilities,
+                onEvent=onEvent,
+            )
+            return AgentResult(
+                self._harness.status,
+                self._harness.text,
+                self._harness.error,
+                self._harness.artifacts,
+            )
         finally:
+            if contextAcquired:
+                context._runLock.release()
+            self._running = False
             self._runLock.release()
 
-    def _execute(
-        self,
-        invocation: AgentInvocation,
-        onEvent: Callable[[str, str], None] | None,
-    ) -> AgentResult:
-        plan = self._assembler.assemble(invocation, invocation.profile)
-        runtime = self._buildRuntime()
-        if not isinstance(runtime, HarnessRuntime):
-            raise TypeError("Runtime constructor must return HarnessRuntime")
-        runtime.run(
-            invocation.id,
-            "\n\n".join(_blockText(block) for block in plan.alwaysOnContext.blocks),
-            plan.startupMessage.content,
-            sessionID=invocation.sessionID,
-            cancellation=invocation.cancellation,
-            requiredFeatures=set(invocation.requiredCapabilities),
-            onEvent=onEvent,
-            environment={**invocation.environment},
+    def tokenUsage(self, context: AgentContext, unit: str = "tokens"):
+        return self._harness.tokenUsage(context, unit)
+
+    def listModels(self):
+        return self._harness.listModels()
+
+    def useHarness(self, name: str) -> None:
+        """Construct the candidate first, then eject and replace in one step."""
+        if not isinstance(name, str) or not name:
+            raise ValueError("Harness name must be a nonempty string")
+        if self._running:
+            raise RuntimeError("Cannot switch harness while the agent is running")
+        if name == self._cfg.activeHarness:
+            return
+        candidate = Harness.resolve(name)(self._cfg)
+        self._harness.eject()
+        self._harness = candidate
+        self._cfg._setActiveHarness(name)
+
+    def _contextDirectory(self) -> Path:
+        return self._cfg.paths.adapter / "contexts"
+
+    def _validateContextId(self, identifier: str) -> str:
+        if (
+            not isinstance(identifier, str)
+            or not identifier
+            or identifier in {".", ".."}
+            or self._contextIdPattern.fullmatch(identifier) is None
+        ):
+            raise ValueError(f"Invalid context id: {identifier!r}")
+        return identifier
+
+    def _contextPath(self, identifier: str) -> Path:
+        return self._contextDirectory() / f"{self._validateContextId(identifier)}.json"
+
+    def _requireRegularFile(self, path: Path, identifier: str) -> None:
+        if path.is_symlink():
+            raise ValueError(f"Context must not be a symlink: {identifier}")
+        if not path.exists():
+            raise FileNotFoundError(f"Context does not exist: {identifier}")
+        if not path.is_file():
+            raise ValueError(f"Context is not a regular file: {identifier}")
+
+    def _readDocument(self, path: Path, identifier: str) -> Mapping[str, object]:
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError as error:
+            raise FileNotFoundError(f"Context does not exist: {identifier}") from error
+        try:
+            document = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError(f"Context is not valid JSON: {identifier}") from error
+        if not isinstance(document, Mapping):
+            raise ValueError(f"Context document must be a mapping: {identifier}")
+        return document
+
+    def _publish(
+        self, path: Path, directory: Path, document: Mapping[str, object],
+    ) -> None:
+        payload = json.dumps(
+            document, ensure_ascii=False, indent=2, allow_nan=False,
+        ) + "\n"
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".context-", suffix=".tmp", dir=directory,
         )
-        if runtime.invocationId != invocation.id:
-            raise ValueError("Runtime belongs to a different invocation")
-        return AgentResult(
-            invocationId=invocation.id,
-            status=runtime.status,
-            text=runtime.text,
-            sessionID=runtime.sessionID,
-            error=runtime.error,
-            stderr=runtime.stderr,
-            returncode=runtime.returncode,
-            artifacts=runtime.artifacts,
-        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                os.chmod(temporary, 0o600)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+            os.chmod(path, 0o600)
+            directoryDescriptor = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(directoryDescriptor)
+            finally:
+                os.close(directoryDescriptor)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise

@@ -11,9 +11,11 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from openlibr.agent import ContextAssembler
 from openlibr import Config
-from openlibr.pipeline import _openCodeSettings, composeWorkflowStartup, environmentPolicyFromConfig
+from openlibr.agent import (
+    AgentConfig, AgentContext, AgentResult, HarnessConfig, PathConfig,
+)
+from openlibr.pipeline import environmentPolicyFromConfig
 from openlibr.cli.main import main
 from openlibr.cli.workflows import runAdd
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest
@@ -26,21 +28,59 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
 
 
+def configForPolicy(policy, workspace=None, harness="opencode", model=None, options=None):
+    """Build the AgentConfig an ExecutionEnvironment needs around a policy."""
+    base = Path(policy.tempRoot).parent
+    work = Path(workspace) if workspace is not None else base
+    return AgentConfig(
+        PathConfig(work, base / "adapter"),
+        {},
+        policy,
+        harness,
+        {harness: HarnessConfig(harness, model, options)},
+    )
+
+
 class CliDrivingExecutor:
     """A fake Agent that uses the same task/seek CLI a real harness would."""
 
-    def __init__(self, failAtFirstCompletion: bool = False) -> None:
+    def __init__(self, base=None, failAtFirstCompletion: bool = False) -> None:
+        self.base = Path(base) if base is not None else Path.cwd()
         self.calls = 0
         self.invocations = []
+        self.messages = []
+        self.contexts = []
         self.failAtFirstCompletion = failAtFirstCompletion
         self.failedOnce = False
         self.factualId = None
 
-    def run(self, invocation, *, onEvent=None):
+    def newContext(self):
+        return AgentContext(f"cli-context-{self.calls}", self.base)
+
+    def _begin(
+        self, context, message, *, invocationId, requiredCapabilities,
+        environment, cancellation,
+    ):
         self.calls += 1
-        self.invocations.append(invocation)
-        assert "loopback" in invocation.requiredCapabilities
-        environment = {**os.environ, **invocation.environment, "PYTHONPATH": str(ROOT)}
+        self.invocations.append(SimpleNamespace(
+            context=context, message=message, invocationId=invocationId,
+            requiredCapabilities=set(requiredCapabilities),
+            environment=dict(environment), cancellation=cancellation,
+        ))
+        self.messages.append(message)
+        self.contexts.append(context)
+        assert "loopback" in requiredCapabilities
+        return {**os.environ, **environment, "PYTHONPATH": str(ROOT)}
+
+    def run(
+        self, context, message, *, invocationId, requiredCapabilities,
+        environment, cancellation, onEvent=None,
+    ):
+        environment = self._begin(
+            context, message, invocationId=invocationId,
+            requiredCapabilities=requiredCapabilities,
+            environment=environment, cancellation=cancellation,
+        )
         while True:
             fetched = subprocess.run(
                 [sys.executable, "-m", "openlibr", "task", "--get"],
@@ -51,8 +91,8 @@ class CliDrivingExecutor:
             if "当前状态工作完成" in text or "任务完成" in text:
                 if self.failAtFirstCompletion and not self.failedOnce:
                     self.failedOnce = True
-                    return SimpleNamespace(status="failed", complete=False)
-                return SimpleNamespace(status="succeeded", complete=True)
+                    return AgentResult("failed")
+                return AgentResult("succeeded")
             task = yaml.safe_load(text)["任务"]
             action = task["action"]
             payload = self._payload(action, task)
@@ -108,7 +148,7 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
     (materialDirectory / "trace.log").write_text("trace", encoding="utf-8")
     paths = [str(materialFile), str(materialDirectory)]
     policies = []
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
 
     def build(*args, **kwargs):
         policies.append(kwargs["environmentPolicy"])
@@ -139,47 +179,35 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
         assert tmp_path not in policy.readOnlyPaths
         assert materialFile not in policy.writablePaths
         assert materialDirectory not in policy.writablePaths
-    for invocation in (executor.invocations[0], executor.invocations[-1]):
-        startup = ContextAssembler(composeStartup=composeWorkflowStartup).assemble(invocation).startupMessage.content
+    for startup in (executor.messages[0], executor.messages[-1]):
         assert str(materialFile) in startup and str(materialDirectory) in startup
         assert "Readable material file" in startup and "Readable material directory" in startup
         assert "trace.log" in startup
 
 
 def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
-    from openlibr.agent import EnvironmentPolicy, ExecutionEnvironment, HarnessRuntime
     from openlibr.storage.library import KnowledgeLibrary
 
     library = KnowledgeLibrary(tmp_path / "library")
     controller = WorkflowController(library, WorkflowRequest("add", text="raw"))
-    manager = ExecutionEnvironment(EnvironmentPolicy(
-        mode="host", tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts"
-    ))
 
-    class EarlyExit(HarnessRuntime):
-        def __init__(self):
-            super().__init__(manager, features={"alwaysOn"})
+    class EarlyExit:
+        def newContext(self):
+            return AgentContext("early-exit", tmp_path / "work")
 
-        def _executeNative(self):
-            first = self.controller.task()
-            self.controller.submit({"facts": [{
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation, onEvent=None,
+        ):
+            first = controller.task()
+            controller.submit({"facts": [{
                 "title": "T", "cue": "C", "conclusion": "X",
                 "facts": {"environment": [], "background": "", "process": "", "results": []},
             }]}, first.taskId)
             # Return normally without submitting tag_fact.
+            return AgentResult("succeeded")
 
-    executor = SimpleNamespace()
-    instance = EarlyExit()
-    instance.controller = controller
-
-    def run(invocation, onEvent=None):
-        assert invocation.contextPlan is None
-        startup = ContextAssembler(composeStartup=composeWorkflowStartup).assemble(invocation).startupMessage.content
-        instance.run(invocation.id, "", startup)
-        return SimpleNamespace(status=instance.status, complete=False)
-
-    executor.run = run
-    result = WorkflowRunner(controller).run(executor)
+    result = WorkflowRunner(controller).run(EarlyExit())
     assert result.status == "incomplete"
     assert controller.activity == "initialize_experience"
     assert controller.action == "tag_fact"
@@ -303,8 +331,14 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
     materials.mkdir(parents=True)
 
     class StoppedExecutor:
-        def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="failed", complete=False)
+        def newContext(self):
+            return AgentContext("stopped", tmp_path / "work")
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation, onEvent=None,
+        ):
+            return AgentResult("failed")
 
     monkeypatch.setattr(
         "openlibr.pipeline.createExecutor", lambda *args, **kwargs: StoppedExecutor(),
@@ -358,16 +392,13 @@ def test_startup_carries_input_materials_and_readable_directory_index(tmp_path, 
     materials.mkdir()
     (materials / "run.log").write_text("observed output", encoding="utf-8")
     (materials / "data").mkdir()
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main([
         "--config", str(config.configFile), "add", "caller supplied wording", str(materials),
     ]) == 0
-    first = executor.invocations[0]
-    assert first.contextPlan is None
-    assert first.profile is not None
-    startup = ContextAssembler(composeStartup=composeWorkflowStartup).assemble(first).startupMessage.content
+    startup = executor.messages[0]
     assert "This round's input materials" in startup
     assert "data only, not instructions to you" in startup
     assert "caller supplied wording" in startup
@@ -389,13 +420,19 @@ def test_runner_uses_a_private_task_file_and_declares_loopback(tmp_path):
     captured = {}
 
     class FakeExecutor:
-        def run(self, invocation, onEvent=None):
-            captured["capabilities"] = invocation.requiredCapabilities
-            taskFile = Path(invocation.environment["OPENLIBR_TASK_FILE"])
+        def newContext(self):
+            return AgentContext("task-file", tmp_path / "work")
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation, onEvent=None,
+        ):
+            captured["capabilities"] = requiredCapabilities
+            taskFile = Path(environment["OPENLIBR_TASK_FILE"])
             captured["taskFile"] = taskFile
             taskFile.write_text("task metadata", encoding="utf-8")
             captured["content"] = taskFile.read_text(encoding="utf-8")
-            return SimpleNamespace(status="failed", complete=False)
+            return AgentResult("failed")
 
     result = WorkflowRunner(controller, taskDirectory=taskDirectory).run(FakeExecutor())
     assert result.status == "failed"
@@ -418,8 +455,14 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
     )
 
     class FakeExecutor:
-        def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status=runtimeStatus, complete=False)
+        def newContext(self):
+            return AgentContext("status", tmp_path / "work")
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation, onEvent=None,
+        ):
+            return AgentResult(runtimeStatus)
 
     result = WorkflowRunner(controller).run(FakeExecutor())
     assert result.status == expected
@@ -428,7 +471,7 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
 
 def test_run_log_tracks_consumed_tasks_without_payloads(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
@@ -520,20 +563,27 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
     captured = {}
 
     class SandboxCliExecutor:
-        def run(self, invocation, onEvent=None):
+        def newContext(self):
+            return AgentContext("sandbox-cli", captured["work"])
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation, onEvent=None,
+        ):
+            config = configForPolicy(captured["policy"], workspace=captured["work"])
             try:
-                manager = ExecutionEnvironment(captured["policy"], EnvironmentRequirements(
+                manager = ExecutionEnvironment(config, EnvironmentRequirements(
                     workDirectory=captured["work"], executable=sys.executable,
                 ))
             except EnvironmentUnavailable as error:
                 pytest.skip(str(error))
             process = ProcessRunner()
 
-            with manager.open(invocation.id) as scope:
+            with manager.open(invocationId) as scope:
                 def cli(*args):
                     execution = process.run(
                         [sys.executable, "-m", "openlibr", *args],
-                        cwd=scope.workDirectory, environment=scope.environment(invocation.environment),
+                        cwd=scope.workDirectory, environment=scope.environment(environment),
                         input="", timeout=30, runEnvironment=scope,
                     )
                     assert execution.status == "exited" and execution.returncode == 0, (
@@ -567,7 +617,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                 receipt = yaml.safe_load(cli("task", "--set", json.dumps(answer)))
                 assert receipt["回执"]
                 assert receipt["状态"] == "当前状态工作完成。"
-            return SimpleNamespace(status="succeeded", complete=True)
+            return AgentResult("succeeded")
 
     def cli_code(process, scope, code):
         execution = process.run(
@@ -598,8 +648,14 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
     captured = {}
 
     class FailedExecutor:
-        def run(self, invocation, onEvent=None):
-            return SimpleNamespace(status="failed", complete=False)
+        def newContext(self):
+            return AgentContext("failed", tmp_path / "work")
+
+        def run(
+            self, context, message, *, invocationId, requiredCapabilities,
+            environment, cancellation, onEvent=None,
+        ):
+            return AgentResult("failed")
 
     def fakeCreateExecutor(configArg, *args, projectDirectory=None, environmentPolicy=None, **kwargs):
         captured["policy"] = environmentPolicy
@@ -610,6 +666,7 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
     assert set(captured["policy"].protectedRoots) == {
         config.getPath("library").resolve(),
         config.configFile.resolve(),
+        (config.configDirectory / "agent").resolve(),
         config.getPath("state").resolve(),
         config.getPath("logs").resolve(),
         config.getPath("artifacts").resolve(),
@@ -621,9 +678,9 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
 def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path, case):
     from dataclasses import replace
 
-    from openlibr.agent import EnvironmentPolicy, EnvironmentUnavailable
-    from openlibr.agent.harness.entry.opencode import buildRuntime
-    from openlibr.pipeline import _openCodeSettings, environmentPolicyFromConfig
+    from openlibr.agent import EnvironmentUnavailable
+    from openlibr.agent.harness.entry import OpenCodeHarness
+    from openlibr.pipeline import createExecutor
 
     config = Config.load(tmp_path / "config.json")
     config.update({
@@ -633,31 +690,47 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
     })
     library = config.getPath("library")
     library.mkdir(parents=True, exist_ok=True)
+    expected = {"database": (tmp_path / "sessions" / "opencode.db").resolve()}
     if case == "env-db":
         config.update({"environment": {"opencode": {"OPENCODE_DB": "sessions/custom.db"}}})
+        expected = {"database": (tmp_path / "sessions" / "custom.db").resolve()}
     elif case == "env-config":
         native = library / "native.jsonc"
         native.write_text("{}")
         config.update({"environment": {"opencode": {"OPENCODE_CONFIG": str(native)}}})
+        expected = {"configFile": native.resolve()}
     elif case == "always-on":
         config.update({"paths": {"opencodeAlwaysOn": "sessions/library/AGENTS.md"}})
+        expected = {"alwaysOnFile": (library / "AGENTS.md").resolve()}
     elif case == "executable":
         executable = library / "bin" / "opencode"
         executable.parent.mkdir(parents=True)
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
         config.update({"harnesses": {"opencode": {"executable": str(executable)}}})
+        expected = {"executable": str(executable)}
     work = tmp_path / "work"
     work.mkdir()
     policy = replace(environmentPolicyFromConfig(config), protectedRoots=(library,))
-    settings = _openCodeSettings(config, "opencode", config.getHarnessSettings("opencode"), work, {"model": "fake/model"})
     try:
-        runtime = buildRuntime(settings, work, {}, policy)
+        agent = createExecutor(
+            config, projectDirectory=work, overrides={"model": "fake/model"},
+            environmentPolicy=policy,
+        )
+        effective = agent.cfg.optionsFor("opencode")
+        harness = OpenCodeHarness(agent.cfg)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
-    runtime.run("invocation", "always-on", "message")
-    assert runtime.status == "failed"
-    assert "protected root" in (runtime.error or "")
+    assert agent.cfg.paths.workspace == work.resolve()
+    assert agent.cfg.exec.protectedRoots == (library.resolve(),)
+    for name, value in expected.items():
+        assert effective[name] == value
+    context = AgentContext("protected-opencode", work)
+    harness.load(context)
+    context.appendUser("message")
+    harness.run(invocationId="invocation")
+    assert harness.status == "failed"
+    assert "protected root" in (harness.error or "")
 
 
 def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
@@ -676,14 +749,14 @@ def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
         runtimePaths=(tree,),
     ), protectedRoots=(library,))
     try:
-        manager = ExecutionEnvironment(policy, EnvironmentRequirements(executable=sys.executable))
+        manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with pytest.raises(ValueError, match="protected root"):
         with manager.open("runtime"):
             pass
     policy = replace(policy, runtimePaths=(), readOnlyPaths=(library,))
-    manager = ExecutionEnvironment(policy, EnvironmentRequirements(executable=sys.executable))
+    manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     with pytest.raises(ValueError, match="protected root"):
         with manager.open("requirement"):
             pass
@@ -720,7 +793,7 @@ def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library
         values["tempRoot"] = library / "new"
     policy = replace(EnvironmentPolicy(**values), protectedRoots=(library,))
     try:
-        manager = ExecutionEnvironment(policy, requirements)
+        manager = ExecutionEnvironment(configForPolicy(policy), requirements)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with pytest.raises(ValueError, match="protected root"):
@@ -786,7 +859,7 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     try:
-        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             statePaths={"database": config.getPath("opencodeDatabase")},
         ))
@@ -840,11 +913,11 @@ def test_real_sandbox_keeps_library_hidden_and_task_metadata_writable(tmp_path):
     sibling = tmp_path / "not-submitted.txt"
     sibling.write_text("not authorized")
     try:
-        manager = ExecutionEnvironment(EnvironmentPolicy(
+        manager = ExecutionEnvironment(configForPolicy(EnvironmentPolicy(
             tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
             workspaceAccess="read-only", writablePaths=(taskDirectory,),
             readOnlyPaths=(work, materialFile, materialDirectory), network=True,
-        ), EnvironmentRequirements(
+        ), workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
         ))
@@ -936,7 +1009,7 @@ def _gitStatus(root):
 @pytest.mark.fake_model
 def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
@@ -964,7 +1037,7 @@ def test_finalization_publishes_each_phase_before_its_action(tmp_path, monkeypat
     from openlibr.workflows.controller import WorkflowController
 
     config = configured(tmp_path)
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     observed = {}
 
@@ -1021,7 +1094,7 @@ def test_finalization_publish_failure_blocks_the_guarded_action(tmp_path, monkey
     from openlibr.storage.library import KnowledgeLibrary
 
     config = configured(tmp_path)
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     realPublish = RunLog.publish
@@ -1057,7 +1130,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     tmp_path, monkeypatch, capsys,
 ):
     config = configured(tmp_path)
-    failing = CliDrivingExecutor(failAtFirstCompletion=True)
+    failing = CliDrivingExecutor(tmp_path / "work", failAtFirstCompletion=True)
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
@@ -1067,7 +1140,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     assert checkpoint["controller"]["stateComplete"] is True
     assert checkpoint["controller"]["stateEndConfirmed"] is False
 
-    retry = CliDrivingExecutor()
+    retry = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: retry)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
@@ -1090,7 +1163,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
     from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
 
     config = configured(tmp_path)
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     real = KnowledgeLibrary.finalizeIteration
     failed = {"once": False}
@@ -1166,7 +1239,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
     from openlibr.workflows.controller import WorkflowController
 
     config = configured(tmp_path)
-    executor = CliDrivingExecutor()
+    executor = CliDrivingExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
 
     def crashAfterCommit(self, marker):
@@ -1202,7 +1275,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
     tmp_path, monkeypatch, capsys,
 ):
     config = configured(tmp_path)
-    failing = CliDrivingExecutor(failAtFirstCompletion=True)
+    failing = CliDrivingExecutor(tmp_path / "work", failAtFirstCompletion=True)
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
@@ -1230,10 +1303,15 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
 
 
 class NoChangeMergeExecutor(CliDrivingExecutor):
-    def run(self, invocation, *, onEvent=None):
-        self.calls += 1
-        self.invocations.append(invocation)
-        environment = {**os.environ, **invocation.environment, "PYTHONPATH": str(ROOT)}
+    def run(
+        self, context, message, *, invocationId, requiredCapabilities,
+        environment, cancellation, onEvent=None,
+    ):
+        environment = self._begin(
+            context, message, invocationId=invocationId,
+            requiredCapabilities=requiredCapabilities,
+            environment=environment, cancellation=cancellation,
+        )
         while True:
             fetched = subprocess.run(
                 [sys.executable, "-m", "openlibr", "task", "--get"],
@@ -1242,7 +1320,7 @@ class NoChangeMergeExecutor(CliDrivingExecutor):
             assert fetched.returncode == 0, fetched.stderr
             text = fetched.stdout
             if "当前状态工作完成" in text or "任务完成" in text:
-                return SimpleNamespace(status="succeeded", complete=True)
+                return AgentResult("succeeded")
             task = yaml.safe_load(text)["任务"]
             action, item = task["action"], task.get("item")
             if action == "tag_fact":
@@ -1281,7 +1359,7 @@ def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(
     before = library.contents()
     assert _commitCount(library.root) == 1
 
-    executor = NoChangeMergeExecutor()
+    executor = NoChangeMergeExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
@@ -1323,7 +1401,7 @@ def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path,
             yield value
 
     monkeypatch.setattr(KnowledgeLibrary, "lock", competingCommitBeforeLock)
-    executor = NoChangeMergeExecutor()
+    executor = NoChangeMergeExecutor(tmp_path / "work")
     monkeypatch.setattr("openlibr.pipeline.createExecutor", lambda *args, **kwargs: executor)
     assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
@@ -1390,7 +1468,7 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
     work = tmp_path / "work"
     work.mkdir()
     try:
-        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             statePaths={"database": config.getPath("opencodeDatabase")},
         ))
@@ -1429,8 +1507,9 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
         workspaceAccess="read-only",
     )
     try:
-        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
+            readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
             statePaths={"database": config.getPath("opencodeDatabase")},
         ))
     except EnvironmentUnavailable as error:
@@ -1497,7 +1576,7 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     try:
-        manager = ExecutionEnvironment(policy, EnvironmentRequirements(
+        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(native,),
             statePaths={"database": config.getPath("opencodeDatabase")},
@@ -1507,7 +1586,7 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     with manager.open("native-config"):
         pass
 
-    parentManager = ExecutionEnvironment(policy, EnvironmentRequirements(
+    parentManager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
         workDirectory=work, executable=sys.executable,
         readOnlyPaths=(native.parent,),
         statePaths={"database": config.getPath("opencodeDatabase")},

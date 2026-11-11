@@ -1,5 +1,7 @@
-"""The only Agent-facing harness type."""
+"""Public harness contracts: the base class and context serializer."""
 
-from .runtime import HarnessRuntime
+from .base import Harness
+from .serializer import ContextSerializer
 
-__all__ = ["HarnessRuntime"]
+
+__all__ = ["Harness", "ContextSerializer"]

@@ -9,10 +9,10 @@ from threading import Event
 from time import monotonic
 from uuid import uuid4
 
-from openlibr.agent import Agent, AgentInvocation, ContextProfile, ContextSource
+from openlibr.agent import Agent
 from ..pipeline import clientPythonPath
 from ..logging import RunLog
-from ..prompts import PromptError, sourcePath
+from ..prompts import PromptError, composeStartup, sourcePath
 from .channel import WorkflowChannel
 from .controller import WorkflowController, WorkflowError
 
@@ -117,18 +117,31 @@ class WorkflowRunner:
                     }},
                 )
             try:
-                profile = self._profile(finishOnly=finishOnly)
-                startupSource = self._startupSource(finishOnly=finishOnly)
-                startupData = self._startupData(finishOnly=finishOnly)
-                result = executor.run(AgentInvocation(
-                    invocationId,
-                    profile=profile,
-                    startupSource=startupSource,
-                    startupData=startupData,
-                    requiredCapabilities=frozenset({"loopback"}),
+                self._validate(finishOnly=finishOnly)
+                context = executor.newContext()
+                context.setAlwaysOn(
+                    [
+                        Path(sourcePath("system.md")),
+                        Path(sourcePath("auxiliary/tools.md")),
+                    ],
+                    mode="replace",
+                )
+                try:
+                    message = composeStartup(
+                        self._startupData(finishOnly=finishOnly),
+                        finishOnly=finishOnly,
+                    )
+                except PromptError as error:
+                    raise WorkflowError(
+                        f"Prompt composition failed: {error}"
+                    ) from error
+                result = executor.run(
+                    context, message,
+                    invocationId=invocationId,
+                    requiredCapabilities={"loopback"},
                     cancellation=cancellation,
                     environment=environment,
-                ))
+                )
             finally:
                 if taskFile is not None:
                     taskFile.unlink(missing_ok=True)
@@ -165,7 +178,7 @@ class WorkflowRunner:
         path.unlink(missing_ok=True)
         return path
 
-    def _profile(self, *, finishOnly: bool) -> ContextProfile:
+    def _validate(self, *, finishOnly: bool) -> None:
         activity = self.controller.activity
         action = self.controller.action
         derivedVisible = self.controller.derivedVisible
@@ -180,31 +193,6 @@ class WorkflowRunner:
             raise WorkflowError("No current task")
         if task is not None:
             self.controller.validateTaskPrompt(task)
-        try:
-            system = ContextSource(
-                reference=sourcePath("system.md"), purpose="system",
-                loadMode="full",
-            )
-            auxiliary = ContextSource(
-                reference=sourcePath("auxiliary/tools.md"),
-                purpose="auxiliary", loadMode="full",
-            )
-        except PromptError as error:
-            raise WorkflowError(f"Prompt composition failed: {error}") from error
-        return ContextProfile(
-            role="workflow",
-            systemPromptReference=system,
-            alwaysOnSources=(auxiliary,),
-        )
-
-    def _startupSource(self, *, finishOnly: bool) -> ContextSource:
-        try:
-            return ContextSource(
-                reference=sourcePath("finish.md" if finishOnly else "startup.md"),
-                purpose="startup", loadMode="full",
-            )
-        except PromptError as error:
-            raise WorkflowError(f"Prompt composition failed: {error}") from error
 
     def _startupData(self, *, finishOnly: bool) -> dict:
         data: dict = {

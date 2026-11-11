@@ -1,9 +1,6 @@
-"""Native entry registration; each ordinary builder returns one new runtime."""
+"""Import the concrete harnesses so their names register with the base."""
 
-from ..registry import HarnessRegistry
-from ..native import nativeDescriptor
-from .opencode import openCodeDescriptor
+from .opencode import OpenCodeHarness
+from ..native import NativeHarness
 
-registry = HarnessRegistry()
-registry.register(openCodeDescriptor())
-registry.register(nativeDescriptor())
+__all__ = ["NativeHarness", "OpenCodeHarness"]

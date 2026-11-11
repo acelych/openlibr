@@ -1,21 +1,9 @@
-"""Agent execution package: configured work and context.
+"""Agent execution package: configured work, context and public contracts.
 
-The root exposes ordinary public contracts. Importing it does not load native
-product entry points; the ordinary binding path loads them only when invoked.
+Importing the root does not load native product entry points; the ordinary
+harness selection loads them only when a harness is constructed.
 """
 
-from .context import (
-    AlwaysOnContext,
-    ContextAssembler,
-    ContextBlock,
-    ContextManifest,
-    ContextPlan,
-    ContextProfile,
-    ContextSource,
-    JsonValue,
-    ReferenceResolver,
-    StartupMessage,
-)
 from .exec import (
     EnvironmentPolicy,
     EnvironmentRequirements,
@@ -25,34 +13,34 @@ from .exec import (
     ProcessExecution,
     ProcessRunner,
 )
-from .executor import Agent, AgentInvocation, AgentResult
-from .harness import HarnessRuntime
-from .harness.registry import HarnessDescriptor, HarnessOption, HarnessRegistry
+from .executor import Agent, AgentResult
+from .harness import ContextSerializer, Harness
+from .utils import (
+    AgentConfig,
+    AgentConfigBuilder,
+    AgentContext,
+    HarnessConfig,
+    JsonValue,
+    PathConfig,
+)
 
 
 __all__ = [
     "Agent",
-    "AgentInvocation",
+    "AgentConfig",
+    "AgentConfigBuilder",
+    "AgentContext",
     "AgentResult",
-    "AlwaysOnContext",
-    "ContextAssembler",
-    "ContextBlock",
-    "ContextManifest",
-    "ContextPlan",
-    "ContextProfile",
-    "ContextSource",
+    "ContextSerializer",
     "EnvironmentPolicy",
     "EnvironmentRequirements",
     "EnvironmentUnavailable",
     "ExecutionEnvironment",
-    "HarnessDescriptor",
-    "HarnessOption",
-    "HarnessRegistry",
-    "HarnessRuntime",
+    "Harness",
+    "HarnessConfig",
     "JsonValue",
     "PathBinding",
+    "PathConfig",
     "ProcessExecution",
     "ProcessRunner",
-    "ReferenceResolver",
-    "StartupMessage",
 ]

@@ -8,9 +8,9 @@ import pytest
 
 from openlibr.agent import Agent
 from openlibr.agent.exec import EnvironmentPolicy, EnvironmentUnavailable
-from openlibr.agent.harness.native.runtime import TRANSPORT_PATH
+from openlibr.agent.harness.native import NativeHarness
 
-from .support import completion, hostPolicy
+from .support import completion, hostPolicy, nativeBuilder, toolCall
 
 
 pytestmark = pytest.mark.integration
@@ -20,7 +20,7 @@ def transportPIDs():
     root = Path("/proc")
     if not root.is_dir():
         return None
-    expected = str(TRANSPORT_PATH).encode("utf-8")
+    expected = str(NativeHarness._transport).encode("utf-8")
     pids = set()
     for entry in root.iterdir():
         if not entry.name.isdigit():
@@ -53,18 +53,17 @@ def test_cancellation_kills_a_blocked_http_worker_process(tmp_path, modelServer)
         return 200, completion("late")
 
     server = modelServer(respond)
-    agent = Agent(
-        harness="native",
-        workspace=tmp_path,
-        model="test/model",
-        harnessOptions={"baseUrl": server.url, "requestTimeout": 60},
-        environmentPolicy=hostPolicy(tmp_path),
-    )
+    agent = Agent(nativeBuilder(
+        tmp_path, baseUrl=server.url,
+        policy=hostPolicy(tmp_path), requestTimeout=60,
+    ))
     cancellation = Event()
     results = []
     before = transportPIDs()
     thread = Thread(
-        target=lambda: results.append(agent.run("task", cancellation=cancellation)),
+        target=lambda: results.append(
+            agent.run(agent.newContext(), "task", cancellation=cancellation)
+        ),
     )
     thread.start()
     try:
@@ -80,21 +79,20 @@ def test_cancellation_kills_a_blocked_http_worker_process(tmp_path, modelServer)
     assert waitForNoTransport(before)
 
 
-def test_request_timeout_is_bounded_http_not_an_agent_deadline(tmp_path, modelServer):
+def test_request_timeout_is_bounded_http_not_an_agent_deadline(
+    tmp_path, modelServer,
+):
     def respond(body, server):
         server.release.wait(3)
         return 200, completion("too late")
 
     server = modelServer(respond)
-    agent = Agent(
-        harness="native",
-        workspace=tmp_path,
-        model="test/model",
-        harnessOptions={"baseUrl": server.url, "requestTimeout": 0.5},
-        environmentPolicy=hostPolicy(tmp_path),
-    )
+    agent = Agent(nativeBuilder(
+        tmp_path, baseUrl=server.url,
+        policy=hostPolicy(tmp_path), requestTimeout=0.5,
+    ))
     started = time.monotonic()
-    result = agent.run("task")
+    result = agent.run(agent.newContext(), "task")
     elapsed = time.monotonic() - started
     assert result.status == "failed"
     assert "timed out after 0.5 seconds" in result.error
@@ -102,7 +100,9 @@ def test_request_timeout_is_bounded_http_not_an_agent_deadline(tmp_path, modelSe
     assert elapsed < 3
 
 
-def test_sandbox_network_false_never_reaches_the_host_endpoint(tmp_path, modelServer):
+def test_sandbox_network_false_never_reaches_the_host_endpoint(
+    tmp_path, modelServer,
+):
     def respond(body, server):
         return 200, completion("must not arrive")
 
@@ -114,34 +114,29 @@ def test_sandbox_network_false_never_reaches_the_host_endpoint(tmp_path, modelSe
         artifactDirectory=tmp_path / "artifacts",
         workspaceAccess="read-only",
     )
-    agent = Agent(
-        harness="native",
-        workspace=tmp_path,
-        model="test/model",
-        harnessOptions={"baseUrl": server.url, "requestTimeout": 5},
-        environmentPolicy=policy,
-    )
     try:
-        result = agent.run("task")
+        agent = Agent(nativeBuilder(
+            tmp_path, baseUrl=server.url,
+            policy=policy, requestTimeout=5,
+        ))
+        result = agent.run(agent.newContext(), "task")
     except EnvironmentUnavailable as error:
         pytest.skip(f"bwrap unavailable: {error}")
     assert result.status == "failed"
     assert server.requests == []
 
 
-def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(tmp_path, modelServer):
+def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(
+    tmp_path, modelServer,
+):
     def respond(body, server):
         if any(message.get("role") == "tool" for message in body["messages"]):
             return 200, completion("sandbox done")
         return 200, completion(
-            toolCalls=[{
-                "id": "sandbox-1",
-                "type": "function",
-                "function": {
-                    "name": "run_command",
-                    "arguments": '{"argv": ["echo", "sandbox-output"]}',
-                },
-            }],
+            toolCalls=[toolCall(
+                "sandbox-1", "run_command",
+                {"argv": ["echo", "sandbox-output"]},
+            )],
             finish="tool_calls",
         )
 
@@ -153,19 +148,12 @@ def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(tmp_path, mo
         artifactDirectory=tmp_path / "artifacts",
         workspaceAccess="read-only",
     )
-    agent = Agent(
-        harness="native",
-        workspace=tmp_path,
-        model="test/model",
-        harnessOptions={
-            "baseUrl": server.url,
-            "allowedTools": ["run_command"],
-            "requestTimeout": 10,
-        },
-        environmentPolicy=policy,
-    )
     try:
-        result = agent.run("run inside the sandbox")
+        agent = Agent(nativeBuilder(
+            tmp_path, baseUrl=server.url, policy=policy,
+            allowedTools=["run_command"], requestTimeout=10,
+        ))
+        result = agent.run(agent.newContext(), "run inside the sandbox")
     except EnvironmentUnavailable as error:
         pytest.skip(f"bwrap unavailable: {error}")
     assert result.status == "succeeded", result.error

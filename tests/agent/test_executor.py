@@ -1,334 +1,350 @@
-"""Agent execution path, input normalization and construction binding."""
+"""Agent runs, context persistence and harness switching through public values."""
 
 from pathlib import Path
 from threading import Event, Thread
 
 import pytest
 
-from openlibr.agent.context import (
-    AlwaysOnContext,
-    ContextAssembler,
-    ContextManifest,
-    ContextPlan,
-    ContextProfile,
-    ContextSource,
-    StartupMessage,
+from openlibr.agent import (
+    Agent,
+    AgentConfig,
+    AgentConfigBuilder,
+    AgentContext,
+    AgentResult,
+    Harness,
 )
-from openlibr.agent.executor import Agent, AgentInvocation, AgentResult
-from openlibr.agent.harness import HarnessRuntime
-from openlibr.agent.harness.registry import HarnessRegistry
-from openlibr.agent.exec.environment import EnvironmentPolicy, ExecutionEnvironment
+from openlibr.agent.exec.environment import EnvironmentRequirements
+from openlibr.agent.utils.context import ResourceRef
 
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.unit
 
 
-def text(path: Path, content: str) -> Path:
-    path.write_text(content, encoding="utf-8")
-    return path
+class ExecEchoHarness(Harness):
+    name = "exec-echo"
+    features = (
+        "alwaysOn", "sessionResume", "nativeTools", "cancellation",
+        "streaming", "scopedEnvironment", "loopback",
+    )
+    observations: list[dict] = []
 
+    def __init__(self, config: AgentConfig) -> None:
+        super().__init__(config)
+        self.seenFeatures: list[str] = []
 
-def source(path: Path, mode="full", purpose="auxiliary"):
-    return ContextSource(str(path), purpose, mode)
+    def _requirements(self) -> EnvironmentRequirements:
+        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
+    def supports(self, feature: str) -> bool:
+        self.seenFeatures.append(feature)
+        return super().supports(feature)
 
-def environment(tmp_path: Path) -> ExecutionEnvironment:
-    return ExecutionEnvironment(EnvironmentPolicy(
-        mode="host",
-        tempRoot=tmp_path / "tmp",
-        artifactDirectory=tmp_path / "artifacts",
-    ))
-
-
-class CaptureRuntime(HarnessRuntime):
-    def __init__(self, env, *, started=None, block=None):
-        super().__init__(env, features={
-            "alwaysOn", "sessionResume", "nativeTools", "cancellation",
-            "streaming", "scopedEnvironment", "loopback",
+    def _executeNative(self) -> None:
+        serialized = self._serializer.serialize(self._context)
+        ExecEchoHarness.observations.append({
+            "context": self._context,
+            "message": serialized.message,
+            "environment": dict(self._variables),
+            "features": tuple(self.seenFeatures),
         })
-        self.started = started
-        self.block = block
-        self.alwaysOnText = None
-        self.message = None
-        self.session = None
-        self.variables = None
+        self._text = serialized.message
 
-    def _executeNative(self):
-        self.alwaysOnText = self._alwaysOnText
-        self.message = self._message
-        self.session = self._sessionID
-        self.variables = dict(self._variables)
+
+class ExecBlockHarness(Harness):
+    name = "exec-block"
+    features = ("alwaysOn", "cancellation", "streaming")
+    observations: list[dict] = []
+
+    def __init__(self, config: AgentConfig) -> None:
+        super().__init__(config)
+        self.started: Event | None = None
+        self.release: Event | None = None
+
+    def _requirements(self) -> EnvironmentRequirements:
+        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+
+    def _executeNative(self) -> None:
+        serialized = self._serializer.serialize(self._context)
+        ExecBlockHarness.observations.append({"message": serialized.message})
         if self.started is not None:
             self.started.set()
-        if self.block is not None:
-            self.block.wait()
-        if self._onEvent is not None:
-            self._emit("text", "ok")
-        self._text = "ok"
+        if self.release is not None:
+            self.release.wait(5)
+        self._text = serialized.message
 
 
-def runtimeFactory(env, created):
-    def build():
-        runtime = CaptureRuntime(env)
-        created.append(runtime)
-        return runtime
-    return build
+class ExecBrokenHarness(Harness):
+    name = "exec-broken"
+
+    def __init__(self, config: AgentConfig) -> None:
+        super().__init__(config)
+        raise RuntimeError("candidate harness unavailable")
+
+    def _executeNative(self) -> None:
+        raise RuntimeError("candidate harness unavailable")
 
 
-def test_ordinary_run_accepts_a_direct_message_without_a_profile(tmp_path):
-    created = []
-    result = Agent(buildRuntime=runtimeFactory(environment(tmp_path), created)).run("hello")
-
-    assert result.status == "succeeded" and result.complete
-    assert result.text == "ok"
-    assert created[0].message == "hello"
-    assert created[0].alwaysOnText == ""
-    assert created[0].variables == {}
-
-
-def test_profile_stable_sources_and_direct_message_use_one_assembly_path(tmp_path):
-    system = text(tmp_path / "system.md", "system")
-    tools = text(tmp_path / "tools.md", "tools")
-    declared = ContextProfile(
-        "role", source(system, purpose="system"), (), (source(tools),),
+def makeConfig(
+    tmp_path: Path,
+    names: tuple[str, ...] = ("exec-echo",),
+    active: str = "exec-echo",
+) -> AgentConfigBuilder:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    builder = AgentConfigBuilder()
+    for name in names:
+        builder = builder.harness(name)
+    builder = (
+        builder
+        .harness(active)
+        .workspace(workspace)
+        .adapter(tmp_path / "adapter")
+        .exec("mode", "host")
+        .exec("tempRoot", tmp_path / "runs")
+        .exec("artifactDirectory", tmp_path / "artifacts")
     )
-    created = []
-    result = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created), profile=declared,
-    ).run("hello")
-
-    assert result.complete
-    assert created[0].message == "hello"
-    assert "system" in created[0].alwaysOnText and "tools" in created[0].alwaysOnText
+    return builder
 
 
-def test_explicit_template_uses_the_bound_callback(tmp_path):
-    system = text(tmp_path / "system.md", "system")
-    declared = ContextProfile("role", source(system, purpose="system"), (), ())
-    template = text(tmp_path / "startup.md", "task={{value}}")
-    created = []
-    agent = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created),
-        profile=declared,
-        assembler=ContextAssembler(
-            lambda body, data: body.replace("{{value}}", data["value"])
-        ),
-    )
+@pytest.fixture(autouse=True)
+def resetObservations():
+    ExecEchoHarness.observations.clear()
+    ExecBlockHarness.observations.clear()
+    yield
+    ExecEchoHarness.observations.clear()
+    ExecBlockHarness.observations.clear()
+
+
+def test_run_returns_a_minimal_result_and_observes_the_request(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
 
     result = agent.run(
-        startupSource=source(template, purpose="startup"),
-        startupData={"value": "inspect"},
-    )
-    assert result.complete
-    assert created[0].message == "task=inspect"
-    assert "system" in created[0].alwaysOnText
-
-
-def test_missing_template_callback_is_rejected_before_runtime_creation(tmp_path):
-    template = text(tmp_path / "startup.md", "task")
-    created = []
-    agent = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created),
-        assembler=ContextAssembler(),
-    )
-    with pytest.raises(ValueError, match="composeStartup callback"):
-        agent.run(startupSource=source(template, purpose="startup"))
-    assert created == []
-
-
-def test_explicit_session_is_forwarded_to_the_fresh_runtime(tmp_path):
-    created = []
-    result = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created),
-    ).run("continue", session="ses_current")
-
-    assert result.complete
-    assert created[0].session == "ses_current"
-
-
-def test_on_event_is_forwarded_and_advanced_record_uses_the_same_path(tmp_path):
-    events = []
-    created = []
-    agent = Agent(buildRuntime=runtimeFactory(environment(tmp_path), created))
-
-    record = AgentInvocation("fixed", message="hello")
-    result = agent.run(record, onEvent=lambda kind, content: events.append((kind, content)))
-
-    assert result.invocationId == "fixed" and result.complete
-    assert events == [("text", "ok")]
-    assert created[0].message == "hello"
-
-    with pytest.raises(ValueError, match="cannot be combined"):
-        agent.run(record, session="ses_other")
-    with pytest.raises(ValueError, match="cannot be combined"):
-        agent.run(record, requiredCapabilities=[])
-
-
-def test_advanced_record_applies_the_constructor_profile_and_candidate_check(tmp_path):
-    system = text(tmp_path / "system.md", "system")
-    declared = ContextProfile("role", source(system, purpose="system"), (), ())
-    created = []
-    agent = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created), profile=declared,
+        context,
+        "hello",
+        invocationId="inv-1",
+        requiredCapabilities=["nativeTools"],
+        environment={"EXEC_TOKEN": "secret"},
     )
 
-    result = agent.run(AgentInvocation("fixed", message="hello"))
-    assert result.complete
-    assert "system" in created[0].alwaysOnText
+    assert isinstance(result, AgentResult)
+    assert result.status == "succeeded"
+    assert result.text == "hello"
+    assert result.error is None
+    assert result.artifacts == {}
+    assert result.complete is True
+    assert not hasattr(result, "invocationId")
 
-    candidate = ContextPlan(
-        "fixed", "ready", AlwaysOnContext(()), StartupMessage("hello"),
-        ContextManifest((), (), ()),
-    )
-    created.clear()
-    with pytest.raises(ValueError, match="does not match the profile assembly"):
-        agent.run(AgentInvocation("fixed", message="hello", contextPlan=candidate))
-    assert created == []
+    observation = ExecEchoHarness.observations[-1]
+    assert observation["context"] is context
+    assert observation["message"] == "hello"
+    assert observation["environment"] == {"EXEC_TOKEN": "secret"}
+    assert set(observation["features"]) == {"nativeTools"}
 
-
-def test_explicit_none_profile_overrides_the_constructor_profile(tmp_path):
-    system = text(tmp_path / "system.md", "system")
-    declared = ContextProfile("role", source(system, purpose="system"), (), ())
-    created = []
-    agent = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created), profile=declared,
-    )
-
-    result = agent.run("hello", profile=None)
-    assert result.complete
-    assert created[0].alwaysOnText == ""
-    assert agent.profile is declared
-    with pytest.raises(AttributeError):
-        agent.profile = None
-    with pytest.raises(AttributeError):
-        agent.assembler = ContextAssembler()
+    entries = context.toDocument()["body"]["entries"]
+    assert len(entries) == 1
+    assert entries[0]["role"] == "user"
+    assert entries[0]["content"] == {"type": "text", "text": "hello"}
 
 
-@pytest.mark.parametrize("conflict", [
-    {"harness": "opencode"},
-    {"workspace": "."},
-    {"model": "provider/model"},
-    {"harnessOptions": {}},
-    {"environmentPolicy": object()},
-    {"registry": HarnessRegistry()},
-])
-def test_explicit_build_runtime_cannot_be_mixed_with_binding_settings(conflict):
-    with pytest.raises(ValueError, match="cannot be combined"):
-        Agent(buildRuntime=lambda: None, **conflict)
+def test_each_run_appends_a_new_user_turn(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+
+    first = agent.run(context, "first")
+    second = agent.run(context, "second")
+
+    assert first.text == "first"
+    assert second.text == "second"
+    entries = context.toDocument()["body"]["entries"]
+    assert [entry["role"] for entry in entries] == ["user", "user"]
+    assert [entry["content"]["text"] for entry in entries] == ["first", "second"]
+    assert entries[0]["turnId"] != entries[1]["turnId"]
+    assert [
+        observation["message"] for observation in ExecEchoHarness.observations
+    ] == ["first", "second"]
 
 
-def test_build_runtime_must_be_callable_and_profile_typed():
-    with pytest.raises(TypeError, match="buildRuntime"):
-        Agent(buildRuntime=object())
-    with pytest.raises(TypeError, match="profile"):
-        Agent(buildRuntime=lambda: None, profile=object())
+def test_overlapping_runs_are_rejected_and_a_later_run_is_serial(tmp_path):
+    agent = Agent(makeConfig(
+        tmp_path, ("exec-echo", "exec-block"), "exec-block",
+    ))
+    harness = agent._harness
+    harness.started = Event()
+    harness.release = Event()
+    context = agent.newContext()
+    results = []
+    failures = []
 
-
-def test_overlapping_run_is_rejected_before_a_second_runtime(tmp_path):
-    started, release = Event(), Event()
-    created = []
-
-    def build():
-        runtime = CaptureRuntime(environment(tmp_path), started=started, block=release)
-        created.append(runtime)
-        return runtime
-
-    agent = Agent(buildRuntime=build)
-    results, errors = [], []
-
-    def worker():
+    def work():
         try:
-            results.append(agent.run("first"))
+            results.append(agent.run(context, "first"))
         except BaseException as error:
-            errors.append(error)
+            failures.append(error)
 
-    thread = Thread(target=worker)
+    thread = Thread(target=work)
     thread.start()
-    assert started.wait(timeout=5)
-    with pytest.raises(RuntimeError, match="overlapping"):
-        agent.run("second")
-    assert len(created) == 1
-    release.set()
-    thread.join(timeout=5)
+    try:
+        assert harness.started.wait(5)
+        with pytest.raises(RuntimeError, match="overlapping"):
+            agent.run(context, "second")
+        assert [
+            entry["content"]["text"]
+            for entry in context.toDocument()["body"]["entries"]
+        ] == ["first"]
+    finally:
+        harness.release.set()
+        thread.join(5)
 
-    assert not errors and results[0].complete
+    assert failures == []
+    assert results[0].text == "first"
+    assert ExecBlockHarness.observations[0]["message"] == "first"
+
+    assert agent.run(context, "third").text == "third"
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+    ] == ["first", "third"]
+    assert [
+        observation["message"] for observation in ExecBlockHarness.observations
+    ] == ["first", "third"]
 
 
-def test_input_errors_are_rejected_before_runtime_creation(tmp_path):
-    created = []
-    agent = Agent(buildRuntime=runtimeFactory(environment(tmp_path), created))
+def test_invalid_inputs_fail_before_the_harness_or_context_changes(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
 
-    with pytest.raises(ValueError, match="message, startup source, or context plan"):
-        agent.run()
-    with pytest.raises(ValueError, match="Startup data is unused"):
-        agent.run("hello", startupData={"x": 1})
-    with pytest.raises(ValueError, match="cannot be combined with a direct message"):
-        agent.run(
-            "hello",
-            startupSource=source(tmp_path / "startup.md", purpose="startup"),
-        )
-    assert created == []
+    with pytest.raises(ValueError, match="nonempty message"):
+        agent.run(context, "   ")
+    with pytest.raises(ValueError, match="invocationId"):
+        agent.run(context, "hello", invocationId="")
+    with pytest.raises(ValueError, match="requiredCapabilities"):
+        agent.run(context, "hello", requiredCapabilities=[""])
+    with pytest.raises(TypeError, match="environment"):
+        agent.run(context, "hello", environment="EXEC=1")
+
+    assert ExecEchoHarness.observations == []
+    assert context.toDocument()["body"]["entries"] == []
 
 
-def test_profile_plan_mismatch_is_rejected_before_runtime_creation(tmp_path):
-    system = text(tmp_path / "system.md", "system")
-    declared = ContextProfile("role", source(system, purpose="system"), (), ())
-    candidate = ContextPlan(
-        "invocation", "ready", AlwaysOnContext(()), StartupMessage("hello"),
-        ContextManifest((), (), ()),
+def test_context_repository_round_trips_rules_resources_and_session(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    system = agent.cfg.paths.workspace / "system.md"
+    system.write_text("SYSTEM BODY", encoding="utf-8")
+    context = agent.newContext()
+    context.setProductSessionID("session-9")
+    context.setAlwaysOn(Path("system.md"))
+    ruleEntry = context._body.entries()[0]
+    context.injectEachTurn("each rule")
+    context.appendUser("question")
+    context.appendAssistant("answer")
+    context.onEachTurn().turns().last(1).keep()
+    context.onEachTurn().turns().exceptLast().dropUserMessages()
+
+    agent.saveContext(context)
+    loaded = agent.loadContext(context.id)
+
+    assert loaded.id == context.id
+    assert loaded.revision == 1
+    assert loaded.productSessionID == "session-9"
+    document = loaded.toDocument()
+    assert document["body"]["retainRule"] == {"kind": "last", "n": 1}
+    assert document["body"]["dropUserRule"] == {
+        "kind": "allExceptLast", "n": 1,
+    }
+    assert document["body"]["alwaysOnMode"] == "replace"
+    assert [entry["id"] for entry in document["body"]["entries"]] == [
+        entry["id"] for entry in context.toDocument()["body"]["entries"]
+    ]
+    assert [entry["id"] for entry in document["body"]["eachTurnEntries"]] == [
+        entry["id"] for entry in context.toDocument()["body"]["eachTurnEntries"]
+    ]
+    restoredRule = loaded.get(ruleEntry.id)
+    assert isinstance(restoredRule.content, ResourceRef)
+    assert loaded._resources.materialize(restoredRule.content.id) == "SYSTEM BODY"
+
+
+def test_conflicting_save_leaves_the_stored_context_untouched(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    storedContext = agent.newContext()
+    storedContext.appendUser("first")
+    agent.saveContext(storedContext)
+    target = (
+        agent.cfg.paths.adapter / "contexts" / f"{storedContext.id}.json"
     )
-    created = []
-    agent = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created), profile=declared,
+    before = target.read_bytes()
+
+    conflicting = AgentContext(
+        storedContext.id, storedContext.base, revision=0,
     )
-    with pytest.raises(ValueError, match="does not match the profile assembly"):
-        agent.run("hello", contextPlan=candidate, invocationId="invocation")
-    assert created == []
+    conflicting.appendUser("other")
+
+    with pytest.raises(ValueError, match="revision conflict"):
+        agent.saveContext(conflicting)
+
+    assert target.read_bytes() == before
+    loaded = agent.loadContext(storedContext.id)
+    assert loaded.revision == 1
+    assert [
+        entry["content"]["text"]
+        for entry in loaded.toDocument()["body"]["entries"]
+    ] == ["first"]
 
 
-def test_reference_mode_delivers_location_without_source_body(tmp_path):
-    system = text(tmp_path / "system.md", "system")
-    tools = text(tmp_path / "tools.md", "tools")
-    referenced = text(tmp_path / "referenced.md", "secret body")
-    declared = ContextProfile(
-        "role",
-        source(system, purpose="system"),
-        (),
-        (source(tools), source(referenced, "reference", purpose="background")),
+def test_save_rejects_an_invalid_context_id(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = AgentContext("../escape", agent.cfg.paths.workspace)
+    context.appendUser("escape")
+
+    with pytest.raises(ValueError, match="Invalid context id"):
+        agent.saveContext(context)
+
+
+def test_harness_switch_ejects_old_harness_and_keeps_context_usable(tmp_path):
+    config = makeConfig(tmp_path, ("exec-echo", "exec-block"), "exec-echo")
+    agent = Agent(config)
+    firstHarness = agent._harness
+    context = agent.newContext()
+
+    assert agent.run(context, "first").text == "first"
+    agent.useHarness("exec-block")
+
+    assert agent.cfg.activeHarness == "exec-block"
+    assert firstHarness._context is None
+    assert agent.run(context, "second").text == "second"
+    assert agent._harness.name == "exec-block"
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+    ] == ["first", "second"]
+
+    agent.useHarness("exec-echo")
+    assert agent.run(context, "third").text == "third"
+    assert [
+        observation["message"] for observation in ExecEchoHarness.observations
+    ] == ["first", "third"]
+    assert [
+        observation["message"] for observation in ExecBlockHarness.observations
+    ] == ["second"]
+
+
+def test_failed_candidate_construction_keeps_the_old_harness(tmp_path):
+    config = makeConfig(
+        tmp_path, ("exec-echo", "exec-broken"), "exec-echo",
     )
-    created = []
-    result = Agent(
-        buildRuntime=runtimeFactory(environment(tmp_path), created), profile=declared,
-    ).run("hello")
+    agent = Agent(config)
+    oldHarness = agent._harness
+    oldRevision = agent.cfg.revision
+    context = agent.newContext()
+    assert agent.run(context, "before").text == "before"
 
-    assert result.complete
-    alwaysOn = created[0].alwaysOnText
-    assert str(referenced) in alwaysOn
-    assert "Declared range: none" in alwaysOn
-    assert "secret body" not in alwaysOn
-    assert "system" in alwaysOn and "tools" in alwaysOn
+    with pytest.raises(RuntimeError, match="candidate harness unavailable"):
+        agent.useHarness("exec-broken")
 
-
-@pytest.mark.parametrize("value", [
-    object(), [object()], {1: "value"}, float("nan"), ("tuple",),
-])
-def test_invocation_rejects_non_json_startup_data(value):
-    with pytest.raises(ValueError, match="JSON|keys|finite"):
-        AgentInvocation("work", message="hello", startupData={"value": value})
-
-
-def test_invocation_accepts_nested_json_startup_data():
-    data = {"a": [1, True, None, {"b": "c"}]}
-    invocation = AgentInvocation("work", message="hello", startupData=data)
-    assert invocation.startupData == data
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("status,complete", [
-    ("succeeded", True),
-    ("failed", False),
-    ("cancelled", False),
-    ("unsupported", False),
-])
-def test_result_complete_requires_success(status, complete):
-    assert AgentResult("work", status, text="result").complete is complete
+    assert agent.cfg.activeHarness == "exec-echo"
+    assert agent.cfg.revision == oldRevision
+    assert agent._harness is oldHarness
+    assert agent.run(context, "after").text == "after"
+    assert [
+        observation["message"] for observation in ExecEchoHarness.observations
+    ] == ["before", "after"]

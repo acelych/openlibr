@@ -8,13 +8,13 @@ import subprocess
 import sys
 from threading import Event, Thread
 from time import monotonic, sleep
-from types import SimpleNamespace
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import pytest
 
 from openlibr.core import RelationType, Tag, TagAssociation
-from openlibr.agent import ProcessRunner
+from openlibr.agent import AgentContext, AgentResult, ProcessRunner
 from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.channel import WorkflowChannel
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest
@@ -166,10 +166,12 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
         firstResponse = None
         replay = None
 
-        def run(self, invocation, onEvent=None):
+        def newContext(self):
+            return AgentContext(uuid4().hex, tmp_path)
+
+        def run(self, context, message, *, invocationId, requiredCapabilities,
+                environment, cancellation=None, onEvent=None):
             type(self).calls += 1
-            environment = invocation.environment
-            invocationId = environment["OPENLIBR_INVOCATION_ID"]
             if type(self).calls == 1:
                 first = call(environment, "/task")
                 type(self).firstTaskId = first["task"]["taskId"]
@@ -184,13 +186,13 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
                     "payload": {"expId": tag["task"]["itemId"], "connect": []},
                     "taskId": tag["task"]["taskId"],
                 })
-                return SimpleNamespace(status="succeeded", complete=True)
+                return AgentResult("succeeded")
             type(self).replay = call(environment, "/task", {
                 "invocationId": invocationId,
                 "payload": payload,
                 "taskId": type(self).firstTaskId,
             })
-            return SimpleNamespace(status="failed", complete=False)
+            return AgentResult("failed")
 
     controller = WorkflowController(
         KnowledgeLibrary(tmp_path / "library"), WorkflowRequest("add", text="raw")
@@ -221,12 +223,15 @@ def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_pat
         def __init__(self):
             self.calls = 0
 
-        def run(self, invocation, onEvent=None):
+        def newContext(self):
+            return AgentContext(uuid4().hex, tmp_path)
+
+        def run(self, context, message, *, invocationId, requiredCapabilities,
+                environment, cancellation=None, onEvent=None):
             self.calls += 1
-            environment = invocation.environment
             first = call(environment, "/task")
             response = call(environment, "/task", {
-                "invocationId": environment["OPENLIBR_INVOCATION_ID"],
+                "invocationId": invocationId,
                 "payload": {"facts": [{
                     "title": "T",
                     "facts": {"environment": [], "background": "", "process": "", "results": []},
@@ -234,7 +239,7 @@ def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_pat
                 "taskId": first["task"]["taskId"],
             })
             replay = call(environment, "/task", {
-                "invocationId": environment["OPENLIBR_INVOCATION_ID"],
+                "invocationId": invocationId,
                 "payload": {"facts": [{
                     "title": "T",
                     "facts": {"environment": [], "background": "", "process": "", "results": []},
@@ -242,7 +247,7 @@ def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_pat
                 "taskId": first["task"]["taskId"],
             })
             assert replay["receipt"] == response["receipt"]
-            return SimpleNamespace(status="failed", complete=False)
+            return AgentResult("failed")
 
     for index in (1, 2):
         controller = WorkflowController(
@@ -510,16 +515,19 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
     class WaitingExecutor:
         elapsed = None
 
-        def run(self, invocation, *, onEvent=None):
-            assert isinstance(invocation.cancellation, Event)
-            environment = invocation.environment
+        def newContext(self):
+            return AgentContext(uuid4().hex, tmp_path)
+
+        def run(self, context, message, *, invocationId, requiredCapabilities,
+                environment, cancellation=None, onEvent=None):
+            assert isinstance(cancellation, Event)
             task = call(environment, "/task")
             errors = []
 
             def trigger():
                 try:
                     status, _ = callRaw(environment, "/task", {
-                        "invocationId": environment["OPENLIBR_INVOCATION_ID"],
+                        "invocationId": invocationId,
                         "payload": {"abstract": "Answer.", "reference": []},
                         "taskId": task["task"]["taskId"],
                     })
@@ -530,11 +538,11 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
             worker = Thread(target=trigger)
             worker.start()
             started = monotonic()
-            assert invocation.cancellation.wait(timeout=5)
+            assert cancellation.wait(timeout=5)
             type(self).elapsed = monotonic() - started
             worker.join(timeout=5)
             assert not errors, errors
-            return SimpleNamespace(status="cancelled", complete=False)
+            return AgentResult("cancelled")
 
     result = WorkflowRunner(controller).run(WaitingExecutor())
 
@@ -610,15 +618,18 @@ def test_runner_does_not_mask_channel_fatal_with_a_faulted_run_log(tmp_path):
     run = FaultingRun()
 
     class FatalExecutor:
-        def run(self, invocation, *, onEvent=None):
-            environment = invocation.environment
+        def newContext(self):
+            return AgentContext(uuid4().hex, tmp_path)
+
+        def run(self, context, message, *, invocationId, requiredCapabilities,
+                environment, cancellation=None, onEvent=None):
             task = call(environment, "/task")
             errors = []
 
             def trigger():
                 try:
                     status, _ = callRaw(environment, "/task", {
-                        "invocationId": environment["OPENLIBR_INVOCATION_ID"],
+                        "invocationId": invocationId,
                         "payload": {"abstract": "Answer.", "reference": []},
                         "taskId": task["task"]["taskId"],
                     })
@@ -628,11 +639,11 @@ def test_runner_does_not_mask_channel_fatal_with_a_faulted_run_log(tmp_path):
 
             worker = Thread(target=trigger)
             worker.start()
-            assert invocation.cancellation.wait(timeout=5)
+            assert cancellation.wait(timeout=5)
             worker.join(timeout=5)
             assert not errors, errors
             run.faulted = True
-            return SimpleNamespace(status="cancelled", complete=False)
+            return AgentResult("cancelled")
 
     result = WorkflowRunner(controller).run(FatalExecutor(), run)
 
