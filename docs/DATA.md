@@ -1,6 +1,6 @@
 # OpenLibr：数据结构与经验文件
 
-业务活动与状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行 package、harness 与上下文建模见 [AGENT.md](AGENT.md)，OpenLibr 控制面、Agent 接入和工具提交协议见 [WORKFLOW.md](WORKFLOW.md)。本文合并原类模型的核心部分、经验内容与存储约定，保留已确定接口和示例，不新增内容类型体系。
+业务活动与状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行包、Harness 与上下文建模见 [AGENT.md](AGENT.md)，OpenLibr 控制面、Agent 接入和工具提交协议见 [WORKFLOW.md](WORKFLOW.md)。本文说明知识图的核心类型、经验内容、存储约定与公开接口。
 
 ## 1. 一个图，两类节点
 
@@ -164,7 +164,7 @@ Experience 声明 id、title、cue、conclusion 和标签关联，两个子类�
 
 所有当前及非 live 预留的完整 id 对任何新资源都不可复用，因此已删除或只出现在旧版本中的 id 不会被重新分配；显式提供的 id 也必须满足同一条件。删除经验时图会把其 id 加入非 live 预留；库 reload 会重新读取所有可到达历史提交的三份 JSONL 资源键和提交消息 trailer 中的预留 id。workflow checkpoint 另以 `controller.reservedResourceIds` 保存完整的非 live 预留集合，包括历史已记录 id 和本轮尚未提交的删除；只有已经进入历史记录（blob 键或 trailer）的 id 能在新进程重新打开库时重新建立；未提交删除在 checkpoint 清理前只由当前 live graph／checkpoint 保留，同一实例 reload 会保留该内存预留。改名、创建和删除都通过 graph 接口完成，不新增单独的 CLI rename action。id 生成只影响新资源的选择，不改变统一资源索引、历史、checkpoint、`tag.jsonl` 记录结构或 CLI 输入。
 
-字段在图中表示内容及其读取视图，不表示调用方可直接赋值绕过接口。事实固定字段只读；可编辑字段通过规定操作修改。`JsonObject` 表示 `Map<String, JsonValue>`，不是新增业务类；当前领域类型别名随 Experience 接口定义在 core/experience.py 中，不单建根目录类型工具模块。上游执行 package 已在 `openlibr.agent.context` 定义自己的 `JsonValue`，不从本领域模块反向导入；边界见 AGENT 7，不改变本节数据协议。Reference 指第 5 节的内嵌依据形式，不预先新增一组内容 OOP 类。
+图中字段表示内容及其读取视图；调用方通过规定接口访问，不能直接赋值绕过校验。事实固定字段只读；可编辑字段通过规定操作修改。`JsonObject` 表示 `Map<String, JsonValue>`，不是新增业务类；当前领域类型别名随 Experience 接口定义在 core/experience.py 中，不单建根目录类型工具模块。上游执行 package 的 `JsonValue` 由 `openlibr.agent.utils` 自行定义，不从本领域模块反向导入；边界见 AGENT 2.2，不改变本节数据协议。Reference 指第 5 节的内嵌依据形式，不预先新增一组内容 OOP 类。
 
 ### 1.4 阶段与通用图
 
@@ -422,7 +422,7 @@ GraphExperienceBuilder 实现接口，持有目标 graph。工厂只决定生成
 - 检索：abstract 为 string，reference 每项必须含 id、title、cue，且与当前经验一致。
 - id 可选；缺省时由工厂按已校验 title 生成 `exp-XXXXXXXX`，显式 id 原样使用且无哈希格式限制。任何 id 不得与当前 Tag／Experience、已预留资源或同一操作中的 pending 候选 id 重复，也不得等于任何现有 name／title；任何 name／title 也不得等于当前或预留 id。新建事实的 tagAsso 只能为空，派生内容维护阶段也不能提交非空 tagAsso。
 
-各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。WorkflowTask 沿用现有字段；新任务的 `instruction` 冻结当前 action 的任务说明、方法与边界文本（含来源引用和 sha256 修订），当前权限与 scope 随 `details`／backend 结构化数据返回；`details` 仍是现有 `tuple[str, ...]`，CLI 以“范围”键列出，权限行与 scope 行共用同一元组，不新增字段或详情协议，旧回执保留原快照。AlwaysOnContext 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。不要把输出示例或分散校验误解成新的协议。
+各 action 的完整字段表见 DESIGN 3.7，检索输出与提交结构见 DESIGN 5.4；运行时以 `task --get` 的当前任务说明为准。WorkflowTask 沿用现有字段；新任务的 `instruction` 冻结当前 action 的任务说明、方法与边界文本（含来源引用和 sha256 修订），当前权限与 scope 随 `details`／backend 结构化数据返回；`details` 仍是现有 `tuple[str, ...]`，CLI 以“范围”键列出，权限行与 scope 行共用同一元组，不新增字段或详情协议，旧回执保留原快照。AgentContext 的 always-on section 只放 system 与状态内稳定的 auxiliary／工具文本，不重复 method／boundary。规范目前分散在 DESIGN 字段表、本文约束、`workflows/controller.py` 的 task 示例与各 handler 校验，以及 `core/builder.py`、`core/factual.py`、`core/experience.py` 的校验中；没有独立 JSON Schema 文件，也没有统一的机器可读 schema。输出示例和分散校验均按现有格式解释，不引入新的协议。
 
 ## 5. 结果引用
 
