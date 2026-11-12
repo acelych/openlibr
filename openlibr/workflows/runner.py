@@ -121,8 +121,8 @@ class WorkflowRunner:
                 context = executor.newContext()
                 context.setAlwaysOn(
                     [
-                        Path(sourcePath("system.md")),
-                        Path(sourcePath("auxiliary/tools.md")),
+                        sourcePath("system.md"),
+                        sourcePath("auxiliary/tools.md"),
                     ],
                     mode="replace",
                 )

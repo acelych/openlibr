@@ -22,6 +22,10 @@ pytestmark = pytest.mark.unit
 
 class ExecEchoHarness(Harness):
     name = "exec-echo"
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment", "loopback",
@@ -52,6 +56,10 @@ class ExecEchoHarness(Harness):
 
 class ExecBlockHarness(Harness):
     name = "exec-block"
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
     features = ("alwaysOn", "cancellation", "streaming")
     observations: list[dict] = []
 
@@ -76,6 +84,10 @@ class ExecBlockHarness(Harness):
 class ExecBrokenHarness(Harness):
     name = "exec-broken"
 
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
+
     def __init__(self, config: AgentConfig) -> None:
         super().__init__(config)
         raise RuntimeError("candidate harness unavailable")
@@ -93,15 +105,15 @@ def makeConfig(
     workspace.mkdir(exist_ok=True)
     builder = AgentConfigBuilder()
     for name in names:
-        builder = builder.harness(name)
+        builder = builder.harness.active(name)
     builder = (
         builder
-        .harness(active)
+        .harness.active(active)
         .workspace(workspace)
         .adapter(tmp_path / "adapter")
-        .exec("mode", "host")
-        .exec("tempRoot", tmp_path / "runs")
-        .exec("artifactDirectory", tmp_path / "artifacts")
+        .exec.mode("host")
+        .exec.tempRoot(tmp_path / "runs")
+        .exec.artifactDirectory(tmp_path / "artifacts")
     )
     return builder
 
@@ -235,7 +247,7 @@ def test_context_repository_round_trips_rules_resources_and_session(tmp_path):
     context.setProductSessionID("session-9")
     context.setAlwaysOn(Path("system.md"))
     ruleEntry = context._body.entries()[0]
-    context.injectEachTurn("each rule")
+    context.injectEachTurnText("each rule")
     context.appendUser("question")
     context.appendAssistant("answer")
     context.onEachTurn().turns().last(1).keep()
@@ -304,11 +316,14 @@ def test_harness_switch_ejects_old_harness_and_keeps_context_usable(tmp_path):
     config = makeConfig(tmp_path, ("exec-echo", "exec-block"), "exec-echo")
     agent = Agent(config)
     firstHarness = agent._harness
+    oldCfg = agent.cfg
     context = agent.newContext()
 
     assert agent.run(context, "first").text == "first"
     agent.useHarness("exec-block")
 
+    assert agent.cfg is not oldCfg
+    assert oldCfg.activeHarness == "exec-echo"
     assert agent.cfg.activeHarness == "exec-block"
     assert firstHarness._context is None
     assert agent.run(context, "second").text == "second"
@@ -334,6 +349,7 @@ def test_failed_candidate_construction_keeps_the_old_harness(tmp_path):
     )
     agent = Agent(config)
     oldHarness = agent._harness
+    oldCfg = agent.cfg
     oldRevision = agent.cfg.revision
     context = agent.newContext()
     assert agent.run(context, "before").text == "before"
@@ -341,6 +357,7 @@ def test_failed_candidate_construction_keeps_the_old_harness(tmp_path):
     with pytest.raises(RuntimeError, match="candidate harness unavailable"):
         agent.useHarness("exec-broken")
 
+    assert agent.cfg is oldCfg
     assert agent.cfg.activeHarness == "exec-echo"
     assert agent.cfg.revision == oldRevision
     assert agent._harness is oldHarness

@@ -279,11 +279,33 @@ class RunEnvironment:
         for override in overrides:
             values.update(override)
         # These directories belong to this run, rather than the ambient user.
+        # A host run may explicitly inherit the ambient user's home and XDG
+        # directories; temporary locations and the working directory stay
+        # scoped to the invocation in every mode.
+        if self.cfg.exec.mode == "host" and self.cfg.exec.inheritHome:
+            home = os.environ.get("HOME") or str(Path.home())
+            values.update({
+                "HOME": home,
+                "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME")
+                or str(Path(home) / ".config"),
+                "XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME")
+                or str(Path(home) / ".local/share"),
+                "XDG_STATE_HOME": os.environ.get("XDG_STATE_HOME")
+                or str(Path(home) / ".local/state"),
+                "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME")
+                or str(Path(home) / ".cache"),
+            })
+        else:
+            values.update({
+                "HOME": str(self.home),
+                "XDG_CONFIG_HOME": str(self.home / ".config"),
+                "XDG_DATA_HOME": str(self.home / ".local/share"),
+                "XDG_STATE_HOME": str(self.home / ".local/state"),
+                "XDG_CACHE_HOME": str(self.home / ".cache"),
+            })
         values.update({
-            "HOME": str(self.home), "TMPDIR": str(self.tmp), "TMP": str(self.tmp), "TEMP": str(self.tmp),
-            "PWD": str(self.workDirectory), "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "XDG_DATA_HOME": str(self.home / ".local/share"), "XDG_STATE_HOME": str(self.home / ".local/state"),
-            "XDG_CACHE_HOME": str(self.home / ".cache"),
+            "TMPDIR": str(self.tmp), "TMP": str(self.tmp),
+            "TEMP": str(self.tmp), "PWD": str(self.workDirectory),
         })
         return values
 

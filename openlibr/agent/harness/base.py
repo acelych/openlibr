@@ -13,7 +13,11 @@ from ..exec.environment import (
     ExecutionEnvironment,
 )
 from ..exec.process import ProcessRunner
-from ..utils.configuration import AgentConfig
+from ..utils.configuration import (
+    AgentConfig,
+    HarnessConfig,
+    HarnessConfigBuilder,
+)
 from ..utils.context import AgentContext
 from .serializer import ContextSerializer
 
@@ -32,10 +36,17 @@ class Harness(ABC):
     })
     _terminalStates = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
 
+    _lifecycleMethods = (
+        "run", "load", "eject", "_executeWithScope", "tokenUsage",
+    )
+
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        if "run" in cls.__dict__:
-            raise TypeError("Override _executeNative, not the shared run lifecycle")
+        for method in Harness._lifecycleMethods:
+            if method in cls.__dict__:
+                raise TypeError(
+                    f"Override _executeNative, not the shared {method} lifecycle"
+                )
         name = cls.__dict__.get("name", "")
         if not name:
             return
@@ -68,6 +79,12 @@ class Harness(ABC):
         if not isinstance(options, Mapping):
             raise ValueError("Harness options must be a mapping")
 
+    @classmethod
+    @abstractmethod
+    def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
+        """Fill in the harness installation configuration; subclasses must implement."""
+        raise NotImplementedError
+
     def __init__(self, config: AgentConfig) -> None:
         if not isinstance(config, AgentConfig):
             raise TypeError("Harness requires an AgentConfig")
@@ -96,6 +113,13 @@ class Harness(ABC):
     @property
     def cfg(self) -> AgentConfig:
         return self._cfg
+
+    @property
+    def group(self) -> HarnessConfig:
+        return self._cfg.harnesses[self.name]
+
+    def _environment(self) -> dict[str, str]:
+        return {**self._cfg.environment, **self.group.environment}
 
     @property
     def status(self) -> str:
@@ -224,6 +248,13 @@ class Harness(ABC):
                 self._error = "Unsupported features: " + ", ".join(missing)
                 return
             self._executeWithScope()
+            if self.succeeded and "afterTurn" in self.contextStages:
+                try:
+                    self._context.applyAfterTurn()
+                except Exception as error:
+                    self._status = "failed"
+                    prefix = f"{self._error}; " if self._error else ""
+                    self._error = f"{prefix}{type(error).__name__}: {error}"
         finally:
             self._runEnvironment = None
             self._externalCancellation = None

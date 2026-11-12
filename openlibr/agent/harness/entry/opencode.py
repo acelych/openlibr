@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
+from ...utils.configuration import HarnessConfigBuilder
 
 
 class OpenCodeHarness(Harness):
@@ -96,17 +97,57 @@ class OpenCodeHarness(Harness):
             )
         return value
 
+    @classmethod
+    def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
+        configFile = os.environ.get("OPENCODE_CONFIG", "")
+        if configFile:
+            if cfg.configFile() is None:
+                cfg.configFile(str(Path(configFile).expanduser().resolve()))
+        else:
+            base = Path(
+                os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+            ) / "opencode"
+            existing = [
+                path for path in (base / "opencode.json", base / "opencode.jsonc")
+                if path.is_file()
+            ]
+            if len(existing) == 1 and cfg.configFile() is None:
+                cfg.configFile(str(existing[0].expanduser().resolve()))
+        database = os.environ.get("OPENCODE_DB", "")
+        if database:
+            if database != ":memory:":
+                cfg.default(
+                    "database", str(Path(database).expanduser().resolve()),
+                )
+        else:
+            candidate = Path(
+                os.environ.get("XDG_DATA_HOME")
+                or Path.home() / ".local" / "share"
+            ) / "opencode" / "opencode.db"
+            if candidate.is_file():
+                cfg.default(
+                    "database", str(candidate.expanduser().resolve()),
+                )
+
     def __init__(self, config) -> None:
         super().__init__(config)
         options = config.optionsFor(self.name)
-        self._model = self._modelValue(config.harnesses[self.name].model)
-        self._executable = options.get("executable", "opencode")
-        self._configFile = self._pathValue(
+        group = self.group
+        self._model = self._modelValue(group.model)
+        self._executable = group.executable or options.get(
+            "executable", "opencode",
+        )
+        self._configFile = group.configFile or self._pathValue(
             options.get("configFile"), "configFile",
         )
+        self._gateway = group.gateway
         self._permissions = options.get("permissions")
         self._agent = options.get("agent", "build")
         self._promptMode = options.get("promptMode", "append")
+        if self._gateway is not None and self._model is None:
+            raise ValueError(
+                "OpenCode gateway requires a model with provider/model"
+            )
         if self._configFile is not None and not self._configFile.is_file():
             raise FileNotFoundError(self._configFile)
         if (
@@ -120,7 +161,9 @@ class OpenCodeHarness(Harness):
 
     def _requirements(self) -> EnvironmentRequirements:
         options = self._cfg.optionsFor(self.name)
-        configFile = self._pathValue(
+        group = self.group
+        executable = group.executable or options.get("executable", "opencode")
+        configFile = group.configFile or self._pathValue(
             options.get("configFile"), "configFile",
         )
         database = self._pathValue(options.get("database"), "database")
@@ -137,10 +180,10 @@ class OpenCodeHarness(Harness):
             state["alwaysOn"] = alwaysOnFile
         return EnvironmentRequirements(
             workDirectory=self._cfg.paths.workspace,
-            executable=options.get("executable", "opencode"),
+            executable=executable,
             readOnlyPaths=(configFile,) if configFile is not None else (),
             statePaths=state,
-            environment=self._cfg.environment,
+            environment=self._environment(),
         )
 
     def _executeNative(self) -> None:
@@ -149,7 +192,7 @@ class OpenCodeHarness(Harness):
         workspace = self._cfg.paths.workspace
         database = scope.statePath("database")
         environment = scope.environment(
-            self._cfg.environment, self._variables,
+            self._environment(), self._variables,
         )
         environment["PWD"] = str(workspace)
         if self._configFile is not None:
@@ -161,6 +204,40 @@ class OpenCodeHarness(Harness):
             raise ValueError(
                 "OPENCODE_CONFIG_CONTENT must be a native config object"
             )
+        if self._gateway is not None:
+            provider = self._model.split("/", 1)[0]
+            providers = overlay.get("provider")
+            if providers is None:
+                providers = {}
+                overlay["provider"] = providers
+            if not isinstance(providers, dict):
+                raise ValueError("provider must be a native config object")
+            providerConfig = providers.get(provider)
+            if providerConfig is None:
+                providerConfig = {}
+                providers[provider] = providerConfig
+            if not isinstance(providerConfig, dict):
+                raise ValueError(
+                    f"provider.{provider} must be a native config object"
+                )
+            providerOptions = providerConfig.get("options")
+            if providerOptions is None:
+                providerOptions = {}
+                providerConfig["options"] = providerOptions
+            if not isinstance(providerOptions, dict):
+                raise ValueError(
+                    f"provider.{provider}.options must be a native config object"
+                )
+            providerOptions["baseURL"] = self._gateway.baseUrl
+            if self._gateway.apiKeyEnv is not None:
+                apiKey = environment.get(self._gateway.apiKeyEnv)
+                if not apiKey:
+                    raise RuntimeError(
+                        "Missing API key environment variable: "
+                        f"{self._gateway.apiKeyEnv}"
+                    )
+                providerOptions["apiKey"] = apiKey
+                environment.pop(self._gateway.apiKeyEnv, None)
         serialized = self._serializer.serialize(context)
         if self._promptMode == "append":
             alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(
@@ -273,6 +350,8 @@ class OpenCodeHarness(Harness):
         self._artifacts = (
             {"database": database} if database is not None else {}
         )
+        if self._text:
+            context.appendAssistant(self._text)
 
     @staticmethod
     def _decodeEvent(value: object) -> tuple[str, str, str | None, str | None]:

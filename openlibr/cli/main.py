@@ -773,13 +773,13 @@ class ChatInvocation:
         )
         context = self.executor.newContext()
         if self.args.always_on is not None:
-            source = self.args.always_on
+            context.setAlwaysOnText(self.args.always_on, mode="replace")
         else:
             source = self.args.always_on_file
             if source is None:
                 source = self.config.getPath("alwaysOn")
-        if source is not None:
-            context.setAlwaysOn(source, mode="replace")
+            if source is not None:
+                context.setAlwaysOn(source, mode="replace")
         if self.args.session:
             context.setProductSessionID(self.args.session)
         return self._Call(context, self.args.message, uuid4().hex)

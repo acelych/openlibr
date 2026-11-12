@@ -690,18 +690,18 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
     })
     library = config.getPath("library")
     library.mkdir(parents=True, exist_ok=True)
-    expected = {"database": (tmp_path / "sessions" / "opencode.db").resolve()}
+    expected = {"database": str((tmp_path / "sessions" / "opencode.db").resolve())}
     if case == "env-db":
         config.update({"environment": {"opencode": {"OPENCODE_DB": "sessions/custom.db"}}})
-        expected = {"database": (tmp_path / "sessions" / "custom.db").resolve()}
+        expected = {"database": str((tmp_path / "sessions" / "custom.db").resolve())}
     elif case == "env-config":
         native = library / "native.jsonc"
         native.write_text("{}")
         config.update({"environment": {"opencode": {"OPENCODE_CONFIG": str(native)}}})
-        expected = {"configFile": native.resolve()}
+        expected = {"configFile": str(native.resolve())}
     elif case == "always-on":
         config.update({"paths": {"opencodeAlwaysOn": "sessions/library/AGENTS.md"}})
-        expected = {"alwaysOnFile": (library / "AGENTS.md").resolve()}
+        expected = {"alwaysOnFile": str((library / "AGENTS.md").resolve())}
     elif case == "executable":
         executable = library / "bin" / "opencode"
         executable.parent.mkdir(parents=True)
@@ -717,14 +717,20 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
             config, projectDirectory=work, overrides={"model": "fake/model"},
             environmentPolicy=policy,
         )
-        effective = agent.cfg.optionsFor("opencode")
+        options = agent.cfg.optionsFor("opencode")
+        group = agent.cfg.harnesses["opencode"]
         harness = OpenCodeHarness(agent.cfg)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     assert agent.cfg.paths.workspace == work.resolve()
     assert agent.cfg.exec.protectedRoots == (library.resolve(),)
     for name, value in expected.items():
-        assert effective[name] == value
+        if name == "configFile":
+            assert group.configFile == Path(value)
+        elif name == "executable":
+            assert group.executable == value
+        else:
+            assert options[name] == value
     context = AgentContext("protected-opencode", work)
     harness.load(context)
     context.appendUser("message")

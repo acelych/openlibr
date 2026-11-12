@@ -18,15 +18,53 @@ pytestmark = pytest.mark.unit
 
 def test_single_abstract_harness_and_shared_lifecycle():
     assert isabstract(Harness)
-    assert Harness.__abstractmethods__ == {"_executeNative"}
+    assert Harness.__abstractmethods__ == {"_executeNative", "assembleConfig"}
     assert not isabstract(OpenCodeHarness)
     assert not isabstract(NativeHarness)
     assert OpenCodeHarness.run is Harness.run
     assert NativeHarness.run is Harness.run
     with pytest.raises(TypeError, match="Override _executeNative"):
         class Bypass(Harness):
+            @classmethod
+            def assembleConfig(cls, cfg) -> None:
+                return None
+
             def run(self):
                 pass
+
+
+def test_subclasses_may_implement_hooks():
+    class HookHarness(Harness):
+        name = "hook-harness-test"
+
+        @classmethod
+        def assembleConfig(cls, cfg) -> None:
+            return None
+
+        @classmethod
+        def configSchema(cls):
+            return ("value",)
+
+        @classmethod
+        def validateConfig(cls, options):
+            super().validateConfig(options)
+
+        def supports(self, feature):
+            return super().supports(feature)
+
+        def listModels(self):
+            return ["hook-model"]
+
+        def _requirements(self):
+            return super()._requirements()
+
+        def _createSerializer(self):
+            return super()._createSerializer()
+
+        def _executeNative(self):
+            pass
+
+    assert HookHarness.resolve("hook-harness-test") is HookHarness
 
 
 def imports(path):

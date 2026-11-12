@@ -19,6 +19,10 @@ class EchoHarness(Harness):
     contextStages = ("beforeRequest", "afterTurn")
     features = ("alwaysOn", "cancellation", "streaming")
 
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
+
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
@@ -31,12 +35,12 @@ def makeConfig(tmp_path: Path) -> AgentConfig:
     workspace.mkdir(exist_ok=True)
     builder = (
         AgentConfig.builder()
-        .harness("echo-harness-test")
+        .harness.active("echo-harness-test")
         .workspace(workspace)
         .adapter(tmp_path / "adapter")
-        .exec("mode", "host")
-        .exec("tempRoot", tmp_path / "runs")
-        .exec("artifactDirectory", tmp_path / "artifacts")
+        .exec.mode("host")
+        .exec.tempRoot(tmp_path / "runs")
+        .exec.artifactDirectory(tmp_path / "artifacts")
     )
     return builder.build()
 
@@ -52,6 +56,16 @@ def test_registration_resolution_and_unknown_names():
     assert "echo-harness-test" in Harness.names()
     with pytest.raises(KeyError):
         Harness.resolve("missing-harness")
+
+
+def test_base_assemble_config_is_a_noop():
+    builder = AgentConfig.builder().harness.active("echo-harness-test")
+    assert builder.harness.native("keep", "value") is builder
+    before = builder.build().optionsFor("echo-harness-test")
+
+    assert EchoHarness.assembleConfig(builder.harness) is None
+
+    assert builder.build().optionsFor("echo-harness-test") == before
 
 
 def test_load_run_and_repeat_run(tmp_path):
@@ -119,7 +133,7 @@ def test_load_and_run_accept_dropped_old_user_turns(tmp_path):
     context.appendAssistant("second answer")
     context.onEachTurn().turns().exceptLast().dropUserMessages()
 
-    assert first.turnId not in {
+    assert first.turnId in {
         entry.turnId for entry in context._body.entries()
         if entry.role == "user"
     }
@@ -127,6 +141,42 @@ def test_load_and_run_accept_dropped_old_user_turns(tmp_path):
     harness.run(invocationId="drop")
 
     assert harness.succeeded and harness.text == "second"
+    assert first.turnId not in {
+        entry.turnId for entry in context._body.entries()
+        if entry.role == "user"
+    }
+
+
+def test_after_turn_rules_apply_after_a_successful_run(tmp_path):
+    harness = EchoHarness(makeConfig(tmp_path))
+    context = AgentContext("context", tmp_path)
+    for index in range(3):
+        context.appendUser(f"user-{index}")
+        context.appendAssistant(f"answer-{index}")
+    context.onEachTurn().turns().last(1).keep()
+
+    harness.load(context)
+    harness.run(invocationId="retain")
+
+    assert harness.succeeded
+    assert len(context.turns()) == 1
+
+
+def test_after_turn_rules_do_not_apply_after_failure(tmp_path):
+    harness = EchoHarness(makeConfig(tmp_path))
+    context = makeContext(tmp_path)
+    context.appendAssistant("answer")
+    context.onEachTurn().turns().last(0).keep()
+
+    def fail() -> None:
+        raise RuntimeError("native failure")
+
+    harness._executeNative = fail
+    harness.load(context)
+    harness.run(invocationId="failure")
+
+    assert harness.status == "failed"
+    assert len(context.turns()) == 1
 
 
 def test_json_and_yaml_file_resources_serialize_as_text(tmp_path):
@@ -146,8 +196,8 @@ def test_json_and_yaml_file_resources_serialize_as_text(tmp_path):
 
 def test_serializer_builds_always_on_and_openai_messages(tmp_path):
     context = makeContext(tmp_path, "first")
-    context.setAlwaysOn("system rule")
-    context.injectEachTurn("each rule")
+    context.setAlwaysOnText("system rule")
+    context.injectEachTurnText("each rule")
     context.appendAssistant(
         "assistant text", (ToolCall("call-1", "run_command", "{}"),),
     )

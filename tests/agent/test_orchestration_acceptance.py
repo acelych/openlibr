@@ -32,6 +32,10 @@ def _observation(harness, serialized) -> dict:
 
 class AcceptanceEchoHarness(Harness):
     name = "acceptance-echo"
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
     contextStages = ("beforeRequest", "afterTurn")
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
@@ -60,6 +64,10 @@ class AcceptanceEchoHarness(Harness):
 
 class AcceptanceGateHarness(Harness):
     name = "acceptance-gate"
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
     contextStages = ("beforeRequest", "afterTurn")
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
@@ -96,6 +104,10 @@ class AcceptanceInvalidHarness(Harness):
     name = "acceptance-invalid"
 
     @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
+
+    @classmethod
     def validateConfig(cls, options) -> None:
         raise ValueError("acceptance invalid configuration")
 
@@ -116,15 +128,15 @@ def makeConfig(
     workspace.mkdir(parents=True, exist_ok=True)
     builder = AgentConfigBuilder()
     for name in names:
-        builder = builder.harness(name)
+        builder = builder.harness.active(name)
     return (
         builder
-        .harness(active)
+        .harness.active(active)
         .workspace(workspace)
         .adapter(tmp_path / "adapter")
-        .exec("mode", "host")
-        .exec("tempRoot", tmp_path / "runs")
-        .exec("artifactDirectory", tmp_path / "artifacts")
+        .exec.mode("host")
+        .exec.tempRoot(tmp_path / "runs")
+        .exec.artifactDirectory(tmp_path / "artifacts")
     )
 
 
@@ -155,7 +167,7 @@ def test_multiple_contexts_stay_isolated_and_persist_independently(tmp_path):
         (base / "note.md").write_text(f"RESOURCE-{marker}", encoding="utf-8")
         context = agent.newContext(base)
         context.setProductSessionID(f"session-{marker.lower()}")
-        context.setAlwaysOn(f"RULE-{marker}")
+        context.setAlwaysOnText(f"RULE-{marker}")
         context.injectEachTurn(Path("note.md"))
         contexts.append(context)
 
@@ -259,6 +271,7 @@ def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
     )
     agent = Agent(config)
     gate = agent._harness
+    gateCfg = agent.cfg
     gate.started = Event()
     gate.release = Event()
     context = agent.newContext()
@@ -278,6 +291,7 @@ def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
     try:
         with pytest.raises(RuntimeError):
             agent.useHarness("acceptance-echo")
+        assert agent.cfg is gateCfg
         assert agent.cfg.activeHarness == "acceptance-gate"
         assert agent.cfg.revision == revision
         assert agent._harness is gate
@@ -289,15 +303,19 @@ def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
     assert results[0].text == "first"
 
     agent.useHarness("acceptance-echo")
+    assert agent.cfg is not gateCfg
+    assert gateCfg.activeHarness == "acceptance-gate"
     assert agent.cfg.activeHarness == "acceptance-echo"
     assert agent._harness.name == "acceptance-echo"
     assert gate._context is None
     assert agent.run(context, "second").text == "second"
 
     echo = agent._harness
+    echoCfg = agent.cfg
     revision = agent.cfg.revision
     with pytest.raises(ValueError, match="acceptance invalid"):
         agent.useHarness("acceptance-invalid")
+    assert agent.cfg is echoCfg
     assert agent.cfg.activeHarness == "acceptance-echo"
     assert agent.cfg.revision == revision
     assert agent._harness is echo
@@ -308,8 +326,8 @@ def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
 def test_extreme_context_rules_tools_and_after_turn_validation(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     context = agent.newContext()
-    context.setAlwaysOn("SYSTEM RULE")
-    context.injectEachTurn("EACH TURN RULE")
+    context.setAlwaysOnText("SYSTEM RULE")
+    context.injectEachTurnText("EACH TURN RULE")
     context.appendUser("prepare")
     context.appendAssistant("", [ToolCall("call-1", "run_command", "{}")])
     context.appendToolResult("call-1", "TOOL RESULT")
@@ -328,10 +346,11 @@ def test_extreme_context_rules_tools_and_after_turn_validation(tmp_path):
     assert observation["alwaysOnText"] == "SYSTEM RULE\nEACH TURN RULE"
     assert [
         message["role"] for message in observation["messages"]
-    ] == ["assistant", "tool", "assistant", "user"]
-    assert observation["messages"][0]["tool_calls"][0]["id"] == "call-1"
-    assert observation["messages"][1]["tool_call_id"] == "call-1"
+    ] == ["user", "assistant", "tool", "assistant", "user"]
+    assert observation["messages"][1]["tool_calls"][0]["id"] == "call-1"
+    assert observation["messages"][2]["tool_call_id"] == "call-1"
     assert observation["messages"][-1]["content"] == "final question"
+    assert userTexts(context) == ["final question"]
 
 
 def test_missing_tool_result_fails_load_and_run(tmp_path):

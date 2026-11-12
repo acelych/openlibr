@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentConfigBuilder, HarnessConfig
+from openlibr.agent.utils import AgentConfigBuilder, GatewayConfig, HarnessConfig
 
 
 def hostPolicy(
@@ -33,14 +33,19 @@ def nativeBuilder(
     work.mkdir(parents=True, exist_ok=True)
     values = {"baseUrl": "http://127.0.0.1:1/v1", "requestTimeout": 5.0}
     values.update(options)
-    group = HarnessConfig("native", model, values)
+    baseUrl = values.pop("baseUrl", None)
+    apiKeyEnv = values.pop("apiKeyEnv", None)
+    gateway = (
+        GatewayConfig(baseUrl, apiKeyEnv) if baseUrl is not None else None
+    )
+    group = HarnessConfig("native", model, values, gateway=gateway)
     builder = (
         AgentConfigBuilder()
         .workspace(work)
         .adapter(tmp_path / "adapter")
-        .execPolicy(policy or hostPolicy(tmp_path))
-        .group(group)
-        .active("native")
+        .exec.policy(policy or hostPolicy(tmp_path))
+        .harness.group(group)
+        .harness.active("native")
     )
     for key, value in (environment or {}).items():
         builder = builder.environment(key, value)

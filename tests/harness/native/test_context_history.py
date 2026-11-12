@@ -15,7 +15,7 @@ pytestmark = pytest.mark.integration
 
 def test_history_roundtrips_through_the_context_document(tmp_path):
     context = AgentContext("context", tmp_path)
-    context.setAlwaysOn("system")
+    context.setAlwaysOnText("system")
     context.appendUser("first question")
     context.appendAssistant("first answer")
 
@@ -43,14 +43,14 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
         tmp_path, baseUrl=server.url + "/v1",
     ))
     context = AgentContext("context", tmp_path / "work")
-    context.setAlwaysOn("old system")
+    context.setAlwaysOnText("old system")
 
     harness.load(context)
     context.appendUser("first question")
     harness.run(invocationId="first")
     assert harness.succeeded and harness.text == "first answer"
 
-    context.setAlwaysOn("new system")
+    context.setAlwaysOnText("new system")
     harness.load(context)
     context.appendUser("second question")
     harness.run(invocationId="second")
@@ -63,7 +63,7 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
     ]
 
     other = AgentContext("other", tmp_path / "work")
-    other.setAlwaysOn("other system")
+    other.setAlwaysOnText("other system")
     harness.load(other)
     other.appendUser("third question")
     harness.run(invocationId="third")
@@ -71,6 +71,32 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
     assert server.requests[2]["body"]["messages"] == [
         {"role": "system", "content": "other system"},
         {"role": "user", "content": "third question"},
+    ]
+
+
+def test_after_turn_rules_apply_after_a_successful_native_run(
+    tmp_path, modelServer,
+):
+    def respond(body, server):
+        return 200, completion("answer")
+
+    server = modelServer(respond)
+    harness = NativeHarness(nativeConfig(
+        tmp_path, baseUrl=server.url + "/v1",
+    ))
+    context = AgentContext("context", tmp_path / "work")
+    context.appendUser("old question")
+    context.appendAssistant("old answer")
+    context.onEachTurn().turns().last(1).keep()
+
+    harness.load(context)
+    context.appendUser("new question")
+    harness.run(invocationId="retain")
+
+    assert harness.succeeded and harness.text == "answer"
+    assert len(context.turns()) == 1
+    assert [entry.role for entry in context._body.entries()] == [
+        "user", "assistant",
     ]
 
 

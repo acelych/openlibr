@@ -24,6 +24,10 @@ FEATURES = {
 
 class ProbeHarness(Harness):
     name = "probe"
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
     features = tuple(FEATURES)
 
     def __init__(self, config):
@@ -55,7 +59,7 @@ def config(tmp_path, **policy):
 def context(tmp_path, *alwaysOn):
     value = AgentContext("probe-context", tmp_path / "work")
     for item in alwaysOn:
-        value.setAlwaysOn(item)
+        value.setAlwaysOnText(item)
     return value
 
 

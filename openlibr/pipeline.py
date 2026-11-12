@@ -13,6 +13,7 @@ from openlibr.agent import (
     Agent,
     AgentConfigBuilder,
     EnvironmentPolicy,
+    GatewayConfig,
     HarnessConfig,
     PathBinding,
 )
@@ -129,7 +130,7 @@ def createExecutor(
         workspace = Path.cwd()
     workspace = Path(workspace).expanduser().resolve()
 
-    environment = {**snapshot.getEnvironment(selected), **overrideEnvironment}
+    environment = {**snapshot.toDict()["environment"].get("common", {})}
     policy = (
         environmentPolicy if environmentPolicy is not None
         else environmentPolicyFromConfig(snapshot)
@@ -141,13 +142,13 @@ def createExecutor(
         AgentConfigBuilder()
         .workspace(workspace)
         .adapter(snapshot.configDirectory / "agent")
-        .execPolicy(policy)
     )
+    builder.exec.policy(policy)
     for key, value in environment.items():
         builder = builder.environment(key, value)
     for group in harnesses.values():
-        builder = builder.group(group)
-    builder = builder.active(selected)
+        builder.harness.group(group)
+    builder.harness.active(selected)
     return Agent(builder)
 
 
@@ -156,33 +157,106 @@ def _harnessGroups(
     overrideEnvironment: dict,
 ) -> dict[str, HarnessConfig]:
     """Translate each application harness group without interpreting options."""
+    document = config.toDict()
+    environments = document["environment"]
     groups: dict[str, HarnessConfig] = {}
-    for name, raw in config.toDict()["harnesses"].items():
+    for name, raw in document["harnesses"].items():
         settings = deepcopy(raw)
-        environment = config.getEnvironment(name)
+        model = settings.get("model")
+        environment = dict(environments.get(name, {}))
         if name == selected:
             environment = {**environment, **overrideEnvironment}
-        model = settings.get("model")
+
+        executable = settings.get("executable")
+        configFile = settings.get("configFile")
+        gateway = _gatewayValue(settings.get("gateway"))
         options = {
             key: value for key, value in settings.items()
-            if key not in {"model", "environment", "workDirectory"}
+            if key not in {
+                "model", "environment", "workDirectory",
+                "executable", "configFile", "gateway",
+            }
         }
         if name == "opencode":
-            nativeConfig, database = openCodeNativePaths(config, environment, name)
+            pathEnvironment = {**environments.get("common", {}), **environment}
+            nativeConfig, database = openCodeNativePaths(
+                config, pathEnvironment, name,
+            )
+            configFile = nativeConfig
             options.update({
-                "configFile": nativeConfig,
                 "database": database,
                 "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
             })
+        if name == "native":
+            options.pop("baseUrl", None)
+            options.pop("apiKeyEnv", None)
+
         if name == selected:
             if "model" in overrides:
                 model = overrides["model"]
+            if "executable" in overrides:
+                executable = overrides["executable"]
+            if "configFile" in overrides:
+                configFile = overrides["configFile"]
+            if "gateway" in overrides:
+                gateway = _gatewayValue(overrides["gateway"])
             for key, value in overrides.items():
-                if key in {"model", "environment", "workDirectory"}:
+                if key in {
+                    "model", "environment", "workDirectory",
+                    "executable", "configFile", "gateway",
+                    "baseUrl", "apiKeyEnv",
+                }:
                     continue
                 options[key] = value
-        groups[name] = HarnessConfig(name, model, options)
+
+        if gateway is None and name == "native":
+            baseUrl = settings.get("baseUrl")
+            apiKeyEnv = settings.get("apiKeyEnv")
+            if name == selected:
+                baseUrl = overrides.get("baseUrl", baseUrl)
+                apiKeyEnv = overrides.get("apiKeyEnv", apiKeyEnv)
+            if baseUrl is not None:
+                gateway = GatewayConfig(baseUrl, apiKeyEnv)
+
+        groups[name] = HarnessConfig(
+            name, model,
+            {key: _optionValue(value) for key, value in options.items()},
+            executable=executable,
+            gateway=gateway,
+            configFile=configFile,
+            environment=environment,
+        )
     return groups
+
+
+def _gatewayValue(value):
+    """Accept a configured gateway object or a bare base URL string."""
+    if value is None:
+        return None
+    if isinstance(value, GatewayConfig):
+        return value
+    if isinstance(value, str):
+        return GatewayConfig(value)
+    if not isinstance(value, dict):
+        raise ValueError("gateway must be an object or URL string")
+    unknown = set(value) - {"baseUrl", "apiKeyEnv"}
+    if unknown:
+        raise ValueError(f"Unknown gateway keys: {sorted(unknown)}")
+    baseUrl = value.get("baseUrl")
+    if baseUrl is None:
+        raise ValueError("gateway.baseUrl is required")
+    return GatewayConfig(baseUrl, value.get("apiKeyEnv"))
+
+
+def _optionValue(value):
+    """Convert configuration paths into the JSON values harness options accept."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, list):
+        return [_optionValue(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _optionValue(item) for key, item in value.items()}
+    return value
 
 
 def _dependencyPackagePaths() -> tuple[Path, ...]:

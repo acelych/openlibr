@@ -8,7 +8,14 @@ import pytest
 
 from openlibr.agent.exec import EnvironmentPolicy, ProcessExecution
 from openlibr.agent.harness.entry import OpenCodeHarness
-from openlibr.agent.utils import AgentConfig, AgentContext, HarnessConfig, PathConfig
+from openlibr.agent.utils import (
+    AgentConfig,
+    AgentConfigBuilder,
+    AgentContext,
+    GatewayConfig,
+    HarnessConfig,
+    PathConfig,
+)
 
 
 pytestmark = pytest.mark.integration
@@ -66,9 +73,194 @@ def config(tmp_path, *, persistent=True, environment=None, **options):
     )
 
 
+def groupConfig(tmp_path, *, model=None, options=None, **settings):
+    work = tmp_path / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    options = {"executable": sys.executable, **(options or {})}
+    return AgentConfig(
+        PathConfig(work, tmp_path / "adapter"),
+        {},
+        executionPolicy(tmp_path),
+        "opencode",
+        {"opencode": HarnessConfig("opencode", model, options, **settings)},
+    )
+
+
+def assembledOpenCodeConfig(tmp_path, monkeypatch, *, environment=None):
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    for key, value in (environment or {}).items():
+        monkeypatch.setenv(key, value)
+    builder = AgentConfigBuilder().harness.active("opencode")
+    OpenCodeHarness.assembleConfig(builder.harness)
+    return builder.build()
+
+
+def test_assemble_config_skips_absent_environment_files(tmp_path, monkeypatch):
+    config = assembledOpenCodeConfig(tmp_path, monkeypatch)
+    options = config.optionsFor("opencode")
+
+    assert config.harnesses["opencode"].configFile is None
+    assert "database" not in options
+
+
+def test_assemble_config_uses_the_only_xdg_native_config(tmp_path, monkeypatch):
+    base = tmp_path / "config" / "opencode"
+    base.mkdir(parents=True)
+    configFile = base / "opencode.json"
+    configFile.write_text("{}", encoding="utf-8")
+
+    config = assembledOpenCodeConfig(tmp_path, monkeypatch)
+
+    assert config.harnesses["opencode"].configFile == configFile.resolve()
+
+
+def test_assemble_config_skips_ambiguous_xdg_native_configs(
+    tmp_path, monkeypatch,
+):
+    base = tmp_path / "config" / "opencode"
+    base.mkdir(parents=True)
+    (base / "opencode.json").write_text("{}", encoding="utf-8")
+    (base / "opencode.jsonc").write_text("{}", encoding="utf-8")
+
+    config = assembledOpenCodeConfig(tmp_path, monkeypatch)
+
+    assert config.harnesses["opencode"].configFile is None
+
+
+def test_assemble_config_environment_overrides_xdg_defaults(
+    tmp_path, monkeypatch,
+):
+    base = tmp_path / "config" / "opencode"
+    base.mkdir(parents=True)
+    (base / "opencode.json").write_text("{}", encoding="utf-8")
+    data = tmp_path / "data" / "opencode"
+    data.mkdir(parents=True)
+    (data / "opencode.db").write_text("", encoding="utf-8")
+    configFile = tmp_path / "custom.json"
+    configFile.write_text("{}", encoding="utf-8")
+    database = tmp_path / "custom.db"
+
+    config = assembledOpenCodeConfig(
+        tmp_path,
+        monkeypatch,
+        environment={
+            "OPENCODE_CONFIG": str(configFile),
+            "OPENCODE_DB": str(database),
+        },
+    )
+
+    assert config.harnesses["opencode"].configFile == configFile.resolve()
+    assert config.optionsFor("opencode")["database"] == str(database.resolve())
+
+
+def test_assemble_config_skips_the_memory_database(tmp_path, monkeypatch):
+    data = tmp_path / "data" / "opencode"
+    data.mkdir(parents=True)
+    (data / "opencode.db").write_text("", encoding="utf-8")
+
+    config = assembledOpenCodeConfig(
+        tmp_path, monkeypatch, environment={"OPENCODE_DB": ":memory:"},
+    )
+
+    assert "database" not in config.optionsFor("opencode")
+
+
+def test_assemble_config_uses_the_default_xdg_database(tmp_path, monkeypatch):
+    data = tmp_path / "data" / "opencode"
+    data.mkdir(parents=True)
+    database = data / "opencode.db"
+    database.write_text("", encoding="utf-8")
+
+    config = assembledOpenCodeConfig(tmp_path, monkeypatch)
+
+    assert config.optionsFor("opencode")["database"] == str(database.resolve())
+
+
+def test_assemble_config_keeps_an_explicit_config_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    base = tmp_path / "config" / "opencode"
+    base.mkdir(parents=True)
+    (base / "opencode.json").write_text("{}", encoding="utf-8")
+    explicit = tmp_path / "explicit.json"
+    explicit.write_text("{}", encoding="utf-8")
+
+    builder = (
+        AgentConfigBuilder()
+        .harness.active("opencode")
+        .harness.configFile(str(explicit))
+    )
+    OpenCodeHarness.assembleConfig(builder.harness)
+
+    assert builder.harness.configFile() == explicit.resolve()
+
+
+def test_fixed_executable_and_config_file_win_over_legacy_options(tmp_path):
+    fixedFile = tmp_path / "fixed.jsonc"
+    fixedFile.write_text("{}", encoding="utf-8")
+    legacyFile = tmp_path / "legacy.json"
+    legacyFile.write_text("{}", encoding="utf-8")
+    instance = OpenCodeHarness(groupConfig(
+        tmp_path,
+        options={
+            "executable": "/legacy/opencode",
+            "configFile": str(legacyFile),
+        },
+        executable=sys.executable,
+        configFile=str(fixedFile),
+    ))
+    runner = FakeRunner()
+    runner.events = [{"type": "text", "part": {"text": "reply"}}]
+    instance._runner = runner
+    run(instance, loadedContext(tmp_path))
+
+    assert instance.succeeded
+    assert runner.calls[0]["command"] == [sys.executable, "--version"]
+    main = runner.mainCalls[0]
+    assert main["command"][0] == sys.executable
+    assert main["environment"]["OPENCODE_CONFIG"] == str(fixedFile.resolve())
+
+
+def test_gateway_overlay_injects_provider_and_removes_the_api_key(tmp_path):
+    instance = OpenCodeHarness(groupConfig(
+        tmp_path,
+        model="vendor/model",
+        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+    ))
+    runner = FakeRunner()
+    runner.events = [{"type": "text", "part": {"text": "reply"}}]
+    instance._runner = runner
+    run(
+        instance, loadedContext(tmp_path),
+        environment={"TEST_API_KEY": "secret"},
+    )
+
+    assert instance.succeeded
+    environment = runner.mainCalls[0]["environment"]
+    overlay = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
+    assert overlay["provider"]["vendor"]["options"] == {
+        "baseURL": "http://127.0.0.1:9/v1",
+        "apiKey": "secret",
+    }
+    assert "TEST_API_KEY" not in environment
+
+
+def test_gateway_without_a_model_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="requires a model"):
+        OpenCodeHarness(groupConfig(
+            tmp_path,
+            gateway=GatewayConfig("http://127.0.0.1:9/v1"),
+        ))
+
+
 def loadedContext(tmp_path, text="Context", session=None):
     context = AgentContext("opencode-context", tmp_path / "work")
-    context.setAlwaysOn(text)
+    context.setAlwaysOnText(text)
     if session is not None:
         context.setProductSessionID(session)
     return context
@@ -79,6 +271,13 @@ def run(harness, context, message="message", **options):
     context.appendUser(message)
     harness.run(invocationId="current", **options)
     return harness
+
+
+def bodyEntries(context):
+    return [
+        entry for entry in context._body.entries()
+        if entry.section == "body"
+    ]
 
 
 def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
@@ -125,6 +324,33 @@ def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
     assert "--agent" not in main["command"]
     assert main["command"][:3] == [sys.executable, "run", "--format"]
     assert not Path(captured["overlay"]["instructions"][-1]).exists()
+
+
+def test_host_mode_without_options_uses_native_defaults(tmp_path):
+    instance = OpenCodeHarness(config(tmp_path))
+    assert instance._execution.requirements.statePaths == {}
+    runner = FakeRunner()
+    runner.events = [
+        {"type": "text", "sessionID": "ses_native", "part": {"text": "reply"}},
+    ]
+    instance._runner = runner
+    captured = {}
+
+    def onMain(options):
+        captured["environment"] = dict(options["environment"])
+
+    runner.onMain = onMain
+    context = loadedContext(tmp_path)
+    run(instance, context)
+
+    assert instance.succeeded and instance.text == "reply"
+    assert instance.artifacts == {}
+    environment = captured["environment"]
+    assert "OPENCODE_CONFIG" not in environment
+    assert "OPENCODE_DB" not in environment
+    overlay = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
+    assert "permission" not in overlay
+    assert context.productSessionID == "ses_native"
 
 
 def test_replace_overlay_uses_the_explicit_native_agent_slot(tmp_path):
@@ -228,6 +454,71 @@ def test_session_resume_uses_context_and_writes_back_the_new_session(tmp_path):
     assert runner.mainCalls[0]["environment"]["CALL_VALUE"] == "value"
     assert observed == [("text", "reply")]
     assert context.productSessionID == "ses_example"
+
+
+def test_successful_run_writes_the_final_assistant_text_back(tmp_path):
+    instance = OpenCodeHarness(config(tmp_path))
+    runner = FakeRunner()
+    runner.events = [
+        {"type": "text", "part": {"text": "first"}},
+        {"type": "text", "part": {"text": "second"}},
+    ]
+    instance._runner = runner
+    context = loadedContext(tmp_path)
+    run(instance, context)
+
+    assert instance.succeeded and instance.text == "first\nsecond"
+    entries = bodyEntries(context)
+    assert [entry.role for entry in entries] == ["user", "assistant"]
+    assert entries[-1].content == "first\nsecond"
+
+
+def test_each_run_appends_one_assistant_entry_to_the_same_context(tmp_path):
+    instance = OpenCodeHarness(config(tmp_path))
+    runner = FakeRunner()
+    runner.events = [{"type": "text", "part": {"text": "first reply"}}]
+    instance._runner = runner
+    context = loadedContext(tmp_path)
+    run(instance, context)
+
+    runner.events = [{"type": "text", "part": {"text": "second reply"}}]
+    run(instance, context, message="next message")
+
+    entries = bodyEntries(context)
+    assert [entry.role for entry in entries] == [
+        "user", "assistant", "user", "assistant",
+    ]
+    assert [entry.content for entry in entries] == [
+        "message", "first reply", "next message", "second reply",
+    ]
+
+
+def test_failed_run_without_text_appends_no_assistant_entry(tmp_path):
+    instance = OpenCodeHarness(config(tmp_path))
+    runner = FakeRunner()
+    instance._runner = runner
+    context = loadedContext(tmp_path)
+    run(instance, context)
+
+    assert instance.status == "failed"
+    assert [entry.role for entry in bodyEntries(context)] == ["user"]
+
+
+def test_failed_run_with_partial_text_keeps_the_assistant_entry(tmp_path):
+    instance = OpenCodeHarness(config(tmp_path))
+    runner = FakeRunner()
+    runner.events = [{"type": "text", "part": {"text": "partial"}}]
+    runner.mainResponse = ProcessExecution(
+        "exited", 3, error="Process exited with code 3",
+    )
+    instance._runner = runner
+    context = loadedContext(tmp_path)
+    run(instance, context)
+
+    assert instance.status == "failed"
+    entries = bodyEntries(context)
+    assert [entry.role for entry in entries] == ["user", "assistant"]
+    assert entries[-1].content == "partial"
 
 
 def test_session_resume_requires_persistence_and_a_native_id(tmp_path):

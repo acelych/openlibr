@@ -31,6 +31,16 @@
 - `state.json` 同时是运行观测快照和完整 workflow checkpoint：同一请求的重试恢复 activity、action、当前任务、队列、已查与标记理由、阶段权限和回执；checkpoint 的 knowledge 是最近确认持久化的三份原始 JSONL，controller.reservedResourceIds 保存完整非 live 预留集合（历史已记录及本轮未提交删除），运行中外部改写不能成为新基线。顶层 checkpointDigest 检测断损或外部编辑；不同请求、材料内容变化或外部修改的 checkpoint 不覆盖、不自动抹掉。安装失败或安装后的 checkpoint 发布失败后本进程 faulted，只有重试恢复才继续；安装前 journal 失败回滚当前提交。
 - 所有纯 checkpoint 写点（confirmStateEnd、advanceState、prepareFinalize、recordCommit 及其他元数据变更）只写 checkpoint，不安装知识；持久化失败恢复到写前内存状态并报错，不保留半成功结果。只有知识安装失败或安装后的 checkpoint 发布失败才进入 faulted。checkpoint 写入以同目录临时文件原子替换 state.json，只有替换成功后才算发布成功，不得先报成功再以发布失败假报；该原子性只承诺单个 state.json，不扩大到三 JSONL 跨文件事务或恰好一次。
 
+## API 设计哲学
+
+配置 API 以链式对象构造为目标，详见 [AGENT 2.5.0](docs/AGENT.md#250-api-设计哲学)。
+
+- 链式构造、一切皆对象：root `AgentConfigBuilder` 只展开 `paths`、`environment`、`exec`、`harness` 与 `validate()`／`build()`，字段只属于所属对象；`workspace` 是 `paths.workspace`。
+- builder 链式末梢方法名与最终值对象字段同名；单字词字段用原词，多词字段用 snake_case，偏正／动宾及双字词动作用小驼峰方法。
+- `AgentConfigBuilder(source)` 复制整套配置；派生 builder 可覆盖任意对象／字段，高级对象的显式值覆盖低级默认与来源。
+- builder 返回 builder、builder 复用 builder；切换 harness、workspace 或 gateway 时派生新 builder 并重新 `build()`。`AgentConfig` 是不可变快照，`build()` 是静态与动态配置的边界。
+- 禁止 `active`、`harnesses` 多组、`useHarness`、`withActiveHarness`、`group` 等把“选组”和“配置字段”混在一起的入口。
+
 ## 修改约定
 
 - 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 pipeline，实际隔离由 exec 落实。复用现有 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／Config 等类型；不因多个调用点就新建根目录工具模块、通用 Command 基类／框架、命令注册表、执行框架或平行包装类型，也不给领域对象添加临时展示属性。类型别名随使用它的核心接口定义，不包装成工具类。

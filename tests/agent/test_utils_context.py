@@ -29,7 +29,8 @@ def test_always_on_replace_and_append(tmp_path):
     system.write_text("system body", encoding="utf-8")
     context = AgentContext("context", tmp_path)
 
-    assert context.setAlwaysOn([system, "literal guidance"]) is context
+    assert context.setAlwaysOn(system) is context
+    context.setAlwaysOnText("literal guidance", mode="append")
 
     entries = entriesOf(context)
     assert [entry["section"] for entry in entries] == ["alwaysOn", "alwaysOn"]
@@ -42,39 +43,42 @@ def test_always_on_replace_and_append(tmp_path):
         for resource in context.toDocument()["resources"]["resources"]
     }
 
-    context.setAlwaysOn("extra", mode="append")
+    context.setAlwaysOnText("extra", mode="append")
     assert len(entriesOf(context)) == 3
 
-    context.setAlwaysOn("only", mode="replace")
+    context.setAlwaysOnText("only", mode="replace")
     entries = entriesOf(context)
     assert len(entries) == 1
     assert entries[0]["content"] == {"type": "text", "text": "only"}
 
     context.setAlwaysOn(str(system), mode="replace")
-    assert entriesOf(context)[0]["content"] == {
-        "type": "text", "text": str(system),
-    }
+    assert entriesOf(context)[0]["content"]["type"] == "resource"
+    assert context._resources.materialize(
+        context._body.entries()[0].content.id
+    ) == "system body"
 
 
-def test_string_sources_are_literal_text_and_paths_read_files(tmp_path):
+def test_string_sources_are_paths_and_text_methods_are_literal(tmp_path):
     path = tmp_path / "system.md"
     path.write_text("file body", encoding="utf-8")
     context = AgentContext("context", tmp_path)
 
     context.setAlwaysOn("system.md")
-    textEntry = context._body.entries()[0]
-    assert textEntry.content == "system.md"
-    assert entriesOf(context)[0]["content"] == {
-        "type": "text", "text": "system.md",
-    }
-
-    context.setAlwaysOn(Path("system.md"))
     fileEntry = context._body.entries()[0]
     assert isinstance(fileEntry.content, ResourceRef)
     assert context._resources.materialize(fileEntry.content.id) == "file body"
 
+    context.setAlwaysOnText("literal text")
+    textEntry = context._body.entries()[0]
+    assert textEntry.content == "literal text"
+    assert entriesOf(context)[0]["content"] == {
+        "type": "text", "text": "literal text",
+    }
+
     with pytest.raises(ValueError):
         context.setAlwaysOn("")
+    with pytest.raises(ValueError):
+        context.setAlwaysOnText("")
     with pytest.raises(TypeError):
         context.setAlwaysOn(123)
     with pytest.raises(TypeError):
@@ -83,7 +87,7 @@ def test_string_sources_are_literal_text_and_paths_read_files(tmp_path):
 
 def test_inject_each_turn_is_kept_separate(tmp_path):
     context = AgentContext("context", tmp_path)
-    assert context.injectEachTurn("always before each turn") is context
+    assert context.injectEachTurnText("always before each turn") is context
 
     document = context.toDocument()
     assert document["body"]["entries"] == []
@@ -150,6 +154,11 @@ def test_retain_turns_and_drop_older_user_messages(tmp_path):
     retained.onEachTurn().turns().last(1).keep()
 
     remaining = entriesOf(retained)
+    assert {entry["turnId"] for entry in remaining} == {
+        first.turnId, second.turnId,
+    }
+    retained.applyAfterTurn()
+    remaining = entriesOf(retained)
     assert {entry["turnId"] for entry in remaining} == {second.turnId}
     assert first.turnId not in {entry["turnId"] for entry in remaining}
     assert retained.toDocument()["body"]["retainRule"] == {
@@ -164,6 +173,12 @@ def test_retain_turns_and_drop_older_user_messages(tmp_path):
 
     dropped.onEachTurn().turns().exceptLast().dropUserMessages()
 
+    remaining = entriesOf(dropped)
+    userEntries = [entry for entry in remaining if entry["role"] == "user"]
+    assert [entry["turnId"] for entry in userEntries] == [
+        first.turnId, second.turnId,
+    ]
+    dropped.applyAfterTurn()
     remaining = entriesOf(dropped)
     userEntries = [entry for entry in remaining if entry["role"] == "user"]
     assert [entry["turnId"] for entry in userEntries] == [second.turnId]
@@ -182,6 +197,7 @@ def test_validate_keeps_entries_whose_user_message_was_dropped(tmp_path):
     context.appendAssistant("second answer")
 
     context.onEachTurn().turns().exceptLast().dropUserMessages()
+    context.applyAfterTurn()
 
     remaining = entriesOf(context)
     assert first.turnId not in {
@@ -401,6 +417,32 @@ def test_add_file_optional_missing_and_revision_hint(tmp_path):
         manager.addFile(path, revisionHint="0" * 64, required=False)
 
 
+def test_resource_validation_rereads_file_content_and_refresh_recovers(tmp_path):
+    path = tmp_path / "source.md"
+    path.write_text("original", encoding="utf-8")
+    manager = ResourceManager()
+    reference = manager.addFile(path)
+    manager.materialize(reference.id)
+    manager.validate()
+
+    path.write_text("modified", encoding="utf-8")
+    with pytest.raises(ValueError, match="digest"):
+        manager.validate()
+
+    manager.refresh(reference.id)
+    manager.validate()
+    assert reference.digest == hashlib.sha256(b"modified").hexdigest()
+
+
+def test_inline_resource_validation_compares_in_memory_data():
+    manager = ResourceManager()
+    reference = manager.addText("value")
+    manager.validate()
+    reference._data = b"changed"
+    with pytest.raises(ValueError, match="digest"):
+        manager.validate()
+
+
 def test_file_load_mode_validation_rejects_invalid_ranges(tmp_path):
     path = tmp_path / "source.md"
     path.write_text("body", encoding="utf-8")
@@ -411,6 +453,22 @@ def test_file_load_mode_validation_rejects_invalid_ranges(tmp_path):
             manager.addFile(path, loadMode=mode)
     with pytest.raises(ValueError):
         manager.addFile(path, required="yes")
+
+
+def test_entry_rejects_unknown_sections_and_roles(tmp_path):
+    with pytest.raises(ValueError, match="section"):
+        Entry("entry-1", None, "elsewhere", "user", "text")
+    with pytest.raises(ValueError, match="role"):
+        Entry("entry-2", None, "body", "developer", "text")
+
+
+def test_serializer_rejects_unsupported_entries_before_provider(tmp_path):
+    context = AgentContext("context", tmp_path)
+    entry = context.appendUser("text")
+    entry._role = "developer"
+
+    with pytest.raises(ValueError, match="Unsupported context entry"):
+        ContextSerializer().serialize(context)
 
 
 def test_serializer_renders_reference_as_location_without_body(tmp_path):

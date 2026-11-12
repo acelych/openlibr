@@ -84,9 +84,11 @@ def test_context_stages_gate_after_turn_rules_by_harness(tmp_path):
     context.appendUser("one")
     context.appendAssistant("answer")
     context.onEachTurn().turns().last(1).keep()
+    before = [entry.toDocument() for entry in context._body.entries()]
 
     with pytest.raises(ValueError, match="afterTurn"):
         OpenCodeHarness(opencode(tmp_path)).load(context)
+    assert [entry.toDocument() for entry in context._body.entries()] == before
 
     harness = NativeHarness(native(tmp_path))
     harness.load(context)
@@ -177,9 +179,19 @@ def test_native_api_key_environment_may_be_null(tmp_path):
     assert harness._apiKeyEnv is None
 
 
-@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True, "10"])
-def test_native_request_timeout_is_finite_and_positive(tmp_path, value):
-    with pytest.raises(ValueError, match="requestTimeout"):
+@pytest.mark.parametrize(
+    "value,message",
+    [
+        (0, "requestTimeout"),
+        (-1, "requestTimeout"),
+        (float("nan"), "finite"),
+        (float("inf"), "finite"),
+        (True, "requestTimeout"),
+        ("10", "requestTimeout"),
+    ],
+)
+def test_native_request_timeout_is_finite_and_positive(tmp_path, value, message):
+    with pytest.raises(ValueError, match=message):
         NativeHarness(native(tmp_path, requestTimeout=value))
 
 

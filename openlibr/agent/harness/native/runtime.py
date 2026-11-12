@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
+from ...utils.configuration import HarnessConfigBuilder
 from ...utils.context import ToolCall
 from .model import NativeProtocol
 from .tools import NativeTools
@@ -48,12 +49,17 @@ class NativeHarness(Harness):
         return cls._options
 
     @classmethod
+    def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
+        return None
+
+    @classmethod
     def validateConfig(cls, options) -> None:
         super().validateConfig(options)
         unknown = set(options) - set(cls._options)
         if unknown:
             raise ValueError(f"Unknown native option: {sorted(unknown)[0]}")
-        cls._baseUrlValue(options.get("baseUrl"))
+        if "baseUrl" in options:
+            cls._baseUrlValue(options.get("baseUrl"))
         apiKeyEnv = options.get("apiKeyEnv")
         if apiKeyEnv is not None and (
             not isinstance(apiKeyEnv, str)
@@ -123,10 +129,15 @@ class NativeHarness(Harness):
     def __init__(self, config) -> None:
         super().__init__(config)
         options = config.optionsFor(self.name)
-        self._model = self._modelValue(config.harnesses[self.name].model)
-        self._baseUrl = self._baseUrlValue(options.get("baseUrl"))
+        group = self.group
+        gateway = group.gateway
+        self._model = self._modelValue(group.model)
+        baseUrl = gateway.baseUrl if gateway is not None else options.get("baseUrl")
+        self._baseUrl = self._baseUrlValue(baseUrl)
         self._endpoint = self._baseUrl + "/chat/completions"
-        apiKeyEnv = options.get("apiKeyEnv")
+        apiKeyEnv = (
+            gateway.apiKeyEnv if gateway is not None else options.get("apiKeyEnv")
+        )
         self._apiKeyEnv = apiKeyEnv if apiKeyEnv is not None else None
         self._requestTimeout = self._timeoutValue(
             options.get("requestTimeout", 60.0)
@@ -189,7 +200,7 @@ class NativeHarness(Harness):
             workDirectory=self._cfg.paths.workspace,
             executable=sys.executable,
             readOnlyPaths=self._pythonResources(),
-            environment=self._cfg.environment,
+            environment=self._environment(),
         )
 
     def _executeNative(self) -> None:
@@ -263,7 +274,7 @@ class NativeHarness(Harness):
     def _request(self, messages: list[dict]):
         scope = self._runEnvironment
         environment = scope.environment(
-            self._cfg.environment, self._variables,
+            self._environment(), self._variables,
         )
         apiKey = None
         if self._apiKeyEnv is not None:
@@ -353,7 +364,7 @@ class NativeHarness(Harness):
                 "error", error=message,
             )
         scope = self._runEnvironment
-        environment = scope.environment(self._cfg.environment, self._variables)
+        environment = scope.environment(self._environment(), self._variables)
         if self._apiKeyEnv is not None:
             environment.pop(self._apiKeyEnv, None)
         process = self._runner.run(

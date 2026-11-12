@@ -27,10 +27,11 @@ def test_always_on_replace_and_append_keep_body_order(tmp_path):
     context = AgentContext("context", tmp_path)
     first = context.appendUser("first")
     assistant = context.appendAssistant("answer")
-    context.injectEachTurn("each turn")
+    context.injectEachTurnText("each turn")
 
-    context.setAlwaysOn(["rule one", "rule two"])
-    context.setAlwaysOn("rule three", mode="append")
+    context.setAlwaysOnText("rule one")
+    context.setAlwaysOnText("rule two", mode="append")
+    context.setAlwaysOnText("rule three", mode="append")
 
     entries = entriesOf(context)
     assert [entry["content"]["text"] for entry in entries[:3]] == [
@@ -40,7 +41,7 @@ def test_always_on_replace_and_append_keep_body_order(tmp_path):
     assert [entry["id"] for entry in entries[3:]] == [first.id, assistant.id]
     assert len(eachTurnOf(context)) == 1
 
-    context.setAlwaysOn("only rule", mode="replace")
+    context.setAlwaysOnText("only rule", mode="replace")
 
     entries = entriesOf(context)
     assert [entry["role"] for entry in entries] == ["system", "user", "assistant"]
@@ -50,19 +51,20 @@ def test_always_on_replace_and_append_keep_body_order(tmp_path):
     assert len(eachTurnOf(context)) == 1
 
     with pytest.raises(ValueError):
-        context.setAlwaysOn("rule", mode="invalid")
+        context.setAlwaysOnText("rule", mode="invalid")
     with pytest.raises(ValueError):
-        context.setAlwaysOn("")
+        context.setAlwaysOnText("")
     with pytest.raises(TypeError):
         context.setAlwaysOn([object()])
 
 
-def test_inject_each_turn_accepts_paths_and_text_outside_the_body(tmp_path):
+def test_inject_each_turn_accepts_files_and_text_outside_the_body(tmp_path):
     guidance = tmp_path / "guidance.md"
     guidance.write_text("from file", encoding="utf-8")
     context = AgentContext("context", tmp_path)
 
-    context.injectEachTurn([Path("guidance.md"), "literal"])
+    context.injectEachTurn(Path("guidance.md"))
+    context.injectEachTurnText("literal")
     entries = context._body.eachTurnEntries()
 
     assert [entry.section for entry in entries] == ["eachTurn", "eachTurn"]
@@ -86,16 +88,16 @@ def test_inject_each_turn_accepts_paths_and_text_outside_the_body(tmp_path):
     assert entries[0].content.id in resourceIds
 
 
-def test_paths_are_relative_to_base_while_strings_are_literal_text(tmp_path):
+def test_sources_are_paths_relative_to_base(tmp_path):
     nested = tmp_path / "docs"
     nested.mkdir()
     (nested / "policy.md").write_text("policy body", encoding="utf-8")
     context = AgentContext("context", tmp_path)
 
     context.setAlwaysOn("docs/policy.md")
-    textEntry = context._body.entries()[0]
-    assert textEntry.content == "docs/policy.md"
-    assert not isinstance(textEntry.content, ResourceRef)
+    fileEntry = context._body.entries()[0]
+    assert isinstance(fileEntry.content, ResourceRef)
+    assert context._resources.materialize(fileEntry.content.id) == "policy body"
 
     fileEntry = context.insertFile(Path("docs/policy.md"))
 
@@ -155,8 +157,8 @@ def test_entry_editing_keeps_stable_ids_and_rejects_identity_changes(tmp_path):
 
 def test_retention_rules_prune_turns_and_keep_non_turn_entries(tmp_path):
     context = AgentContext("retain", tmp_path)
-    context.setAlwaysOn("system rule")
-    context.injectEachTurn("each rule")
+    context.setAlwaysOnText("system rule")
+    context.injectEachTurnText("each rule")
     first = context.appendUser("first")
     context.appendAssistant("first answer")
     second = context.appendUser("second")
@@ -167,15 +169,22 @@ def test_retention_rules_prune_turns_and_keep_non_turn_entries(tmp_path):
     remaining = entriesOf(context)
     assert {
         entry["turnId"] for entry in remaining if entry["turnId"] is not None
-    } == {second.turnId}
-    assert any(entry["role"] == "system" for entry in remaining)
+    } == {first.turnId, second.turnId}
     assert context.toDocument()["body"]["retainRule"] == {
         "kind": "last", "n": 1,
     }
     assert len(eachTurnOf(context)) == 1
 
+    context.applyAfterTurn()
+    remaining = entriesOf(context)
+    assert {
+        entry["turnId"] for entry in remaining if entry["turnId"] is not None
+    } == {second.turnId}
+    assert any(entry["role"] == "system" for entry in remaining)
+
     third = context.appendUser("third")
     context.appendAssistant("third answer")
+    context.applyAfterTurn()
     remaining = entriesOf(context)
     assert {
         entry["turnId"] for entry in remaining if entry["turnId"] is not None
@@ -183,9 +192,11 @@ def test_retention_rules_prune_turns_and_keep_non_turn_entries(tmp_path):
     assert first.turnId not in {entry["turnId"] for entry in remaining}
 
     kept = AgentContext("kept", tmp_path)
-    kept.setAlwaysOn("system rule")
+    kept.setAlwaysOnText("system rule")
     kept.appendUser("only user")
     kept.onEachTurn().turns().last(0).keep()
+    assert [entry["role"] for entry in entriesOf(kept)] == ["system", "user"]
+    kept.applyAfterTurn()
     assert [entry["role"] for entry in entriesOf(kept)] == ["system"]
     assert kept.toDocument()["body"]["retainRule"] == {
         "kind": "last", "n": 0,
@@ -199,6 +210,12 @@ def test_retention_rules_prune_turns_and_keep_non_turn_entries(tmp_path):
 
     dropped.onEachTurn().turns().exceptLast().dropUserMessages()
 
+    userTurns = [
+        entry["turnId"] for entry in entriesOf(dropped)
+        if entry["role"] == "user"
+    ]
+    assert len(userTurns) == 2 and userTurns[-1] == newUser.turnId
+    dropped.applyAfterTurn()
     userTurns = [
         entry["turnId"] for entry in entriesOf(dropped)
         if entry["role"] == "user"
@@ -271,10 +288,11 @@ def test_document_round_trip_preserves_entries_rules_and_resources(tmp_path):
     context = AgentContext(
         "roundtrip", tmp_path, revision=4, productSessionID="session-7",
     )
-    context.setAlwaysOn([Path("sources/system.md"), "literal rule"])
+    context.setAlwaysOn(Path("sources/system.md"))
     ruleEntry = context._body.entries()[0]
-    context.setAlwaysOn("appended rule", mode="append")
-    context.injectEachTurn("each turn rule")
+    context.setAlwaysOnText("literal rule", mode="append")
+    context.setAlwaysOnText("appended rule", mode="append")
+    context.injectEachTurnText("each turn rule")
     context.insertFile(Path("sources/system.md"), role="user")
     user = context.appendUser("question")
     context.appendAssistant("answer")
@@ -344,7 +362,8 @@ def test_source_load_modes_apply_to_each_sequence_item(tmp_path):
 def test_optional_missing_sources_are_skipped(tmp_path):
     context = AgentContext("context", tmp_path)
 
-    context.setAlwaysOn([Path("missing.md"), "fallback"], required=False)
+    context.setAlwaysOn(Path("missing.md"), required=False)
+    context.setAlwaysOnText("fallback")
     entries = context._body.entries()
     assert len(entries) == 1
     assert entries[0].content == "fallback"
@@ -363,13 +382,18 @@ def test_optional_missing_sources_are_skipped(tmp_path):
         context.insertFile(Path("missing.md"))
 
 
-def test_text_sources_reject_non_full_load_modes(tmp_path):
+def test_text_methods_keep_literal_text_without_files(tmp_path):
     context = AgentContext("context", tmp_path)
 
-    with pytest.raises(ValueError, match="loadMode full"):
-        context.setAlwaysOn("literal", loadMode="reference")
-    with pytest.raises(ValueError, match="loadMode full"):
-        context.injectEachTurn(["literal"], loadMode=("excerpt", 1, 1))
+    context.setAlwaysOnText("literal")
+    context.injectEachTurnText("each literal")
+
+    assert entriesOf(context)[0]["content"] == {
+        "type": "text", "text": "literal",
+    }
+    assert eachTurnOf(context)[0]["content"] == {
+        "type": "text", "text": "each literal",
+    }
 
 
 def test_document_round_trip_preserves_source_load_modes(tmp_path):
@@ -448,7 +472,7 @@ def test_immediate_turn_selection_edits_keep_validation_valid(tmp_path):
     } == {turns[-1]}
 
 
-def test_per_turn_turn_rules_apply_after_every_append(tmp_path):
+def test_per_turn_rules_register_without_trimming_until_after_turn(tmp_path):
     retained = AgentContext("retained", tmp_path)
     retained.onEachTurn().turns().last(2).keep()
     turns = []
@@ -456,6 +480,11 @@ def test_per_turn_turn_rules_apply_after_every_append(tmp_path):
         turns.append(retained.appendUser(f"user-{index}").turnId)
         retained.appendAssistant(f"answer-{index}")
 
+    assert {
+        entry["turnId"] for entry in entriesOf(retained)
+        if entry["turnId"] is not None
+    } == set(turns)
+    retained.applyAfterTurn()
     assert {
         entry["turnId"] for entry in entriesOf(retained)
         if entry["turnId"] is not None
@@ -472,6 +501,11 @@ def test_per_turn_turn_rules_apply_after_every_append(tmp_path):
     assert [
         entry["turnId"] for entry in entriesOf(dropped)
         if entry["role"] == "user"
+    ] == turns
+    dropped.applyAfterTurn()
+    assert [
+        entry["turnId"] for entry in entriesOf(dropped)
+        if entry["role"] == "user"
     ] == [turns[-1]]
     dropped.validate()
 
@@ -483,9 +517,9 @@ def test_chained_context_editing_returns_the_context(tmp_path):
         context.appendAssistant(f"answer-{index}")
 
     chained = (
-        context.setAlwaysOn("rule")
+        context.setAlwaysOnText("rule")
         .turns().last(2).keep()
-        .injectEachTurn("each rule")
+        .injectEachTurnText("each rule")
     )
 
     assert chained is context

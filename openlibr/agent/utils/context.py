@@ -7,6 +7,7 @@ import binascii
 import hashlib
 import mimetypes
 import os
+from collections.abc import Sequence
 from pathlib import Path
 import stat
 from threading import Lock
@@ -16,6 +17,8 @@ from uuid import uuid4
 
 _SCHEMA_VERSION = 1
 _RESOURCE_KINDS = frozenset({"file", "text", "bytes"})
+_ENTRY_SECTIONS = frozenset({"alwaysOn", "eachTurn", "body"})
+_ENTRY_ROLES = frozenset({"system", "user", "assistant", "tool"})
 
 
 class ResourceRef:
@@ -351,10 +354,14 @@ class Entry:
             raise ValueError("Entry id must be a nonempty string")
         if turnId is not None and (not isinstance(turnId, str) or not turnId):
             raise ValueError("Entry turnId must be a nonempty string or None")
-        if not isinstance(section, str) or not section:
-            raise ValueError("Entry section must be a nonempty string")
-        if not isinstance(role, str) or not role:
-            raise ValueError("Entry role must be a nonempty string")
+        if not isinstance(section, str) or section not in _ENTRY_SECTIONS:
+            raise ValueError(
+                "Entry section must be alwaysOn, eachTurn or body"
+            )
+        if not isinstance(role, str) or role not in _ENTRY_ROLES:
+            raise ValueError(
+                "Entry role must be system, user, assistant or tool"
+            )
         if not isinstance(content, (str, ResourceRef)):
             raise ValueError("Entry content must be text or a ResourceRef")
         calls = tuple(toolCalls)
@@ -650,7 +657,6 @@ class BodyManager:
         if any(existing.id == entry.id for existing in self._entries):
             raise ValueError(f"Duplicate entry id: {entry.id}")
         self._entries.insert(index, entry)
-        self._applyRules()
         return entry
 
     def get(self, id: str) -> Entry:
@@ -666,7 +672,6 @@ class BodyManager:
             raise ValueError("Replacement entry must keep the stable id")
         index = self._indexOf(id)
         self._entries[index] = entry
-        self._applyRules()
         return entry
 
     def move(self, id: str, index: int) -> Entry:
@@ -794,15 +799,13 @@ class BodyManager:
 
     def setRetainRule(self, selector: tuple | list | None) -> tuple | None:
         self._retainRule = self._selector(selector, "retainRule")
-        self._applyRetain()
         return self._retainRule
 
     def setDropUserRule(self, selector: tuple | list | None) -> tuple | None:
         self._dropUserRule = self._selector(selector, "dropUserRule")
-        self._applyDropUserMessages()
         return self._dropUserRule
 
-    def _applyRules(self) -> None:
+    def applyAfterTurn(self) -> None:
         if self._retainRule is not None:
             self._applyRetain()
         if self._dropUserRule is not None:
@@ -1141,7 +1144,12 @@ class ResourceManager:
 
     def validate(self) -> None:
         for resource in self._resources.values():
-            data = resource._read()
+            if resource.kind == "file":
+                if resource._path is None:
+                    raise RuntimeError("File resource path is missing")
+                data = ResourceRef._readFile(resource._path)
+            else:
+                data = resource._read()
             if hashlib.sha256(data).hexdigest() != resource.digest:
                 raise ValueError(
                     f"Resource content does not match its digest: {resource.id}"
@@ -1369,9 +1377,9 @@ class AgentContext:
         guessed, _ = mimetypes.guess_type(str(path))
         return guessed or "application/octet-stream"
 
-    def _sourceEntries(
+    def _fileEntries(
         self,
-        source: Path | str | tuple | list,
+        source: str | Path | Sequence[str | Path],
         section: str,
         *,
         loadMode: str | tuple[str, int, int] = "full",
@@ -1380,11 +1388,11 @@ class AgentContext:
     ) -> tuple[Entry, ...]:
         if isinstance(source, (str, Path)):
             items = [source]
-        elif isinstance(source, (tuple, list)):
+        elif isinstance(source, Sequence):
             items = list(source)
         else:
             raise TypeError(
-                "Context sources must be paths, text or a sequence of them"
+                "Context sources must be paths or a sequence of paths"
             )
         mode = ResourceRef._normalizeLoadMode(loadMode)
         if type(required) is not bool:
@@ -1397,31 +1405,32 @@ class AgentContext:
             )
         entries: list[Entry] = []
         for item in items:
-            if isinstance(item, Path):
-                resource = self._resources.addFile(
-                    self._resolvePath(item), self._mediaType(item),
-                    loadMode=mode, required=required,
-                    revisionHint=revisionHint,
-                )
-                if resource is None:
-                    continue
-                content: str | ResourceRef = resource
-            elif isinstance(item, str):
-                if not item:
-                    raise ValueError("Context text source must not be empty")
-                if mode != "full":
-                    raise ValueError(
-                        "Text context sources require loadMode full"
-                    )
-                content = item
-            else:
+            if not isinstance(item, (str, Path)):
                 raise TypeError(
-                    "Context sources must be paths, text or a sequence of them"
+                    "Context sources must be paths or a sequence of paths"
                 )
+            path = self._resolvePath(item)
+            resource = self._resources.addFile(
+                path, self._mediaType(path),
+                loadMode=mode, required=required,
+                revisionHint=revisionHint,
+            )
+            if resource is None:
+                continue
             entries.append(Entry(
-                self._newEntryId(), None, section, "system", content,
+                self._newEntryId(), None, section, "system", resource,
             ))
         return tuple(entries)
+
+    @classmethod
+    def _textEntry(
+        cls, text: str, section: str, label: str,
+    ) -> Entry:
+        if not isinstance(text, str):
+            raise TypeError(f"{label} must be a string")
+        if not text:
+            raise ValueError(f"{label} must not be empty")
+        return Entry(cls._newEntryId(), None, section, "system", text)
 
     def turns(self) -> "AgentContext.TurnView":
         return AgentContext.TurnView(self, False)
@@ -1431,14 +1440,14 @@ class AgentContext:
 
     def setAlwaysOn(
         self,
-        source: Path | str | tuple | list,
+        source: str | Path | Sequence[str | Path],
         mode: str = "replace",
         *,
         loadMode: str | tuple[str, int, int] = "full",
         required: bool = True,
         revisionHint: str | None = None,
     ) -> "AgentContext":
-        entries = self._sourceEntries(
+        entries = self._fileEntries(
             source, "alwaysOn", loadMode=loadMode, required=required,
             revisionHint=revisionHint,
         )
@@ -1446,20 +1455,34 @@ class AgentContext:
         self._syncReferences()
         return self
 
+    def setAlwaysOnText(
+        self, text: str, mode: str = "replace",
+    ) -> "AgentContext":
+        entry = self._textEntry(text, "alwaysOn", "Always-on text")
+        self._body.setAlwaysOn([entry], mode)
+        self._syncReferences()
+        return self
+
     def injectEachTurn(
         self,
-        source: Path | str | tuple | list,
+        source: str | Path | Sequence[str | Path],
         *,
         loadMode: str | tuple[str, int, int] = "full",
         required: bool = True,
         revisionHint: str | None = None,
     ) -> "AgentContext":
-        entries = self._sourceEntries(
+        entries = self._fileEntries(
             source, "eachTurn", loadMode=loadMode, required=required,
             revisionHint=revisionHint,
         )
         for entry in entries:
             self._body.injectEachTurn(entry)
+        self._syncReferences()
+        return self
+
+    def injectEachTurnText(self, text: str) -> "AgentContext":
+        entry = self._textEntry(text, "eachTurn", "Each-turn text")
+        self._body.injectEachTurn(entry)
         self._syncReferences()
         return self
 
@@ -1555,6 +1578,10 @@ class AgentContext:
         value = self._body.move(id, index)
         self._syncReferences()
         return value
+
+    def applyAfterTurn(self) -> None:
+        self._body.applyAfterTurn()
+        self._syncReferences()
 
     def requiredStages(self) -> tuple[str, ...]:
         return self._body.requiredStages()

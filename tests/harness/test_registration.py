@@ -21,6 +21,10 @@ def test_new_named_subclass_is_resolvable():
     class Probe(Harness):
         name = "probe-registration"
 
+        @classmethod
+        def assembleConfig(cls, cfg) -> None:
+            return None
+
         def _executeNative(self):
             pass
 
@@ -37,6 +41,10 @@ def test_duplicate_name_is_rejected():
     with pytest.raises(TypeError, match="already registered"):
         class Duplicate(Harness):
             name = "opencode"
+
+            @classmethod
+            def assembleConfig(cls, cfg) -> None:
+                return None
 
             def _executeNative(self):
                 pass
@@ -60,10 +68,28 @@ def test_harness_config_schemas_are_explicit():
 
 def test_abstract_base_requires_the_native_step():
     assert isabstract(Harness)
-    assert Harness.__abstractmethods__ == {"_executeNative"}
+    assert Harness.__abstractmethods__ == {"_executeNative", "assembleConfig"}
     with pytest.raises(TypeError, match="Override _executeNative"):
         class Bypass(Harness):
             name = "probe-bypass"
 
+            @classmethod
+            def assembleConfig(cls, cfg) -> None:
+                return None
+
             def run(self):
                 pass
+
+
+@pytest.mark.parametrize("method", ["load", "eject", "_executeWithScope", "tokenUsage"])
+def test_shared_lifecycle_methods_cannot_be_overridden(method):
+    with pytest.raises(TypeError, match="Override _executeNative"):
+        type(
+            f"LifecycleOverride_{method.lstrip('_')}",
+            (Harness,),
+            {
+                "name": f"lifecycle-override-{method.lstrip('_')}",
+                method: lambda self: None,
+                "_executeNative": lambda self: None,
+            },
+        )

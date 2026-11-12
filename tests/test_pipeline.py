@@ -1,5 +1,6 @@
 """Downstream Config conversion, resource freezing and workflow assembly."""
 
+from pathlib import Path
 import shutil
 import sys
 
@@ -53,18 +54,21 @@ def test_create_executor_returns_the_configured_agent(tmp_path):
     assert cfg.paths.workspace == work.resolve()
     assert cfg.paths.adapter == (tmp_path / "agent").resolve()
     assert cfg.exec.mode == "host"
+    assert cfg.exec.inheritHome is False
     assert cfg.exec.tempRoot == (tmp_path / "tmp").resolve()
     assert cfg.exec.artifactDirectory == (tmp_path / "artifacts").resolve()
-    assert cfg.environment == {
-        "COMMON": "common",
+    assert cfg.environment == {"COMMON": "common"}
+    assert cfg.harnesses["opencode"].environment == {
         "SCOPED": "selected",
         "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
     }
     assert cfg.harnesses["opencode"].model == "vendor/model"
+    assert cfg.harnesses["opencode"].executable == sys.executable
+    assert cfg.harnesses["opencode"].configFile is None
     options = cfg.optionsFor("opencode")
-    assert options["executable"] == sys.executable
-    assert options["configFile"] is None
-    assert options["database"] == (tmp_path / "sessions" / "opencode.db").resolve()
+    assert options["database"] == str(
+        (tmp_path / "sessions" / "opencode.db").resolve()
+    )
     assert options["alwaysOnFile"] is None
     assert options["promptMode"] == "append"
 
@@ -114,12 +118,22 @@ def test_opencode_paths_executable_and_model_reach_the_harness_group(tmp_path):
         }},
     })
 
-    options = createExecutor(config).cfg.optionsFor("opencode")
+    cfg = createExecutor(config).cfg
+    options = cfg.optionsFor("opencode")
 
-    assert options["configFile"] == native.resolve()
-    assert options["database"] == (tmp_path / "state" / "native.db").resolve()
-    assert options["alwaysOnFile"] == (tmp_path / "context" / "AGENTS.md").resolve()
-    assert options["executable"] == sys.executable
+    assert cfg.harnesses["opencode"].configFile == native.resolve()
+    assert cfg.harnesses["opencode"].executable == sys.executable
+    assert cfg.harnesses["opencode"].model == "vendor/model"
+    assert options["database"] == str((tmp_path / "state" / "native.db").resolve())
+    assert options["alwaysOnFile"] == str(
+        (tmp_path / "context" / "AGENTS.md").resolve()
+    )
+    assert "configFile" not in options
+    assert "executable" not in options
+    assert all(
+        not isinstance(value, Path)
+        for value in options.values()
+    )
 
 
 def test_native_group_is_preserved_and_overrides_apply_only_to_the_selection(tmp_path):
@@ -143,10 +157,9 @@ def test_native_group_is_preserved_and_overrides_apply_only_to_the_selection(tmp
     assert cfg.harnesses["opencode"].model == "override/model"
     assert cfg.optionsFor("opencode")["agent"] == "custom-agent"
     assert cfg.harnesses["native"].model == "native/original"
-    assert cfg.optionsFor("native") == {
-        "baseUrl": "http://127.0.0.1:9/v1",
-        "allowedTools": [],
-    }
+    assert cfg.harnesses["native"].gateway.baseUrl == "http://127.0.0.1:9/v1"
+    assert cfg.harnesses["native"].gateway.apiKeyEnv is None
+    assert cfg.optionsFor("native") == {"allowedTools": []}
     assert "agent" not in cfg.optionsFor("native")
     assert config.getHarnessSettings("opencode")["model"] == "opencode/original"
 
@@ -165,7 +178,8 @@ def test_native_harness_can_be_selected_without_losing_other_groups(tmp_path):
 
     assert cfg.activeHarness == "native"
     assert cfg.harnesses["native"].model == "native/model"
-    assert cfg.optionsFor("native")["baseUrl"] == "http://127.0.0.1:9/v1"
+    assert cfg.harnesses["native"].gateway.baseUrl == "http://127.0.0.1:9/v1"
+    assert "baseUrl" not in cfg.optionsFor("native")
     assert "opencode" in cfg.harnesses
 
 
@@ -196,6 +210,31 @@ def test_open_code_native_paths_follow_named_environment_overrides(tmp_path):
     assert database == (tmp_path / "native" / "effective.db").resolve()
     _native, memory = openCodeNativePaths(config, {"OPENCODE_DB": ":memory:"})
     assert memory is None
+
+
+def test_open_code_native_paths_merge_common_and_group_environment(tmp_path):
+    (tmp_path / "common").mkdir()
+    (tmp_path / "common" / "effective.jsonc").write_text("{}")
+    config = hostConfig(tmp_path)
+    config.update({
+        "paths": {
+            "opencodeConfig": "default.jsonc",
+            "opencodeDatabase": "default.db",
+        },
+        "environment": {
+            "common": {"OPENCODE_CONFIG": "common/effective.jsonc"},
+            "opencode": {"OPENCODE_DB": "opencode/effective.db"},
+        },
+    })
+
+    cfg = createExecutor(config).cfg
+
+    assert cfg.harnesses["opencode"].configFile == (
+        tmp_path / "common" / "effective.jsonc"
+    ).resolve()
+    assert cfg.optionsFor("opencode")["database"] == str(
+        (tmp_path / "opencode" / "effective.db").resolve()
+    )
 
 
 def test_environment_policy_from_config_converts_resources(tmp_path):

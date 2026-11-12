@@ -39,5 +39,5 @@ markers = [
     "integration: collaboration with real facilities such as the CLI, HTTP channel, Git, storage, or a sandbox",
     "e2e: complete business path from a public entry; requires fake_model or real_model",
     "fake_model: e2e driven by a substitute Agent or harness",
-    "real_model: e2e driven by a real model; not yet present",
+    "real_model: e2e driven by a real model; live tests live in tests_e2e/agent_live, are opt-in, and are outside the default testpaths",
 ]

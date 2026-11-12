@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field, fields, replace
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 import json
+import math
 import os
 from pathlib import Path
+import re
 import tempfile
+from urllib.parse import urlsplit
 
 from .values import JsonValue
 
@@ -50,6 +54,7 @@ class EnvironmentPolicy:
     network: bool = True
     persistSessions: bool = True
     retainOnFailure: bool = False
+    inheritHome: bool = False
 
     def __post_init__(self):
         for name in (
@@ -65,9 +70,14 @@ class EnvironmentPolicy:
             raise ValueError("Temporary and artifact resource directories must be configured")
         if not isinstance(self.backendExecutable, str) or not self.backendExecutable:
             raise ValueError("backendExecutable must be a nonempty string")
-        for value in (self.network, self.persistSessions, self.retainOnFailure):
+        for value in (
+            self.network, self.persistSessions, self.retainOnFailure,
+            self.inheritHome,
+        ):
             if not isinstance(value, bool):
                 raise ValueError("Environment switches must be booleans")
+        if self.inheritHome and self.mode != "host":
+            raise ValueError("inheritHome is only valid in host mode")
         if any(not isinstance(name, str) or not name for name in self.inheritEnvironment):
             raise ValueError("inheritEnvironment must contain variable names")
         if not all(isinstance(binding, PathBinding) for binding in self.bindings):
@@ -102,25 +112,137 @@ class PathConfig:
         return self._adapter
 
 
+class GatewayConfig:
+    """Immutable HTTP gateway endpoint and optional API key variable."""
+
+    _environmentName = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+    def __init__(self, baseUrl: str, apiKeyEnv: str | None = None) -> None:
+        self._baseUrl = self._validateBaseUrl(baseUrl)
+        self._apiKeyEnv = self._validateApiKeyEnv(apiKeyEnv)
+
+    @classmethod
+    def _validateBaseUrl(cls, value: object) -> str:
+        if not isinstance(value, str) or not value:
+            raise ValueError("Gateway baseUrl must be a nonempty HTTP or HTTPS URL")
+        if any(
+            character.isspace() or ord(character) < 32 or ord(character) == 127
+            for character in value
+        ):
+            raise ValueError(
+                "Gateway baseUrl must not contain whitespace or control characters"
+            )
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.netloc or not parts.hostname:
+            raise ValueError("Gateway baseUrl must be an absolute HTTP or HTTPS URL")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("Gateway baseUrl must not contain user information")
+        if "?" in value or "#" in value or parts.query or parts.fragment:
+            raise ValueError("Gateway baseUrl must not contain a query or fragment")
+        try:
+            port = parts.port
+        except ValueError as error:
+            raise ValueError("Gateway baseUrl has an invalid port") from error
+        if port is not None and not 0 < port < 65536:
+            raise ValueError("Gateway baseUrl has an invalid port")
+        return value
+
+    @classmethod
+    def _validateApiKeyEnv(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if (
+            not isinstance(value, str)
+            or cls._environmentName.fullmatch(value) is None
+        ):
+            raise ValueError(
+                "Gateway apiKeyEnv must be an environment variable name or None"
+            )
+        return value
+
+    @property
+    def baseUrl(self) -> str:
+        return self._baseUrl
+
+    @property
+    def apiKeyEnv(self) -> str | None:
+        return self._apiKeyEnv
+
+
 class HarnessConfig:
-    """One harness group: selected name, model and uninterpreted options."""
+    """One harness group: identity, endpoint, model, environment and options."""
 
     def __init__(
         self,
         harness: str,
         model: str | None = None,
         options: Mapping[str, JsonValue] | None = None,
+        *,
+        executable: str | None = None,
+        gateway: GatewayConfig | None = None,
+        configFile: str | Path | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         if not isinstance(harness, str) or not harness.strip():
             raise ValueError("Harness group name must be a nonempty string")
         if model is not None and not isinstance(model, str):
             raise ValueError("Harness model must be text or None")
+        if executable is not None and (
+            not isinstance(executable, str) or not executable
+        ):
+            raise ValueError("Harness executable must be nonempty text or None")
+        if gateway is not None and not isinstance(gateway, GatewayConfig):
+            raise ValueError("Harness gateway must be a GatewayConfig or None")
         self._harness = harness
         self._model = model
         self._options = self._validateOptions(options)
+        self._executable = executable
+        self._gateway = gateway
+        self._configFile = self._validateConfigFile(configFile)
+        self._environment = self._validateEnvironment(environment)
 
     @staticmethod
-    def _validateOptions(options: Mapping[str, JsonValue] | None) -> dict[str, JsonValue]:
+    def _validateConfigFile(value: str | Path | None) -> Path | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            if not value.strip():
+                raise ValueError("Harness configFile must be a path or None")
+            return Path(value).expanduser().resolve()
+        if isinstance(value, Path):
+            return value.expanduser().resolve()
+        raise ValueError("Harness configFile must be a path or None")
+
+    @classmethod
+    def _validateEnvironment(
+        cls, value: Mapping[str, str] | None,
+    ) -> dict[str, str]:
+        if value is None:
+            return {}
+        if not isinstance(value, Mapping):
+            raise ValueError("Harness environment must be a mapping")
+        result: dict[str, str] = {}
+        for key, item in value.items():
+            cls._validateEnvironmentName(key)
+            if not isinstance(item, str):
+                raise ValueError("Harness environment values must be strings")
+            result[key] = item
+        return result
+
+    @staticmethod
+    def _validateEnvironmentName(value: object) -> None:
+        if (
+            not isinstance(value, str) or not value
+            or "=" in value or "\x00" in value
+        ):
+            raise ValueError(
+                "Harness environment names must be nonempty and contain no '=' or NUL"
+            )
+
+    @classmethod
+    def _validateOptions(
+        cls, options: Mapping[str, JsonValue] | None,
+    ) -> dict[str, JsonValue]:
         if options is None:
             return {}
         if not isinstance(options, Mapping):
@@ -129,20 +251,73 @@ class HarnessConfig:
         for key, value in options.items():
             if not isinstance(key, str) or not key:
                 raise ValueError("Harness option names must be nonempty strings")
-            result[key] = value
+            result[key] = cls._jsonValue(value, set())
         return result
+
+    @classmethod
+    def _jsonValue(cls, value: object, active: set[int]) -> JsonValue:
+        if value is None or isinstance(value, (str, bool)):
+            return value
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("Harness option numbers must be finite")
+            return value
+        if isinstance(value, list):
+            marker = id(value)
+            if marker in active:
+                raise ValueError("Harness options must not contain cycles")
+            active.add(marker)
+            try:
+                return [cls._jsonValue(item, active) for item in value]
+            finally:
+                active.remove(marker)
+        if isinstance(value, dict):
+            marker = id(value)
+            if marker in active:
+                raise ValueError("Harness options must not contain cycles")
+            active.add(marker)
+            try:
+                result: dict[str, JsonValue] = {}
+                for key, item in value.items():
+                    if not isinstance(key, str) or not key:
+                        raise ValueError(
+                            "Harness option object names must be nonempty strings"
+                        )
+                    result[key] = cls._jsonValue(item, active)
+                return result
+            finally:
+                active.remove(marker)
+        raise ValueError("Harness options must contain only JSON values")
 
     @property
     def harness(self) -> str:
         return self._harness
 
     @property
+    def executable(self) -> str | None:
+        return self._executable
+
+    @property
     def model(self) -> str | None:
         return self._model
 
     @property
+    def gateway(self) -> GatewayConfig | None:
+        return self._gateway
+
+    @property
+    def configFile(self) -> Path | None:
+        return self._configFile
+
+    @property
+    def environment(self) -> dict[str, str]:
+        return dict(self._environment)
+
+    @property
     def options(self) -> dict[str, JsonValue]:
-        return dict(self._options)
+        return deepcopy(self._options)
 
 
 class AgentConfig:
@@ -157,9 +332,9 @@ class AgentConfig:
         harnesses: Mapping[str, HarnessConfig] | None = None,
         revision: int = 0,
     ) -> None:
-        self._paths = paths
-        self._environment = self._mapping(environment, "environment")
-        self._exec = exec if exec is not None else EnvironmentPolicy()
+        self._paths = deepcopy(paths)
+        self._environment = self._mapping(deepcopy(environment), "environment")
+        self._exec = deepcopy(exec) if exec is not None else EnvironmentPolicy()
         self._activeHarness = activeHarness
         self._harnesses = self._harnessMapping(harnesses)
         self._revision = revision
@@ -181,7 +356,7 @@ class AgentConfig:
             return {"opencode": HarnessConfig("opencode")}
         if not isinstance(value, Mapping):
             raise ValueError("AgentConfig harnesses must be a mapping")
-        return dict(value)
+        return deepcopy(dict(value))
 
     @classmethod
     def builder(cls) -> "AgentConfigBuilder":
@@ -245,6 +420,24 @@ class AgentConfig:
                 )
             if group.model is not None and not isinstance(group.model, str):
                 raise ValueError("Harness model must be text or None")
+            if group.executable is not None and (
+                not isinstance(group.executable, str) or not group.executable
+            ):
+                raise ValueError("Harness executable must be nonempty text or None")
+            if group.gateway is not None and not isinstance(
+                group.gateway, GatewayConfig,
+            ):
+                raise ValueError("Harness gateway must be a GatewayConfig or None")
+            if group.configFile is not None and not isinstance(
+                group.configFile, Path,
+            ):
+                raise ValueError("Harness configFile must be a Path or None")
+            if not isinstance(group.environment, Mapping):
+                raise ValueError("Harness environment must be a mapping")
+            for key, value in group.environment.items():
+                HarnessConfig._validateEnvironmentName(key)
+                if not isinstance(value, str):
+                    raise ValueError("Harness environment values must be strings")
             for key in group.options:
                 if not isinstance(key, str) or not key:
                     raise ValueError("Harness option names must be nonempty strings")
@@ -253,13 +446,19 @@ class AgentConfig:
                 f"Active harness {self._activeHarness!r} is not configured"
             )
 
-    def _setActiveHarness(self, name: str) -> None:
+    def withActiveHarness(self, name: str) -> "AgentConfig":
         if not isinstance(name, str) or not name:
             raise ValueError("Harness name must be a nonempty string")
         if name not in self._harnesses:
             raise ValueError(f"Harness group {name!r} is not configured")
-        self._activeHarness = name
-        self._revision += 1
+        return AgentConfig(
+            self._paths,
+            self._environment,
+            self._exec,
+            name,
+            self._harnesses,
+            self._revision + 1,
+        )
 
     def explain(self, key: str) -> dict[str, object]:
         if not isinstance(key, str) or not key:
@@ -294,8 +493,12 @@ class AgentConfig:
             group = self._harnesses[name]
             if len(parts) == 2:
                 value = group
-            elif len(parts) == 3 and parts[2] in {"harness", "model"}:
+            elif len(parts) == 3 and parts[2] in {
+                "harness", "model", "executable", "gateway", "configFile",
+            }:
                 value = getattr(group, parts[2])
+            elif len(parts) == 3 and parts[2] == "environment":
+                value = group.environment
             elif len(parts) == 3 and parts[2] == "options":
                 value = group.options
             elif len(parts) == 4 and parts[2] == "options" and parts[3] in group.options:
@@ -316,9 +519,8 @@ class AgentConfig:
         directory = target.parent
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
-        newRevision = self._revision + 1
         payload = json.dumps(
-            self._document(newRevision), ensure_ascii=False, indent=2,
+            self._document(self._revision), ensure_ascii=False, indent=2,
             allow_nan=False,
         ) + "\n"
         descriptor, temporary = tempfile.mkstemp(
@@ -343,7 +545,6 @@ class AgentConfig:
             except FileNotFoundError:
                 pass
             raise
-        self._revision = newRevision
         return target
 
     @classmethod
@@ -379,7 +580,18 @@ class AgentConfig:
             "harnesses": {
                 name: {
                     "harness": group.harness,
+                    "executable": group.executable,
                     "model": group.model,
+                    "gateway": (
+                        None if group.gateway is None else {
+                            "baseUrl": group.gateway.baseUrl,
+                            "apiKeyEnv": group.gateway.apiKeyEnv,
+                        }
+                    ),
+                    "configFile": (
+                        None if group.configFile is None else str(group.configFile)
+                    ),
+                    "environment": group.environment,
                     "options": group.options,
                 }
                 for name, group in self._harnesses.items()
@@ -411,6 +623,7 @@ class AgentConfig:
             "network": policy.network,
             "persistSessions": policy.persistSessions,
             "retainOnFailure": policy.retainOnFailure,
+            "inheritHome": policy.inheritHome,
         }
 
     @classmethod
@@ -468,7 +681,10 @@ class AgentConfig:
             if not isinstance(name, str) or not name:
                 raise ValueError("Harness group names must be nonempty strings")
             group = cls._requireMapping(groupDocument, f"harnesses.{name}")
-            groupUnknown = set(group) - {"harness", "model", "options"}
+            groupUnknown = set(group) - {
+                "harness", "executable", "model", "gateway", "configFile",
+                "environment", "options",
+            }
             if groupUnknown:
                 raise ValueError(
                     f"Unknown harness keys for {name}: {sorted(groupUnknown)}"
@@ -483,13 +699,38 @@ class AgentConfig:
                 raise ValueError(
                     f"Harness group key {name!r} does not match its name {harnessName!r}"
                 )
+            executable = cls._optionalText(
+                group.get("executable"), f"harnesses.{name}.executable",
+            )
             model = group.get("model")
             if model is not None and not isinstance(model, str):
                 raise ValueError("Harness model must be text or None")
+            gateway = cls._gatewayFromDocument(
+                group.get("gateway"), f"harnesses.{name}.gateway",
+            )
+            configFile = cls._optionalText(
+                group.get("configFile"), f"harnesses.{name}.configFile",
+            )
+            if "environment" in group:
+                groupEnvironment = cls._requireMapping(
+                    group.get("environment"), f"harnesses.{name}.environment",
+                )
+                for key, value in groupEnvironment.items():
+                    HarnessConfig._validateEnvironmentName(key)
+                    if not isinstance(value, str):
+                        raise ValueError(
+                            "Harness environment values must be strings"
+                        )
+            else:
+                groupEnvironment = {}
             options = cls._requireMapping(
                 group.get("options"), f"harnesses.{name}.options",
             )
-            harnesses[name] = HarnessConfig(name, model, options)
+            harnesses[name] = HarnessConfig(
+                name, model, options,
+                executable=executable, gateway=gateway,
+                configFile=configFile, environment=groupEnvironment,
+            )
 
         return cls(
             pathConfig, environment, policy, activeHarness, harnesses, revision,
@@ -508,17 +749,48 @@ class AgentConfig:
         return value
 
     @classmethod
+    def _optionalText(cls, value: object, label: str) -> str | None:
+        if value is None:
+            return None
+        return cls._text(value, label)
+
+    @staticmethod
+    def _gatewayFromDocument(
+        value: object, label: str,
+    ) -> GatewayConfig | None:
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            raise ValueError(f"Configuration {label} must be a mapping or null")
+        unknown = set(value) - {"baseUrl", "apiKeyEnv"}
+        if unknown:
+            raise ValueError(
+                f"Unknown gateway keys for {label}: {sorted(unknown)}"
+            )
+        if "baseUrl" not in value:
+            raise ValueError(f"Configuration {label}.baseUrl is required")
+        baseUrl = value.get("baseUrl")
+        if not isinstance(baseUrl, str):
+            raise ValueError(f"Configuration {label}.baseUrl must be text")
+        apiKeyEnv = value.get("apiKeyEnv")
+        if apiKeyEnv is not None and not isinstance(apiKeyEnv, str):
+            raise ValueError(
+                f"Configuration {label}.apiKeyEnv must be text or null"
+            )
+        return GatewayConfig(baseUrl, apiKeyEnv)
+
+    @classmethod
     def _policyFromDocument(cls, document: Mapping[str, object]) -> EnvironmentPolicy:
         allowed = {
             "mode", "backendExecutable", "tempRoot", "artifactDirectory",
             "workspaceAccess", "inheritEnvironment", "readOnlyPaths",
             "writablePaths", "bindings", "protectedRoots", "runtimePaths",
-            "network", "persistSessions", "retainOnFailure",
+            "network", "persistSessions", "retainOnFailure", "inheritHome",
         }
         unknown = set(document) - allowed
         if unknown:
             raise ValueError(f"Unknown execution keys: {sorted(unknown)}")
-        missing = allowed - set(document)
+        missing = allowed - set(document) - {"inheritHome"}
         if missing:
             raise ValueError(f"Missing execution keys: {sorted(missing)}")
 
@@ -585,6 +857,9 @@ class AgentConfig:
             retainOnFailure=cls._switch(
                 document.get("retainOnFailure"), "exec.retainOnFailure",
             ),
+            inheritHome=cls._switch(
+                document.get("inheritHome", False), "exec.inheritHome",
+            ),
         )
 
     @classmethod
@@ -606,84 +881,423 @@ class AgentConfig:
 _UNSET = object()
 
 
+class ExecConfigBuilder:
+    """Construction-time view over one root builder's execution policy."""
+
+    def __init__(self, root: "AgentConfigBuilder") -> None:
+        self._root = root
+
+    def _assign(
+        self, name: str, value: object,
+    ) -> "AgentConfigBuilder":
+        resolved = (
+            getattr(value._exec, name)
+            if isinstance(value, AgentConfigBuilder)
+            else value
+        )
+        if name == "mode" and resolved == "sandbox":
+            self._root._exec = replace(
+                self._root._exec, mode=resolved, inheritHome=False,
+            )
+        else:
+            self._root._exec = replace(self._root._exec, **{name: resolved})
+        return self._root
+
+    def mode(
+        self, value: str | "AgentConfigBuilder" | object = _UNSET,
+    ) -> str | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.mode
+        return self._assign("mode", value)
+
+    def backendExecutable(
+        self, value: str | "AgentConfigBuilder" | object = _UNSET,
+    ) -> str | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.backendExecutable
+        return self._assign("backendExecutable", value)
+
+    def tempRoot(
+        self, value: Path | "AgentConfigBuilder" | object = _UNSET,
+    ) -> Path | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.tempRoot
+        return self._assign("tempRoot", value)
+
+    def artifactDirectory(
+        self, value: Path | "AgentConfigBuilder" | object = _UNSET,
+    ) -> Path | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.artifactDirectory
+        return self._assign("artifactDirectory", value)
+
+    def workspaceAccess(
+        self, value: str | "AgentConfigBuilder" | object = _UNSET,
+    ) -> str | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.workspaceAccess
+        return self._assign("workspaceAccess", value)
+
+    def inheritEnvironment(
+        self,
+        value: tuple[str, ...] | "AgentConfigBuilder" | object = _UNSET,
+    ) -> tuple[str, ...] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.inheritEnvironment
+        return self._assign("inheritEnvironment", value)
+
+    def readOnlyPaths(
+        self,
+        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
+    ) -> tuple[Path, ...] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.readOnlyPaths
+        return self._assign("readOnlyPaths", value)
+
+    def writablePaths(
+        self,
+        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
+    ) -> tuple[Path, ...] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.writablePaths
+        return self._assign("writablePaths", value)
+
+    def bindings(
+        self,
+        value: tuple[PathBinding, ...] | "AgentConfigBuilder" | object = _UNSET,
+    ) -> tuple[PathBinding, ...] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.bindings
+        return self._assign("bindings", value)
+
+    def protectedRoots(
+        self,
+        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
+    ) -> tuple[Path, ...] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.protectedRoots
+        return self._assign("protectedRoots", value)
+
+    def runtimePaths(
+        self,
+        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
+    ) -> tuple[Path, ...] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.runtimePaths
+        return self._assign("runtimePaths", value)
+
+    def network(
+        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
+    ) -> bool | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.network
+        return self._assign("network", value)
+
+    def persistSessions(
+        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
+    ) -> bool | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.persistSessions
+        return self._assign("persistSessions", value)
+
+    def retainOnFailure(
+        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
+    ) -> bool | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.retainOnFailure
+        return self._assign("retainOnFailure", value)
+
+    def inheritHome(
+        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
+    ) -> bool | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec.inheritHome
+        return self._assign("inheritHome", value)
+
+    def policy(
+        self,
+        value: EnvironmentPolicy | "AgentConfigBuilder" | object = _UNSET,
+    ) -> EnvironmentPolicy | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._exec
+        if isinstance(value, AgentConfigBuilder):
+            resolved = value._exec
+        elif isinstance(value, EnvironmentPolicy):
+            resolved = value
+        else:
+            raise ValueError("Execution policy must be an EnvironmentPolicy")
+        self._root._exec = resolved
+        return self._root
+
+
+def _copyGroup(group: HarnessConfig) -> HarnessConfig:
+    return HarnessConfig(
+        group.harness,
+        group.model,
+        group.options,
+        executable=group.executable,
+        gateway=group.gateway,
+        configFile=group.configFile,
+        environment=group.environment,
+    )
+
+
+class HarnessConfigBuilder:
+    """Construction-time view over one root builder's harness groups."""
+
+    def __init__(self, root: "AgentConfigBuilder") -> None:
+        self._root = root
+
+    def _current(self) -> HarnessConfig:
+        return self._root._harnesses[self._root._selected]
+
+    def _sourceGroup(self, source: "AgentConfigBuilder") -> HarnessConfig:
+        selected = self._root._selected
+        if selected not in source._harnesses:
+            raise ValueError(
+                f"Harness group {selected!r} is not configured in source"
+            )
+        return source._harnesses[selected]
+
+    def _store(self, group: HarnessConfig) -> "AgentConfigBuilder":
+        self._root._harnesses[group.harness] = group
+        return self._root
+
+    def _replaceCurrent(self, **changes: object) -> "AgentConfigBuilder":
+        group = self._current()
+        values: dict[str, object] = {
+            "harness": group.harness,
+            "model": group.model,
+            "options": group.options,
+            "executable": group.executable,
+            "gateway": group.gateway,
+            "configFile": group.configFile,
+            "environment": group.environment,
+        }
+        values.update(changes)
+        return self._store(HarnessConfig(**values))
+
+    def __call__(
+        self,
+        value: HarnessConfig | "AgentConfigBuilder"
+        | "HarnessConfigBuilder" | object = _UNSET,
+    ) -> HarnessConfig | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._current()
+        if isinstance(value, HarnessConfig):
+            group = value
+        elif isinstance(value, AgentConfigBuilder):
+            group = self._sourceGroup(value)
+        elif isinstance(value, HarnessConfigBuilder):
+            group = value._current()
+        else:
+            raise TypeError(
+                "Harness value must be a HarnessConfig or builder"
+            )
+        self._root._harnesses[group.harness] = _copyGroup(group)
+        self._root._selected = group.harness
+        return self._root
+
+    def active(
+        self, value: str | "AgentConfigBuilder" | object = _UNSET,
+    ) -> str | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._selected
+        name = value._selected if isinstance(value, AgentConfigBuilder) else value
+        if not isinstance(name, str) or not name:
+            raise ValueError("Harness name must be a nonempty string")
+        if name not in self._root._harnesses:
+            self._root._harnesses[name] = HarnessConfig(name)
+        self._root._selected = name
+        return self._root
+
+    def group(
+        self, block: HarnessConfig | "AgentConfigBuilder",
+    ) -> "AgentConfigBuilder":
+        if isinstance(block, AgentConfigBuilder):
+            for name, group in block._harnesses.items():
+                self._root._harnesses[name] = _copyGroup(group)
+            return self._root
+        if not isinstance(block, HarnessConfig):
+            raise ValueError("Harness group must be a HarnessConfig")
+        self._root._harnesses[block.harness] = _copyGroup(block)
+        return self._root
+
+    def executable(
+        self, value: str | None | "AgentConfigBuilder" | object = _UNSET,
+    ) -> str | None | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._current().executable
+        if isinstance(value, AgentConfigBuilder):
+            resolved = self._sourceGroup(value).executable
+        else:
+            resolved = value
+        return self._replaceCurrent(executable=resolved)
+
+    def model(
+        self, value: str | None | "AgentConfigBuilder" | object = _UNSET,
+    ) -> str | None | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._current().model
+        if isinstance(value, AgentConfigBuilder):
+            resolved = self._sourceGroup(value).model
+        else:
+            resolved = value
+        return self._replaceCurrent(model=resolved)
+
+    def gateway(
+        self,
+        value: str | GatewayConfig | None | "AgentConfigBuilder" | object = _UNSET,
+    ) -> GatewayConfig | None | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._current().gateway
+        if isinstance(value, AgentConfigBuilder):
+            resolved = self._sourceGroup(value).gateway
+        elif value is None or isinstance(value, GatewayConfig):
+            resolved = value
+        elif isinstance(value, str):
+            resolved = GatewayConfig(value)
+        else:
+            raise ValueError(
+                "Harness gateway must be a GatewayConfig, URL string or None"
+            )
+        return self._replaceCurrent(gateway=resolved)
+
+    def configFile(
+        self, value: str | Path | None | "AgentConfigBuilder" | object = _UNSET,
+    ) -> Path | None | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._current().configFile
+        if isinstance(value, AgentConfigBuilder):
+            resolved = self._sourceGroup(value).configFile
+        else:
+            resolved = value
+        return self._replaceCurrent(configFile=resolved)
+
+    def environment(
+        self,
+        name: str | "AgentConfigBuilder" | object = _UNSET,
+        value: str | object = _UNSET,
+    ) -> dict[str, str] | "AgentConfigBuilder":
+        if name is _UNSET:
+            return self._current().environment
+        if isinstance(name, AgentConfigBuilder):
+            if value is not _UNSET:
+                raise TypeError(
+                    "environment does not accept a value with a source builder"
+                )
+            return self._replaceCurrent(
+                environment=self._sourceGroup(name).environment,
+            )
+        if not isinstance(name, str):
+            raise ValueError("Harness environment names must be nonempty strings")
+        if value is _UNSET:
+            raise TypeError("environment requires a value or source builder")
+        if not isinstance(value, str):
+            raise ValueError("Harness environment values must be strings")
+        HarnessConfig._validateEnvironmentName(name)
+        environment = self._current().environment
+        environment[name] = value
+        return self._replaceCurrent(environment=environment)
+
+    def native(
+        self,
+        name: str | "AgentConfigBuilder" | object = _UNSET,
+        value: JsonValue | object = _UNSET,
+    ) -> dict[str, JsonValue] | "AgentConfigBuilder":
+        if name is _UNSET:
+            return self._current().options
+        if isinstance(name, AgentConfigBuilder):
+            if value is not _UNSET:
+                raise TypeError(
+                    "native does not accept a value with a source builder"
+                )
+            return self._replaceCurrent(options=self._sourceGroup(name).options)
+        if value is _UNSET:
+            if isinstance(name, Mapping):
+                return self._replaceCurrent(options=name)
+            raise TypeError(
+                "native requires a mapping, a value or a source builder"
+            )
+        if not isinstance(name, str) or not name:
+            raise ValueError("Harness option names must be nonempty strings")
+        options = self._current().options
+        options[name] = value
+        return self._replaceCurrent(options=options)
+
+    def default(
+        self, name: str, value: JsonValue,
+    ) -> "AgentConfigBuilder":
+        if name in self._current().options:
+            return self._root
+        return self.native(name, value)
+
+    def defaultModel(
+        self, value: str | None,
+    ) -> "AgentConfigBuilder":
+        if self._current().model is not None:
+            return self._root
+        return self.model(value)
+
+    def assembleWith(
+        self, assembler: Callable[["HarnessConfigBuilder"], None],
+    ) -> "AgentConfigBuilder":
+        if not callable(assembler):
+            raise TypeError("Harness assembler must be callable")
+        if assembler(self) is not None:
+            raise TypeError("Harness assembler must return None")
+        return self._root
+
+
 class AgentConfigBuilder:
-    """Immutable copy-on-write builder for AgentConfig without product semantics."""
+    """Mutable fluent builder for AgentConfig snapshots."""
 
     def __init__(self, source: "AgentConfigBuilder | None" = None) -> None:
         if source is None:
             self._workspace = Path.cwd().resolve()
             self._adapter = (Path.home() / ".agents" / "adapter").resolve()
             self._environment: dict[str, str] = {}
-            self._exec = EnvironmentPolicy()
+            self._exec = EnvironmentPolicy(mode="host", inheritHome=True)
             self._selected = "opencode"
             self._harnesses: dict[str, HarnessConfig] = {
                 "opencode": HarnessConfig("opencode"),
             }
-            return
-        if not isinstance(source, AgentConfigBuilder):
-            raise TypeError("Source must be an AgentConfigBuilder")
-        self._workspace = source._workspace
-        self._adapter = source._adapter
-        self._environment = dict(source._environment)
-        self._exec = source._exec
-        self._selected = source._selected
-        self._harnesses = {
-            name: HarnessConfig(group.harness, group.model, group.options)
-            for name, group in source._harnesses.items()
-        }
+        else:
+            if not isinstance(source, AgentConfigBuilder):
+                raise TypeError("Source must be an AgentConfigBuilder")
+            self._workspace = source._workspace
+            self._adapter = source._adapter
+            self._environment = dict(source._environment)
+            self._exec = deepcopy(source._exec)
+            self._selected = source._selected
+            self._harnesses = {
+                name: _copyGroup(group)
+                for name, group in source._harnesses.items()
+            }
+        self._execView = ExecConfigBuilder(self)
+        self._harnessView = HarnessConfigBuilder(self)
 
-    def group(
-        self, block: HarnessConfig | "AgentConfigBuilder",
-    ) -> "AgentConfigBuilder":
-        if isinstance(block, AgentConfigBuilder):
-            clone = self._copy()
-            for name, group in block._harnesses.items():
-                clone._harnesses[name] = HarnessConfig(
-                    group.harness, group.model, group.options,
-                )
-            return clone
-        if not isinstance(block, HarnessConfig):
-            raise ValueError("Harness group must be a HarnessConfig")
-        clone = self._copy()
-        clone._harnesses[block.harness] = HarnessConfig(
-            block.harness, block.model, block.options,
-        )
-        return clone
+    @property
+    def exec(self) -> ExecConfigBuilder:
+        return self._execView
 
-    def active(self, value: str | "AgentConfigBuilder") -> "AgentConfigBuilder":
-        name = value._selected if isinstance(value, AgentConfigBuilder) else value
-        if not isinstance(name, str) or not name:
-            raise ValueError("Harness name must be a nonempty string")
-        if name not in self._harnesses:
-            raise ValueError(f"Harness group {name!r} is not configured")
-        clone = self._copy()
-        clone._selected = name
-        return clone
-
-    def harness(self, name: str) -> "AgentConfigBuilder":
-        if not isinstance(name, str) or not name:
-            raise ValueError("Harness name must be a nonempty string")
-        clone = self._copy()
-        if name not in clone._harnesses:
-            clone._harnesses[name] = HarnessConfig(name)
-        clone._selected = name
-        return clone
+    @property
+    def harness(self) -> HarnessConfigBuilder:
+        return self._harnessView
 
     def workspace(
         self, value: Path | str | "AgentConfigBuilder",
     ) -> "AgentConfigBuilder":
         path = value._workspace if isinstance(value, AgentConfigBuilder) else value
-        clone = self._copy()
-        clone._workspace = self._path(path, "workspace")
-        return clone
+        self._workspace = self._path(path, "workspace")
+        return self
 
     def adapter(
         self, value: Path | str | "AgentConfigBuilder",
     ) -> "AgentConfigBuilder":
         path = value._adapter if isinstance(value, AgentConfigBuilder) else value
-        clone = self._copy()
-        clone._adapter = self._path(path, "adapter")
-        return clone
+        self._adapter = self._path(path, "adapter")
+        return self
 
     def environment(
         self,
@@ -695,9 +1309,8 @@ class AgentConfigBuilder:
                 raise TypeError(
                     "environment does not accept a value with a source builder"
                 )
-            clone = self._copy()
-            clone._environment = dict(name._environment)
-            return clone
+            self._environment = dict(name._environment)
+            return self
         if not isinstance(name, str) or not name:
             raise ValueError("Environment names must be nonempty strings")
         if value is _UNSET:
@@ -710,94 +1323,8 @@ class AgentConfigBuilder:
             resolved = value
         else:
             raise ValueError("Environment values must be strings")
-        clone = self._copy()
-        clone._environment[name] = resolved
-        return clone
-
-    def exec(
-        self,
-        name: str | "AgentConfigBuilder" | object = _UNSET,
-        value: object = _UNSET,
-    ) -> EnvironmentPolicy | "AgentConfigBuilder":
-        if name is _UNSET and value is _UNSET:
-            return self._exec
-        if isinstance(name, AgentConfigBuilder):
-            if value is not _UNSET:
-                raise TypeError("exec does not accept a value with a source builder")
-            clone = self._copy()
-            clone._exec = name._exec
-            return clone
-        if not isinstance(name, str) or not name:
-            raise ValueError("Execution setting names must be nonempty strings")
-        if name not in {item.name for item in fields(EnvironmentPolicy)}:
-            raise ValueError(f"Unknown execution setting: {name}")
-        if value is _UNSET:
-            raise TypeError("exec requires a setting name and value")
-        resolved = (
-            getattr(value._exec, name)
-            if isinstance(value, AgentConfigBuilder)
-            else value
-        )
-        policy = replace(self._exec, **{name: resolved})
-        clone = self._copy()
-        clone._exec = policy
-        return clone
-
-    def execPolicy(
-        self, policy: EnvironmentPolicy | "AgentConfigBuilder",
-    ) -> "AgentConfigBuilder":
-        if isinstance(policy, AgentConfigBuilder):
-            resolved = policy._exec
-        elif isinstance(policy, EnvironmentPolicy):
-            resolved = policy
-        else:
-            raise ValueError("Execution policy must be an EnvironmentPolicy")
-        clone = self._copy()
-        clone._exec = resolved
-        return clone
-
-    def model(
-        self, model: str | None | "AgentConfigBuilder",
-    ) -> "AgentConfigBuilder":
-        if isinstance(model, AgentConfigBuilder):
-            if self._selected not in model._harnesses:
-                raise ValueError(
-                    f"Harness group {self._selected!r} is not configured in source"
-                )
-            resolved = model._harnesses[self._selected].model
-        else:
-            resolved = model
-        clone = self._copy()
-        group = clone._harnesses[clone._selected]
-        clone._harnesses[group.harness] = HarnessConfig(
-            group.harness, resolved, group.options,
-        )
-        return clone
-
-    def option(
-        self, name: str, value: JsonValue | "AgentConfigBuilder",
-    ) -> "AgentConfigBuilder":
-        if not isinstance(name, str) or not name:
-            raise ValueError("Harness option names must be nonempty strings")
-        if isinstance(value, AgentConfigBuilder):
-            if self._selected not in value._harnesses:
-                raise ValueError(
-                    f"Harness group {self._selected!r} is not configured in source"
-                )
-            sourceOptions = value._harnesses[self._selected].options
-            if name not in sourceOptions:
-                raise KeyError(name)
-            resolved = sourceOptions[name]
-        else:
-            resolved = value
-        clone = self._copy()
-        group = clone._harnesses[clone._selected]
-        options = group.options
-        options[name] = resolved
-        clone._harnesses[group.harness] = HarnessConfig(
-            group.harness, group.model, options,
-        )
-        return clone
+        self._environment[name] = resolved
+        return self
 
     def validate(self) -> None:
         self._compose().validateStatic()
@@ -807,27 +1334,13 @@ class AgentConfigBuilder:
         config.validateStatic()
         return config
 
-    def _copy(self) -> "AgentConfigBuilder":
-        clone = object.__new__(type(self))
-        clone._workspace = self._workspace
-        clone._adapter = self._adapter
-        clone._environment = dict(self._environment)
-        clone._exec = self._exec
-        clone._selected = self._selected
-        clone._harnesses = dict(self._harnesses)
-        return clone
-
     def _compose(self) -> AgentConfig:
-        harnesses = {
-            name: HarnessConfig(group.harness, group.model, group.options)
-            for name, group in self._harnesses.items()
-        }
         return AgentConfig(
             PathConfig(self._workspace, self._adapter),
             dict(self._environment),
             self._exec,
             self._selected,
-            harnesses,
+            self._harnesses,
             0,
         )
 

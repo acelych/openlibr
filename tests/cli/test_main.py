@@ -237,10 +237,14 @@ def test_chat_maps_session_and_always_on_sources_to_the_context(
     class Context:
         def __init__(self):
             self.alwaysOn = []
+            self.alwaysOnText = []
             self.productSessionID = None
 
         def setAlwaysOn(self, source, mode="replace"):
             self.alwaysOn.append((source, mode))
+
+        def setAlwaysOnText(self, text, mode="replace"):
+            self.alwaysOnText.append((text, mode))
 
         def setProductSessionID(self, value):
             self.productSessionID = value
@@ -268,7 +272,8 @@ def test_chat_maps_session_and_always_on_sources_to_the_context(
     ]) == 0
     capsys.readouterr()
     assert seen[0].productSessionID == "ses_1"
-    assert seen[0].alwaysOn == [("inline text", "replace")]
+    assert seen[0].alwaysOnText == [("inline text", "replace")]
+    assert seen[0].alwaysOn == []
 
     assert main([
         "--config", str(config.configFile), "chat", "--message", "second",

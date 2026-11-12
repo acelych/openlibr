@@ -141,6 +141,67 @@ def test_environment_is_allowlisted_and_home_is_per_run(tmp_path, monkeypatch):
     assert all(not home.exists() for home in homes)
 
 
+@pytest.mark.unit
+def test_inherit_home_requires_host_mode_and_boolean():
+    with pytest.raises(ValueError, match="inheritHome"):
+        EnvironmentPolicy(inheritHome=True)
+    with pytest.raises(ValueError, match="booleans"):
+        EnvironmentPolicy(mode="host", inheritHome="yes")
+
+
+@pytest.mark.unit
+def test_host_inherit_home_uses_ambient_home_and_keeps_scoped_temp(
+    tmp_path, monkeypatch,
+):
+    hostHome = tmp_path / "host-home"
+    hostHome.mkdir()
+    monkeypatch.setenv("HOME", str(hostHome))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(hostHome / "config"))
+    for name in (
+        "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    manager = ExecutionEnvironment(
+        config(tmp_path, mode="host", inheritHome=True),
+    )
+    with manager.open("inherit-home") as scope:
+        values = scope.environment()
+        assert values["HOME"] == str(hostHome)
+        assert values["XDG_CONFIG_HOME"] == str(hostHome / "config")
+        assert values["XDG_DATA_HOME"] == str(hostHome / ".local/share")
+        assert values["XDG_STATE_HOME"] == str(hostHome / ".local/state")
+        assert values["XDG_CACHE_HOME"] == str(hostHome / ".cache")
+        assert values["TMPDIR"] == str(scope.tmp)
+        assert values["TMP"] == str(scope.tmp)
+        assert values["TEMP"] == str(scope.tmp)
+        assert values["PWD"] == str(scope.workDirectory)
+        execution = ProcessRunner().run(
+            [
+                sys.executable, "-c",
+                'import json,os,pathlib; print(json.dumps({'
+                '"home":os.environ.get("HOME"),'
+                '"pathHome":str(pathlib.Path.home())}))',
+            ],
+            cwd=scope.workDirectory, environment=scope.environment(),
+            input="", timeout=10, runEnvironment=scope,
+        )
+        assert execution.status == "exited" and execution.returncode == 0, (
+            execution.stderr
+        )
+        observed = json.loads(execution.stdout)
+        assert observed == {
+            "home": str(hostHome), "pathHome": str(hostHome),
+        }
+
+    private = ExecutionEnvironment(config(tmp_path, mode="host"))
+    with private.open("private-home") as scope:
+        values = scope.environment()
+        assert values["HOME"] == str(scope.home)
+        assert values["XDG_CONFIG_HOME"] == str(scope.home / ".config")
+        assert values["XDG_DATA_HOME"] == str(scope.home / ".local/share")
+
+
 def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
     state = tmp_path / "persistent" / "session.db"
     requirements = EnvironmentRequirements(statePaths={"session": state})
@@ -364,6 +425,7 @@ def test_defaults_use_a_neutral_user_cache_and_application_conversion_is_removed
     located = EnvironmentPolicy()
     cache = Path.home() / ".cache" / "agent"
     assert located.mode == "sandbox"
+    assert located.inheritHome is False
     assert located.tempRoot == cache / "tmp"
     assert located.artifactDirectory == cache / "artifacts"
     assert not hasattr(EnvironmentPolicy, "fromConfig")

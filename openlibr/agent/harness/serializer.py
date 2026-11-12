@@ -18,10 +18,12 @@ class ContextSerializer:
             self.message = message
 
     _roles = frozenset({"system", "user", "assistant", "tool"})
+    _sections = frozenset({"alwaysOn", "eachTurn", "body"})
 
     def supportsEntry(self, entry: object) -> bool:
         return (
             isinstance(entry, Entry)
+            and entry.section in self._sections
             and entry.role in self._roles
             and isinstance(entry.content, (str, ResourceRef))
         )
@@ -45,6 +47,9 @@ class ContextSerializer:
             *body.entries(),
             *body.eachTurnEntries(),
         ]
+        for entry in alwaysOn:
+            if not self.supportsEntry(entry):
+                raise ValueError(f"Unsupported context entry: {entry.id}")
         sections = [
             self._text(context, entry)
             for entry in alwaysOn

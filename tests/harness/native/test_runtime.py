@@ -25,7 +25,7 @@ def harnessFor(tmp_path, server, **options):
 def contextFor(tmp_path, *alwaysOn):
     context = AgentContext("native-context", tmp_path / "work")
     for item in alwaysOn:
-        context.setAlwaysOn(item)
+        context.setAlwaysOnText(item)
     return context
 
 
@@ -133,26 +133,26 @@ def test_multiple_tool_calls_execute_in_order_and_replay_every_result(
 @pytest.mark.parametrize(
     "allowed,call,message",
     [
-        ((), assistantCall(), "not allowed"),
-        (("run_command",), assistantCall(arguments={"argv": "echo"}),
+        ([], assistantCall(), "not allowed"),
+        (["run_command"], assistantCall(arguments={"argv": "echo"}),
          "invalid run_command"),
-        (("run_command",), assistantCall(arguments={
+        (["run_command"], assistantCall(arguments={
             "argv": ["echo"], "extra": 1,
         }), "invalid run_command"),
-        (("run_command",), assistantCall(name="shell", arguments={
+        (["run_command"], assistantCall(name="shell", arguments={
             "argv": ["echo"],
         }), "not allowed"),
-        (("run_command",), assistantCall(arguments={"argv": []}),
+        (["run_command"], assistantCall(arguments={"argv": []}),
          "invalid run_command"),
-        (("run_command",), assistantCall(arguments={"argv": [""]}),
+        (["run_command"], assistantCall(arguments={"argv": [""]}),
          "invalid run_command"),
-        (("run_command",), assistantCall(arguments={
+        (["run_command"], assistantCall(arguments={
             "argv": ["echo", "a\x00b"],
         }), "invalid run_command"),
-        (("run_command",), assistantCall(
+        (["run_command"], assistantCall(
             arguments='{"argv": ["echo"], "n": 1e999}',
         ), "invalid run_command"),
-        (("run_command",), assistantCall(
+        (["run_command"], assistantCall(
             arguments='{"argv": ["echo"], "argv": ["bad"]}',
         ), "invalid run_command"),
     ],

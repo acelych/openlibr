@@ -211,17 +211,30 @@ class Agent:
         return self._harness.listModels()
 
     def useHarness(self, name: str) -> None:
-        """Construct the candidate first, then eject and replace in one step."""
+        """Construct, verify and swap the active harness under the run lock."""
         if not isinstance(name, str) or not name:
             raise ValueError("Harness name must be a nonempty string")
-        if self._running:
+        if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Cannot switch harness while the agent is running")
-        if name == self._cfg.activeHarness:
-            return
-        candidate = Harness.resolve(name)(self._cfg)
-        self._harness.eject()
-        self._harness = candidate
-        self._cfg._setActiveHarness(name)
+        self._running = True
+        try:
+            if name == self._cfg.activeHarness:
+                return
+            if name not in self._cfg.harnesses:
+                raise ValueError(f"Harness group {name!r} is not configured")
+            if self._harness._running:
+                raise RuntimeError(
+                    "Cannot switch harness while the agent is running"
+                )
+            newCfg = self._cfg.withActiveHarness(name)
+            candidate = Harness.resolve(name)(newCfg)
+            previous = self._harness
+            previous.eject()
+            self._harness = candidate
+            self._cfg = newCfg
+        finally:
+            self._running = False
+            self._runLock.release()
 
     def _contextDirectory(self) -> Path:
         return self._cfg.paths.adapter / "contexts"
