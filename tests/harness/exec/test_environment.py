@@ -21,7 +21,7 @@ pytestmark = pytest.mark.integration
 
 
 def policy(tmp_path, **kwargs):
-    return EnvironmentPolicy(tempRoot=tmp_path / "temporary", artifactDirectory=tmp_path / "artifacts", **kwargs)
+    return EnvironmentPolicy(temp_root=tmp_path / "temporary", artifact_directory=tmp_path / "artifacts", **kwargs)
 
 
 def config(tmp_path, **kwargs):
@@ -29,8 +29,7 @@ def config(tmp_path, **kwargs):
         PathConfig(tmp_path, tmp_path),
         {},
         policy(tmp_path, **kwargs),
-        "opencode",
-        {"opencode": HarnessConfig("opencode")},
+        HarnessConfig("opencode"),
     )
 
 
@@ -94,7 +93,7 @@ def test_real_sandbox_blocks_external_reads_and_readonly_writes(tmp_path):
     secret.write_text("must not be visible")
     output = tmp_path / "output"
     output.mkdir()
-    manager = isolated(tmp_path, EnvironmentRequirements(workDirectory=work, executable=sys.executable), writablePaths=(output,))
+    manager = isolated(tmp_path, EnvironmentRequirements(workDirectory=work, executable=sys.executable), writable_paths=(output,))
     with manager.open("test") as scope:
         root = scope.root
         code = f'''
@@ -143,10 +142,10 @@ def test_environment_is_allowlisted_and_home_is_per_run(tmp_path, monkeypatch):
 
 @pytest.mark.unit
 def test_inherit_home_requires_host_mode_and_boolean():
-    with pytest.raises(ValueError, match="inheritHome"):
-        EnvironmentPolicy(inheritHome=True)
+    with pytest.raises(ValueError, match="inherit_home"):
+        EnvironmentPolicy(inherit_home=True)
     with pytest.raises(ValueError, match="booleans"):
-        EnvironmentPolicy(mode="host", inheritHome="yes")
+        EnvironmentPolicy(mode="host", inherit_home="yes")
 
 
 @pytest.mark.unit
@@ -163,7 +162,7 @@ def test_host_inherit_home_uses_ambient_home_and_keeps_scoped_temp(
         monkeypatch.delenv(name, raising=False)
 
     manager = ExecutionEnvironment(
-        config(tmp_path, mode="host", inheritHome=True),
+        config(tmp_path, mode="host", inherit_home=True),
     )
     with manager.open("inherit-home") as scope:
         values = scope.environment()
@@ -213,7 +212,7 @@ def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
     assert not root.exists()
     with manager.open("second") as scope:
         assert scope.statePath("session").read_text() == "saved"
-    ephemeral = ExecutionEnvironment(config(tmp_path, mode="host", persistSessions=False), requirements)
+    ephemeral = ExecutionEnvironment(config(tmp_path, mode="host", persist_sessions=False), requirements)
     with ephemeral.open("third") as scope:
         temporary_state = scope.statePath("session")
         temporary_state.write_text("temporary")
@@ -238,7 +237,7 @@ def test_owned_files_are_cleaned_on_exception_and_declared_artifacts_survive(tmp
 
 
 def test_retained_failure_diagnostics_do_not_export_private_home(tmp_path):
-    manager = ExecutionEnvironment(config(tmp_path, mode="host", retainOnFailure=True))
+    manager = ExecutionEnvironment(config(tmp_path, mode="host", retain_on_failure=True))
     with manager.open("failure") as scope:
         (scope.home / "credential.txt").write_text("must not be retained")
         (scope.contextDirectory / "AGENTS.md").write_text("context")
@@ -264,7 +263,7 @@ def test_explicit_resource_projection_does_not_copy_or_delete_source(tmp_path):
 
 def test_unavailable_backend_never_falls_back_and_closed_scope_is_unusable(tmp_path):
     with pytest.raises(EnvironmentUnavailable):
-        ExecutionEnvironment(config(tmp_path, backendExecutable="nonexistent-openlibr-bwrap"))
+        ExecutionEnvironment(config(tmp_path, backend_executable="nonexistent-openlibr-bwrap"))
     manager = ExecutionEnvironment(config(tmp_path, mode="host"))
     with manager.open("closed") as scope:
         root = scope.root
@@ -286,7 +285,7 @@ def test_protected_state_parent_supports_single_sqlite_database_and_wal(tmp_path
                 executable=sys.executable,
                 statePaths={"database": database},
             ),
-            protectedRoots=(protected,), workspaceAccess="read-only",
+            protected_roots=(protected,), workspace_access="read-only",
         )
 
     write = (
@@ -344,7 +343,7 @@ def test_protected_state_parent_rejects_undeclared_entries(tmp_path, stateName, 
         EnvironmentRequirements(
             executable=sys.executable, statePaths={stateName: declared},
         ),
-        protectedRoots=(protected,), workspaceAccess="read-only",
+        protected_roots=(protected,), workspace_access="read-only",
     )
     with pytest.raises(ValueError, match="dedicated session directory"):
         with manager.open("undeclared"):
@@ -377,7 +376,7 @@ def test_protected_native_config_projection_is_file_only_in_real_sandbox(tmp_pat
     manager = isolated(
         tmp_path,
         EnvironmentRequirements(executable=sys.executable, readOnlyPaths=(native,)),
-        protectedRoots=(native,), workspaceAccess="read-only",
+        protected_roots=(native,), workspace_access="read-only",
     )
     code = f'''
 import json, pathlib
@@ -409,7 +408,7 @@ def test_protected_state_parent_allows_all_declared_files_and_sqlite_sidecars(tm
     (sessions / "opencode.db-journal").write_text("journal", encoding="utf-8")
     manager = ExecutionEnvironment(
         config(
-            tmp_path, mode="host", protectedRoots=(protected,),
+            tmp_path, mode="host", protected_roots=(protected,),
         ),
         EnvironmentRequirements(statePaths={
             "database": database, "alwaysOn": alwaysOn,
@@ -425,9 +424,9 @@ def test_defaults_use_a_neutral_user_cache_and_application_conversion_is_removed
     located = EnvironmentPolicy()
     cache = Path.home() / ".cache" / "agent"
     assert located.mode == "sandbox"
-    assert located.inheritHome is False
-    assert located.tempRoot == cache / "tmp"
-    assert located.artifactDirectory == cache / "artifacts"
+    assert located.inherit_home is False
+    assert located.temp_root == cache / "tmp"
+    assert located.artifact_directory == cache / "artifacts"
     assert not hasattr(EnvironmentPolicy, "fromConfig")
 
 
@@ -452,7 +451,7 @@ def test_readonly_projection_preserves_declared_symlink_target(tmp_path, declare
         EnvironmentRequirements(readOnlyPaths=(link,))
         if declared == "requirements" else None
     )
-    settings = {"readOnlyPaths": (link,)} if declared == "policy" else {}
+    settings = {"read_only_paths": (link,)} if declared == "policy" else {}
     manager = ExecutionEnvironment(config(tmp_path, mode="host", **settings), requirements)
     with manager.open("projection") as scope:
         resolved = Path(sys.executable).resolve()
@@ -471,7 +470,7 @@ def test_real_sandbox_runs_symlinked_interpreter_at_declared_path(tmp_path):
         executable=sys.executable, readOnlyPaths=(library,),
     )
     try:
-        manager = ExecutionEnvironment(config(tmp_path, readOnlyPaths=(link,)), requirements)
+        manager = ExecutionEnvironment(config(tmp_path, read_only_paths=(link,)), requirements)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with manager.open("symlink-interpreter") as scope:

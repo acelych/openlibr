@@ -22,7 +22,7 @@ def test_workflow_policy_declares_python_libraries_and_packages_only(tmp_path):
     policy = pipeline._workflowPolicy(
         config, config.getPath("library"), (),
     )
-    declared = set(policy.readOnlyPaths)
+    declared = set(policy.read_only_paths)
     for name in ("openlibr", "openlibr.agent", "yaml"):
         module = __import__(name, fromlist=["__file__"])
         assert Path(module.__file__).resolve().parent in declared

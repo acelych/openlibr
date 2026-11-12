@@ -7,8 +7,9 @@ from threading import Event
 
 import pytest
 
+from openlibr.agent.exec import ProcessExecution
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext
+from openlibr.agent.utils import AgentContext, ModelConfig
 
 from .support import completion, invoke, nativeConfig, toolCall
 
@@ -36,11 +37,199 @@ def bodyEntries(context):
     ]
 
 
+class FakeTransportRunner:
+    """Stand in for the transport subprocess while recording its payload."""
+
+    def __init__(self, stdout=None, response=None):
+        self.calls = []
+        if response is None:
+            response = ProcessExecution(
+                "exited", 0,
+                stdout=json.dumps(
+                    stdout if stdout is not None else {
+                        "ok": True, "body": {"data": []},
+                    }
+                ),
+            )
+        self.response = response
+
+    def run(self, command, **options):
+        self.calls.append({"command": list(command), **options})
+        return self.response
+
+
+def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
+    harness = NativeHarness(nativeConfig(
+        tmp_path,
+        baseUrl="http://127.0.0.1:9/v1/",
+        apiKeyEnv="NATIVE_TEST_KEY",
+        environment={"NATIVE_TEST_KEY": "listing-secret"},
+        requestTimeout=12.5,
+    ))
+    runner = FakeTransportRunner(stdout={
+        "ok": True,
+        "body": {"data": [
+            {"id": "alpha"}, {"id": " beta "}, {"id": "alpha"},
+            {"id": ""}, {"id": 5}, {"id": None}, {"id": "gamma"},
+        ]},
+    })
+    harness._runner = runner
+
+    models = harness.listModels()
+
+    assert [(model.provider, model.name) for model in models] == [
+        ("native", "alpha"), ("native", "beta"), ("native", "gamma"),
+    ]
+    assert len(runner.calls) == 1
+    call = runner.calls[0]
+    assert call["command"] == [
+        sys.executable, "-I", str(NativeHarness._transport),
+    ]
+    assert json.loads(call["input"]) == {
+        "operation": "models",
+        "url": "http://127.0.0.1:9/v1/models",
+        "apiKey": "listing-secret",
+        "requestTimeout": 12.5,
+    }
+    assert "NATIVE_TEST_KEY" not in call["environment"]
+    assert call["timeout"] == 12.5
+
+
+def test_list_models_uses_static_environment_without_run_state(tmp_path):
+    harness = NativeHarness(nativeConfig(
+        tmp_path,
+        baseUrl="http://127.0.0.1:9/v1",
+        environment={"STATIC": "value"},
+    ))
+    harness._variables = {"RUN_ONLY": "value"}
+    harness._cancelSignal.set()
+    runner = FakeTransportRunner()
+    harness._runner = runner
+
+    assert harness.listModels() == []
+
+    call = runner.calls[0]
+    assert call["cancellation"] is None
+    assert call["environment"].get("STATIC") == "value"
+    assert "RUN_ONLY" not in call["environment"]
+
+
+def test_list_models_requires_the_declared_api_key(tmp_path):
+    harness = NativeHarness(nativeConfig(
+        tmp_path, apiKeyEnv="NATIVE_MISSING_KEY",
+    ))
+    runner = FakeTransportRunner()
+    harness._runner = runner
+
+    with pytest.raises(
+        RuntimeError, match="Missing API key environment variable",
+    ):
+        harness.listModels()
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize(
+    "stdout,message",
+    [
+        ({"ok": False, "error": "upstream rejected the key"},
+         "upstream rejected the key"),
+        ({"ok": True, "body": {"data": "not-a-list"}},
+         "no OpenAI-compatible data array"),
+        ({"ok": True, "body": {"data": [{"id": "ok"}, "bad"]}},
+         "invalid model entry"),
+    ],
+)
+def test_list_models_reports_invalid_results(tmp_path, stdout, message):
+    harness = NativeHarness(nativeConfig(tmp_path))
+    harness._runner = FakeTransportRunner(stdout=stdout)
+
+    with pytest.raises(RuntimeError, match=message):
+        harness.listModels()
+
+
+def test_list_models_reports_worker_failure_and_timeout(tmp_path):
+    failed = NativeHarness(nativeConfig(tmp_path))
+    failed._runner = FakeTransportRunner(
+        response=ProcessExecution("failed", None, error="worker blew up"),
+    )
+    with pytest.raises(RuntimeError, match="worker blew up"):
+        failed.listModels()
+
+    timedOut = NativeHarness(nativeConfig(tmp_path, requestTimeout=2.5))
+    timedOut._runner = FakeTransportRunner(
+        response=ProcessExecution("timed_out", None),
+    )
+    with pytest.raises(RuntimeError, match="timed out after 2.5 seconds"):
+        timedOut.listModels()
+
+
 def assistantCall(identifier="call-1", name="run_command", arguments=None):
     return toolCall(
         identifier, name,
         arguments or {"argv": [sys.executable, "-c", "print('hello')"]},
     )
+
+
+def customExecutable(tmp_path):
+    path = tmp_path / "custom-python"
+    path.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' '{\"stdlib\":null,\"platstdlib\":null,"
+        "\"LIBDIR\":null,\"LDLIBRARY\":null,\"INSTSONAME\":null,"
+        "\"LIBRARY\":null,\"PY3LIBRARY\":null}'\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def test_custom_executable_is_used_for_models_and_chat_transport(tmp_path):
+    executable = customExecutable(tmp_path)
+    harness = NativeHarness(nativeConfig(
+        tmp_path,
+        baseUrl="http://127.0.0.1:9/v1",
+        executable=str(executable),
+    ))
+    expected = [str(executable), "-I", str(NativeHarness._transport)]
+
+    models = FakeTransportRunner(stdout={"ok": True, "body": {"data": []}})
+    harness._runner = models
+    assert harness.listModels() == []
+    assert models.calls[0]["command"] == expected
+
+    chat = FakeTransportRunner(
+        stdout={"ok": True, "body": completion("done")},
+    )
+    harness._runner = chat
+    invoke(harness, contextFor(tmp_path), "task")
+    assert harness.succeeded and harness.text == "done"
+    assert chat.calls[0]["command"] == expected
+
+
+@pytest.mark.parametrize(
+    "reasoning,expected",
+    [(None, None), ("high", "high"), ("minimal", "minimal")],
+)
+def test_reasoning_is_sent_as_reasoning_effort(
+    tmp_path, modelServer, reasoning, expected,
+):
+    def respond(body, server):
+        return 200, completion("ok")
+
+    server = modelServer(respond)
+    config = nativeConfig(
+        tmp_path, baseUrl=server.url + "/v1", model=None,
+    )
+    config.useModel(ModelConfig("native", "test/model", reasoning))
+    harness = NativeHarness(config)
+    invoke(harness, contextFor(tmp_path), "task")
+
+    assert harness.succeeded
+    body = server.requests[0]["body"]
+    if expected is None:
+        assert "reasoning_effort" not in body
+    else:
+        assert body["reasoning_effort"] == expected
 
 
 def test_tool_loop_returns_final_text_events_and_replayable_history(

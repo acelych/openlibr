@@ -45,14 +45,14 @@ def config(tmp_path, **policy):
     work.mkdir(parents=True, exist_ok=True)
     execution = EnvironmentPolicy(
         mode="host",
-        tempRoot=tmp_path / "tmp",
-        artifactDirectory=tmp_path / "artifacts",
-        workspaceAccess="read-write",
+        temp_root=tmp_path / "tmp",
+        artifact_directory=tmp_path / "artifacts",
+        workspace_access="read-write",
         **policy,
     )
     return AgentConfig(
         PathConfig(work, tmp_path / "adapter"), {}, execution,
-        "probe", {"probe": HarnessConfig("probe")},
+        HarnessConfig("probe"),
     )
 
 
@@ -132,16 +132,16 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
 def test_construction_and_configuration_are_validated(tmp_path):
     with pytest.raises(TypeError, match="AgentConfig"):
         ProbeHarness(object())
-    with pytest.raises(KeyError):
-        ProbeHarness(AgentConfig(
-            PathConfig(tmp_path / "work", tmp_path / "adapter"),
-            {}, EnvironmentPolicy(
-                mode="host",
-                tempRoot=tmp_path / "tmp",
-                artifactDirectory=tmp_path / "artifacts",
-            ),
-            "opencode", {"opencode": HarnessConfig("opencode")},
-        ))
+    single = ProbeHarness(AgentConfig(
+        PathConfig(tmp_path / "work", tmp_path / "adapter"),
+        {}, EnvironmentPolicy(
+            mode="host",
+            temp_root=tmp_path / "tmp",
+            artifact_directory=tmp_path / "artifacts",
+        ),
+        HarnessConfig("opencode"),
+    ))
+    assert single.group.name == "opencode"
     with pytest.raises(ValueError, match="mapping"):
         ProbeHarness.validateConfig([])
     assert ProbeHarness.configSchema() == ()

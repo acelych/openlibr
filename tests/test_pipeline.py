@@ -50,22 +50,23 @@ def test_create_executor_returns_the_configured_agent(tmp_path):
 
     assert isinstance(agent, Agent)
     cfg = agent.cfg
-    assert cfg.activeHarness == "opencode"
+    assert cfg.harness.name == "opencode"
     assert cfg.paths.workspace == work.resolve()
     assert cfg.paths.adapter == (tmp_path / "agent").resolve()
     assert cfg.exec.mode == "host"
-    assert cfg.exec.inheritHome is False
-    assert cfg.exec.tempRoot == (tmp_path / "tmp").resolve()
-    assert cfg.exec.artifactDirectory == (tmp_path / "artifacts").resolve()
+    assert cfg.exec.inherit_home is False
+    assert cfg.exec.temp_root == (tmp_path / "tmp").resolve()
+    assert cfg.exec.artifact_directory == (tmp_path / "artifacts").resolve()
     assert cfg.environment == {"COMMON": "common"}
-    assert cfg.harnesses["opencode"].environment == {
+    assert cfg.harness.environment == {
         "SCOPED": "selected",
         "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
     }
-    assert cfg.harnesses["opencode"].model == "vendor/model"
-    assert cfg.harnesses["opencode"].executable == sys.executable
-    assert cfg.harnesses["opencode"].configFile is None
-    options = cfg.optionsFor("opencode")
+    assert (cfg.model().provider, cfg.model().name) == ("vendor", "model")
+    assert agent.model() == cfg.model()
+    assert cfg.harness.executable == sys.executable
+    assert cfg.harness.config_file is None
+    options = cfg.harness.options
     assert options["database"] == str(
         (tmp_path / "sessions" / "opencode.db").resolve()
     )
@@ -119,11 +120,11 @@ def test_opencode_paths_executable_and_model_reach_the_harness_group(tmp_path):
     })
 
     cfg = createExecutor(config).cfg
-    options = cfg.optionsFor("opencode")
+    options = cfg.harness.options
 
-    assert cfg.harnesses["opencode"].configFile == native.resolve()
-    assert cfg.harnesses["opencode"].executable == sys.executable
-    assert cfg.harnesses["opencode"].model == "vendor/model"
+    assert cfg.harness.config_file == native.resolve()
+    assert cfg.harness.executable == sys.executable
+    assert (cfg.model().provider, cfg.model().name) == ("vendor", "model")
     assert options["database"] == str((tmp_path / "state" / "native.db").resolve())
     assert options["alwaysOnFile"] == str(
         (tmp_path / "context" / "AGENTS.md").resolve()
@@ -136,7 +137,7 @@ def test_opencode_paths_executable_and_model_reach_the_harness_group(tmp_path):
     )
 
 
-def test_native_group_is_preserved_and_overrides_apply_only_to_the_selection(tmp_path):
+def test_only_the_selected_product_reaches_the_agent(tmp_path):
     config = hostConfig(tmp_path)
     config.update({
         "harnesses": {
@@ -153,18 +154,18 @@ def test_native_group_is_preserved_and_overrides_apply_only_to_the_selection(tmp
         config, overrides={"model": "override/model", "agent": "custom-agent"},
     ).cfg
 
-    assert cfg.activeHarness == "opencode"
-    assert cfg.harnesses["opencode"].model == "override/model"
-    assert cfg.optionsFor("opencode")["agent"] == "custom-agent"
-    assert cfg.harnesses["native"].model == "native/original"
-    assert cfg.harnesses["native"].gateway.baseUrl == "http://127.0.0.1:9/v1"
-    assert cfg.harnesses["native"].gateway.apiKeyEnv is None
-    assert cfg.optionsFor("native") == {"allowedTools": []}
-    assert "agent" not in cfg.optionsFor("native")
+    assert cfg.harness.name == "opencode"
+    assert (cfg.model().provider, cfg.model().name) == ("override", "model")
+    assert cfg.harness.options["agent"] == "custom-agent"
+    assert cfg.harness.gateway is None
+    snapshot = cfg.toDocument()
+    assert "harnesses" not in snapshot
+    assert "activeHarness" not in snapshot
+    assert "native/original" not in str(snapshot)
     assert config.getHarnessSettings("opencode")["model"] == "opencode/original"
 
 
-def test_native_harness_can_be_selected_without_losing_other_groups(tmp_path):
+def test_native_harness_can_be_selected_as_the_single_product(tmp_path):
     config = hostConfig(tmp_path)
     config.update({
         "defaultHarness": "native",
@@ -176,11 +177,11 @@ def test_native_harness_can_be_selected_without_losing_other_groups(tmp_path):
 
     cfg = createExecutor(config).cfg
 
-    assert cfg.activeHarness == "native"
-    assert cfg.harnesses["native"].model == "native/model"
-    assert cfg.harnesses["native"].gateway.baseUrl == "http://127.0.0.1:9/v1"
-    assert "baseUrl" not in cfg.optionsFor("native")
-    assert "opencode" in cfg.harnesses
+    assert cfg.harness.name == "native"
+    assert (cfg.model().provider, cfg.model().name) == ("native", "model")
+    assert cfg.harness.gateway.base_url == "http://127.0.0.1:9/v1"
+    assert "baseUrl" not in cfg.harness.options
+    assert "opencode" not in str(cfg.toDocument())
 
 
 def test_unknown_option_is_rejected_by_harness_construction(tmp_path):
@@ -229,10 +230,10 @@ def test_open_code_native_paths_merge_common_and_group_environment(tmp_path):
 
     cfg = createExecutor(config).cfg
 
-    assert cfg.harnesses["opencode"].configFile == (
+    assert cfg.harness.config_file == (
         tmp_path / "common" / "effective.jsonc"
     ).resolve()
-    assert cfg.optionsFor("opencode")["database"] == str(
+    assert cfg.harness.options["database"] == str(
         (tmp_path / "opencode" / "effective.db").resolve()
     )
 
@@ -257,14 +258,14 @@ def test_environment_policy_from_config_converts_resources(tmp_path):
 
     assert isinstance(policy, EnvironmentPolicy)
     assert policy.mode == "host"
-    assert policy.tempRoot == (tmp_path / "tmp").resolve()
-    assert policy.artifactDirectory == (tmp_path / "artifacts").resolve()
-    assert policy.readOnlyPaths == ((tmp_path / "read-only").resolve(),)
-    assert policy.writablePaths == ((tmp_path / "writable").resolve(),)
+    assert policy.temp_root == (tmp_path / "tmp").resolve()
+    assert policy.artifact_directory == (tmp_path / "artifacts").resolve()
+    assert policy.read_only_paths == ((tmp_path / "read-only").resolve(),)
+    assert policy.writable_paths == ((tmp_path / "writable").resolve(),)
     assert policy.bindings == (
         PathBinding((tmp_path / "source").resolve(), "${RUN}/mounted", True),
     )
-    assert policy.inheritEnvironment == ("PATH",)
+    assert policy.inherit_environment == ("PATH",)
     assert policy.network is False
 
 
@@ -336,7 +337,7 @@ def test_workflow_executor_protects_the_adapter_with_a_read_only_policy(tmp_path
     assert agent.cfg.paths.workspace == work.resolve()
     policy = agent.cfg.exec
     assert policy.mode == "sandbox"
-    assert policy.workspaceAccess == "read-only"
+    assert policy.workspace_access == "read-only"
     for protected in (
         config.getPath("library"),
         config.configFile,
@@ -346,7 +347,7 @@ def test_workflow_executor_protects_the_adapter_with_a_read_only_policy(tmp_path
         config.getPath("artifacts"),
         config.getPath("opencodeDatabase"),
     ):
-        assert protected.resolve() in policy.protectedRoots
+        assert protected.resolve() in policy.protected_roots
 
 
 def test_workflow_materials_cannot_overlap_the_artifact_directory(tmp_path):

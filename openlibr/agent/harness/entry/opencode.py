@@ -6,10 +6,11 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.configuration import HarnessConfigBuilder
+from ...utils.configuration import HarnessConfigBuilder, ModelConfig
 
 
 class OpenCodeHarness(Harness):
@@ -84,25 +85,12 @@ class OpenCodeHarness(Harness):
             )
         return Path(value).expanduser().resolve()
 
-    @staticmethod
-    def _modelValue(value: object) -> str | None:
-        if value is None:
-            return None
-        if (
-            not isinstance(value, str) or "/" not in value
-            or any(not part for part in value.split("/", 1))
-        ):
-            raise ValueError(
-                "model must be provider/model, or None for native configuration"
-            )
-        return value
-
     @classmethod
     def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
         configFile = os.environ.get("OPENCODE_CONFIG", "")
         if configFile:
-            if cfg.configFile() is None:
-                cfg.configFile(str(Path(configFile).expanduser().resolve()))
+            if cfg.config_file() is None:
+                cfg.config_file(str(Path(configFile).expanduser().resolve()))
         else:
             base = Path(
                 os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
@@ -111,8 +99,8 @@ class OpenCodeHarness(Harness):
                 path for path in (base / "opencode.json", base / "opencode.jsonc")
                 if path.is_file()
             ]
-            if len(existing) == 1 and cfg.configFile() is None:
-                cfg.configFile(str(existing[0].expanduser().resolve()))
+            if len(existing) == 1 and cfg.config_file() is None:
+                cfg.config_file(str(existing[0].expanduser().resolve()))
         database = os.environ.get("OPENCODE_DB", "")
         if database:
             if database != ":memory:":
@@ -131,39 +119,26 @@ class OpenCodeHarness(Harness):
 
     def __init__(self, config) -> None:
         super().__init__(config)
-        options = config.optionsFor(self.name)
-        group = self.group
-        self._model = self._modelValue(group.model)
+        options = config.harness.options
+        group = config.harness
         self._executable = group.executable or options.get(
             "executable", "opencode",
         )
-        self._configFile = group.configFile or self._pathValue(
+        self._configFile = group.config_file or self._pathValue(
             options.get("configFile"), "configFile",
         )
         self._gateway = group.gateway
         self._permissions = options.get("permissions")
         self._agent = options.get("agent", "build")
         self._promptMode = options.get("promptMode", "append")
-        if self._gateway is not None and self._model is None:
-            raise ValueError(
-                "OpenCode gateway requires a model with provider/model"
-            )
         if self._configFile is not None and not self._configFile.is_file():
             raise FileNotFoundError(self._configFile)
-        if (
-            config.exec.mode == "sandbox" and self._model is None
-            and self._configFile is None
-        ):
-            raise ValueError(
-                "Private OpenCode environments require an explicit model or "
-                "native config file"
-            )
 
     def _requirements(self) -> EnvironmentRequirements:
-        options = self._cfg.optionsFor(self.name)
-        group = self.group
+        options = self._cfg.harness.options
+        group = self._cfg.harness
         executable = group.executable or options.get("executable", "opencode")
-        configFile = group.configFile or self._pathValue(
+        configFile = group.config_file or self._pathValue(
             options.get("configFile"), "configFile",
         )
         database = self._pathValue(options.get("database"), "database")
@@ -186,10 +161,78 @@ class OpenCodeHarness(Harness):
             environment=self._environment(),
         )
 
+    def listModels(self) -> list[ModelConfig]:
+        with self._execution.open(uuid4().hex) as scope:
+            environment = scope.environment(self._environment())
+            environment["PWD"] = str(scope.workDirectory)
+            if self._configFile is not None:
+                environment["OPENCODE_CONFIG"] = str(self._configFile)
+            process = self._runner.run(
+                [self._executable, "models"],
+                cwd=scope.workDirectory,
+                environment=environment,
+                input="",
+                timeout=10,
+                runEnvironment=scope,
+            )
+        if process.status == "timed_out":
+            raise RuntimeError(
+                "OpenCode model listing timed out after 10 seconds"
+            )
+        if process.status == "cancelled":
+            raise RuntimeError("OpenCode model listing was cancelled")
+        if process.status == "failed":
+            raise RuntimeError(
+                "OpenCode model listing failed: "
+                + (process.error or process.status)
+            )
+        if process.status != "exited":
+            raise RuntimeError(
+                "OpenCode model listing ended with status: "
+                f"{process.status}"
+            )
+        if process.returncode != 0:
+            raise RuntimeError(
+                "OpenCode model listing exited with code "
+                f"{process.returncode}"
+            )
+        models: list[ModelConfig] = []
+        seen: set[tuple[str, str]] = set()
+        for line in process.stdout.splitlines():
+            value = line.strip()
+            if not value or "/" not in value:
+                continue
+            provider, name = value.split("/", 1)
+            provider, name = provider.strip(), name.strip()
+            if not provider or not name:
+                continue
+            identity = (provider, name)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            models.append(ModelConfig(provider, name))
+        return models
+
     def _executeNative(self) -> None:
         context = self._context
         scope = self._runEnvironment
         workspace = self._cfg.paths.workspace
+        model = self._cfg.model()
+        if self._gateway is not None and model is None:
+            raise ValueError(
+                "OpenCode gateway requires a model with provider/name"
+            )
+        if (
+            self._cfg.exec.mode == "sandbox" and model is None
+            and self._configFile is None
+        ):
+            raise ValueError(
+                "Private OpenCode environments require an explicit model or "
+                "native config file"
+            )
+        modelId = (
+            None if model is None else f"{model.provider}/{model.name}"
+        )
         database = scope.statePath("database")
         environment = scope.environment(
             self._environment(), self._variables,
@@ -205,7 +248,7 @@ class OpenCodeHarness(Harness):
                 "OPENCODE_CONFIG_CONTENT must be a native config object"
             )
         if self._gateway is not None:
-            provider = self._model.split("/", 1)[0]
+            provider = model.provider
             providers = overlay.get("provider")
             if providers is None:
                 providers = {}
@@ -228,16 +271,16 @@ class OpenCodeHarness(Harness):
                 raise ValueError(
                     f"provider.{provider}.options must be a native config object"
                 )
-            providerOptions["baseURL"] = self._gateway.baseUrl
-            if self._gateway.apiKeyEnv is not None:
-                apiKey = environment.get(self._gateway.apiKeyEnv)
+            providerOptions["baseURL"] = self._gateway.base_url
+            if self._gateway.api_key_env is not None:
+                apiKey = environment.get(self._gateway.api_key_env)
                 if not apiKey:
                     raise RuntimeError(
                         "Missing API key environment variable: "
-                        f"{self._gateway.apiKeyEnv}"
+                        f"{self._gateway.api_key_env}"
                     )
                 providerOptions["apiKey"] = apiKey
-                environment.pop(self._gateway.apiKeyEnv, None)
+                environment.pop(self._gateway.api_key_env, None)
         serialized = self._serializer.serialize(context)
         if self._promptMode == "append":
             alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(
@@ -272,11 +315,13 @@ class OpenCodeHarness(Harness):
         if self._promptMode == "replace":
             command.extend(["--agent", self._agent])
         command.extend(["--dir", str(workspace)])
-        if self._model is not None:
-            command.extend(["--model", self._model])
+        if modelId is not None:
+            command.extend(["--model", modelId])
+            if model.reasoning is not None:
+                command.extend(["--variant", model.reasoning])
         session = context.productSessionID
         if session is not None:
-            if not self._cfg.exec.persistSessions:
+            if not self._cfg.exec.persist_sessions:
                 raise ValueError(
                     "OpenCode session recovery is disabled for this invocation"
                 )

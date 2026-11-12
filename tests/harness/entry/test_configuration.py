@@ -8,7 +8,8 @@ import pytest
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.agent.utils import (
-    AgentConfig, AgentContext, HarnessConfig, PathConfig,
+    AgentConfig, AgentContext, GatewayConfig, HarnessConfig, ModelConfig,
+    PathConfig,
 )
 
 
@@ -18,33 +19,55 @@ pytestmark = pytest.mark.unit
 def policy(tmp_path):
     return EnvironmentPolicy(
         mode="host",
-        tempRoot=tmp_path / "tmp",
-        artifactDirectory=tmp_path / "artifacts",
-        workspaceAccess="read-write",
+        temp_root=tmp_path / "tmp",
+        artifact_directory=tmp_path / "artifacts",
+        workspace_access="read-write",
     )
 
 
-def config(tmp_path, name, *, model=None, options=None, execution=None):
+def modelConfig(value, harness):
+    if value is None or isinstance(value, ModelConfig):
+        return value
+    provider, name = value.split("/", 1) if "/" in value else (harness, value)
+    return ModelConfig(provider, name)
+
+
+def config(
+    tmp_path, name, *, model=None, options=None, execution=None,
+    executable=None, gateway=None, config_file=None,
+):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
-    return AgentConfig(
+    result = AgentConfig(
         PathConfig(work, tmp_path / "adapter"),
         {},
         execution or policy(tmp_path),
-        name,
-        {name: HarnessConfig(name, model, options or {})},
+        HarnessConfig(
+            name, options or {},
+            executable=executable, gateway=gateway, config_file=config_file,
+        ),
+    )
+    result.useModel(modelConfig(model, name))
+    return result
+
+
+def opencode(
+    tmp_path, *, config_file=None, executable=sys.executable, **options,
+):
+    return config(
+        tmp_path, "opencode", options=options,
+        executable=executable, config_file=config_file,
     )
 
 
-def opencode(tmp_path, **options):
-    options.setdefault("executable", sys.executable)
-    return config(tmp_path, "opencode", options=options)
-
-
-def native(tmp_path, *, model="test/model", execution=None, **options):
-    options.setdefault("baseUrl", "http://127.0.0.1:1/v1")
+def native(
+    tmp_path, *, model="test/model", execution=None,
+    base_url="http://127.0.0.1:1/v1", api_key_env=None, **options,
+):
+    gateway = None if base_url is None else GatewayConfig(base_url, api_key_env)
     return config(
-        tmp_path, "native", model=model, options=options, execution=execution,
+        tmp_path, "native", model=model, options=options,
+        execution=execution, gateway=gateway,
     )
 
 
@@ -53,7 +76,7 @@ def test_opencode_accepts_only_declared_options(tmp_path):
     nativeFile.write_text("{}")
     harness = OpenCodeHarness(opencode(
         tmp_path,
-        configFile=str(nativeFile),
+        config_file=str(nativeFile),
         database=str(tmp_path / "state" / "native.db"),
         alwaysOnFile=str(tmp_path / "AGENTS.md"),
         permissions={"*": "deny", "bash": "allow"},
@@ -98,10 +121,10 @@ def test_context_stages_gate_after_turn_rules_by_harness(tmp_path):
 def test_opencode_paths_and_agent_requirements(tmp_path):
     missing = tmp_path / "missing.jsonc"
     with pytest.raises(FileNotFoundError):
-        OpenCodeHarness(opencode(tmp_path, configFile=str(missing)))
-    with pytest.raises(ValueError, match="nonempty path"):
-        OpenCodeHarness(opencode(tmp_path, configFile=""))
-    with pytest.raises(ValueError, match="nonempty string"):
+        OpenCodeHarness(opencode(tmp_path, config_file=str(missing)))
+    with pytest.raises(ValueError, match="config_file must be a path"):
+        OpenCodeHarness(opencode(tmp_path, config_file=""))
+    with pytest.raises(ValueError, match="nonempty text"):
         OpenCodeHarness(opencode(tmp_path, executable=""))
     with pytest.raises(ValueError, match="promptMode"):
         OpenCodeHarness(opencode(tmp_path, promptMode="invalid"))
@@ -134,7 +157,7 @@ def test_opencode_permissions_use_v1_syntax(tmp_path, permissions, message):
 def test_native_accepts_only_declared_options(tmp_path):
     harness = NativeHarness(native(
         tmp_path,
-        apiKeyEnv="NATIVE_TEST_KEY",
+        api_key_env="NATIVE_TEST_KEY",
         requestTimeout=1.5,
         allowedTools=["run_command"],
     ))
@@ -144,6 +167,20 @@ def test_native_accepts_only_declared_options(tmp_path):
     )
     with pytest.raises(ValueError, match="Unknown native option"):
         NativeHarness(native(tmp_path, timeout=10))
+
+
+def test_native_accepts_legacy_base_url_options(tmp_path):
+    harness = NativeHarness(config(
+        tmp_path, "native", model="test/model",
+        options={
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "apiKeyEnv": "NATIVE_TEST_KEY",
+            "requestTimeout": 1.5,
+        },
+    ))
+    assert harness.status == "created"
+    assert harness._baseUrl == "http://127.0.0.1:1/v1"
+    assert harness._apiKeyEnv == "NATIVE_TEST_KEY"
 
 
 @pytest.mark.parametrize(
@@ -165,17 +202,17 @@ def test_native_base_url_is_an_absolute_credential_free_url(
     tmp_path, value, message,
 ):
     with pytest.raises(ValueError, match=message):
-        NativeHarness(native(tmp_path, baseUrl=value))
+        NativeHarness(native(tmp_path, base_url=value))
 
 
 @pytest.mark.parametrize("value", ["", "9bad", "with-dash", 1, True])
 def test_native_api_key_environment_name_must_be_valid(tmp_path, value):
-    with pytest.raises(ValueError, match="apiKeyEnv"):
-        NativeHarness(native(tmp_path, apiKeyEnv=value))
+    with pytest.raises(ValueError, match="api_key_env"):
+        NativeHarness(native(tmp_path, api_key_env=value))
 
 
 def test_native_api_key_environment_may_be_null(tmp_path):
-    harness = NativeHarness(native(tmp_path, apiKeyEnv=None))
+    harness = NativeHarness(native(tmp_path, api_key_env=None))
     assert harness._apiKeyEnv is None
 
 
@@ -210,20 +247,30 @@ def test_native_allowed_tools_are_closed_and_deduplicated(
         NativeHarness(native(tmp_path, allowedTools=allowedTools))
 
 
-def test_native_model_is_required_and_stripped(tmp_path):
-    with pytest.raises(ValueError, match="model must be a nonempty string"):
-        NativeHarness(native(tmp_path, model=None))
-    with pytest.raises(ValueError, match="model must be a nonempty string"):
-        NativeHarness(native(tmp_path, model="   "))
-    harness = NativeHarness(native(tmp_path, model="  test/model  "))
-    assert harness._model == "test/model"
+def test_native_model_is_required_at_execution_and_uses_model_identity(tmp_path):
+    harness = NativeHarness(native(tmp_path, model=None))
+    assert harness.status == "created"
+    with pytest.raises(ValueError, match="requires a model"):
+        harness._modelIdentifier()
+
+    harness = NativeHarness(native(tmp_path, model="test/model"))
+    assert harness._modelIdentifier() == "test/model"
+
+    harness._cfg.useModel(ModelConfig("native", "local"))
+    assert harness._modelIdentifier() == "local"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_native_model_name_must_be_nonempty(tmp_path, value):
+    with pytest.raises(ValueError, match="Model name"):
+        NativeHarness(native(tmp_path, model=value))
 
 
 def test_native_host_mode_cannot_silently_disable_network(tmp_path):
     execution = EnvironmentPolicy(
         mode="host",
-        tempRoot=tmp_path / "tmp",
-        artifactDirectory=tmp_path / "artifacts",
+        temp_root=tmp_path / "tmp",
+        artifact_directory=tmp_path / "artifacts",
         network=False,
     )
     with pytest.raises(ValueError, match="cannot enforce network=False"):

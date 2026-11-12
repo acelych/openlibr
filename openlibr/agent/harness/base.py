@@ -17,6 +17,7 @@ from ..utils.configuration import (
     AgentConfig,
     HarnessConfig,
     HarnessConfigBuilder,
+    ModelConfig,
 )
 from ..utils.context import AgentContext
 from .serializer import ContextSerializer
@@ -90,7 +91,7 @@ class Harness(ABC):
             raise TypeError("Harness requires an AgentConfig")
         self._cfg = config
         self._runner = ProcessRunner()
-        self.validateConfig(config.optionsFor(self.name))
+        self.validateConfig(config.harness.options)
         requirements = self._requirements()
         self._execution = ExecutionEnvironment(config, requirements)
         self._serializer = self._createSerializer()
@@ -116,10 +117,10 @@ class Harness(ABC):
 
     @property
     def group(self) -> HarnessConfig:
-        return self._cfg.harnesses[self.name]
+        return self._cfg.harness
 
     def _environment(self) -> dict[str, str]:
-        return {**self._cfg.environment, **self.group.environment}
+        return {**self._cfg.environment, **self._cfg.harness.environment}
 
     @property
     def status(self) -> str:
@@ -159,7 +160,7 @@ class Harness(ABC):
         policy = self._cfg.exec
         if feature == "loopback":
             return policy.mode == "host" or policy.network
-        if feature == "sessionResume" and not policy.persistSessions:
+        if feature == "sessionResume" and not policy.persist_sessions:
             return False
         return feature in self.features
 
@@ -167,26 +168,32 @@ class Harness(ABC):
         self._cancelSignal.set()
 
     def load(self, context: AgentContext) -> None:
-        if self._running:
+        if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Cannot load a context while the harness is running")
-        if not isinstance(context, AgentContext):
-            raise TypeError("Harness context must be an AgentContext")
-        context.validate()
-        unsupported = [
-            stage for stage in context.requiredStages()
-            if stage not in self.contextStages
-        ]
-        if unsupported:
-            raise ValueError(
-                f"Harness {self.name} does not support context stage: "
-                f"{unsupported[0]}"
-            )
-        self._context = context
+        try:
+            if not isinstance(context, AgentContext):
+                raise TypeError("Harness context must be an AgentContext")
+            context.validate()
+            unsupported = [
+                stage for stage in context.requiredStages()
+                if stage not in self.contextStages
+            ]
+            if unsupported:
+                raise ValueError(
+                    f"Harness {self.name} does not support context stage: "
+                    f"{unsupported[0]}"
+                )
+            self._context = context
+        finally:
+            self._runLock.release()
 
     def eject(self) -> None:
-        if self._running:
+        if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Cannot eject a context while the harness is running")
-        self._context = None
+        try:
+            self._context = None
+        finally:
+            self._runLock.release()
 
     @final
     def run(

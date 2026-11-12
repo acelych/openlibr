@@ -13,6 +13,7 @@ from openlibr.agent.utils.configuration import (
     GatewayConfig,
     HarnessConfig,
     HarnessConfigBuilder,
+    ModelConfig,
     PathBinding,
     PathConfig,
 )
@@ -21,43 +22,82 @@ from openlibr.agent.utils.configuration import (
 pytestmark = pytest.mark.unit
 
 
+_LEGACY_EXEC_NAMES = {
+    "backend_executable": "backendExecutable",
+    "temp_root": "tempRoot",
+    "artifact_directory": "artifactDirectory",
+    "workspace_access": "workspaceAccess",
+    "inherit_environment": "inheritEnvironment",
+    "read_only_paths": "readOnlyPaths",
+    "writable_paths": "writablePaths",
+    "protected_roots": "protectedRoots",
+    "runtime_paths": "runtimePaths",
+    "persist_sessions": "persistSessions",
+    "retain_on_failure": "retainOnFailure",
+    "inherit_home": "inheritHome",
+}
+
+
 def modeOf(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
+
+
+def legacyExec(document):
+    return {
+        _LEGACY_EXEC_NAMES.get(key, key): value
+        for key, value in document.items()
+    }
+
+
+def legacyHarness(document):
+    gateway = document["gateway"]
+    return {
+        "harness": document["name"],
+        "executable": document["executable"],
+        "model": "legacy/model",
+        "gateway": (
+            None
+            if gateway is None
+            else {
+                "baseUrl": gateway["base_url"],
+                "apiKeyEnv": gateway["api_key_env"],
+            }
+        ),
+        "configFile": document["config_file"],
+        "environment": dict(document["environment"]),
+        "options": dict(document["options"]),
+    }
 
 
 def test_builder_groups_options_and_public_values(tmp_path):
     builder = (
         AgentConfigBuilder()
-        .harness.active("native")
-        .harness.model("provider/model")
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("NATIVE_API_KEY", "value")
+        .harness.name("native")
         .harness.native("allowedTools", ["run_command"])
-        .environment("NATIVE_API_KEY", "value")
-        .workspace(tmp_path / "workspace")
-        .adapter(tmp_path / "adapter")
     )
 
     config = builder.build()
 
-    assert config.activeHarness == "native"
-    assert set(config.harnesses) == {"opencode", "native"}
-    assert config.harnesses["native"].model == "provider/model"
-    assert config.optionsFor("native") == {"allowedTools": ["run_command"]}
-    options = config.optionsFor("native")
+    assert config.harness.name == "native"
+    assert config.model() is None
+    assert config.harness.options == {"allowedTools": ["run_command"]}
+    options = config.harness.options
     options["extra"] = True
-    assert "extra" not in config.optionsFor("native")
+    assert "extra" not in config.harness.options
     assert config.environment == {"NATIVE_API_KEY": "value"}
     environment = config.environment
     environment["extra"] = "new"
     assert "extra" not in config.environment
     assert config.paths.workspace == (tmp_path / "workspace").resolve()
     assert config.paths.adapter == (tmp_path / "adapter").resolve()
-    with pytest.raises(KeyError):
-        config.optionsFor("missing")
 
 
 def test_harness_options_are_deep_copied_json_values(tmp_path):
     nested = {"items": [1, 2.5, True, None, {"key": "value"}]}
-    group = HarnessConfig("native", "provider/model", {"nested": nested})
+    group = HarnessConfig("native", {"nested": nested})
     nested["items"].append("changed")
 
     assert group.options == {
@@ -69,15 +109,11 @@ def test_harness_options_are_deep_copied_json_values(tmp_path):
         "nested": {"items": [1, 2.5, True, None, {"key": "value"}]},
     }
 
-    builder = (
-        AgentConfigBuilder()
-        .harness.active("native")
-        .harness.native("nested", nested)
-    )
+    builder = AgentConfigBuilder().harness.native("nested", nested)
     first = builder.build()
     second = builder.build()
-    first.optionsFor("native")["nested"]["items"].append("first only")
-    assert "first only" not in second.optionsFor("native")["nested"]["items"]
+    first.harness.options["nested"]["items"].append("first only")
+    assert "first only" not in second.harness.options["nested"]["items"]
 
     cyclic = []
     cyclic.append(cyclic)
@@ -94,132 +130,232 @@ def test_harness_options_are_deep_copied_json_values(tmp_path):
 
 
 def test_builder_is_mutable_and_build_snapshots_are_independent(tmp_path):
-    builder = AgentConfigBuilder().workspace(tmp_path / "base")
+    builder = AgentConfigBuilder().paths.workspace(tmp_path / "base")
     snapshot = builder.build()
 
-    assert builder.environment("KEY", "value") is builder
-    assert builder.workspace(tmp_path / "changed") is builder
-    assert builder.harness.active("native") is builder
+    assert builder.environment.set("KEY", "value") is builder
+    assert builder.paths.workspace(tmp_path / "changed") is builder
+    assert builder.harness.name("native") is builder
     assert builder.build().paths.workspace == (tmp_path / "changed").resolve()
     assert builder.build().environment == {"KEY": "value"}
-    assert builder.build().activeHarness == "native"
-    assert set(builder.build().harnesses) == {"opencode", "native"}
+    assert builder.build().harness.name == "native"
 
     assert snapshot.paths.workspace == (tmp_path / "base").resolve()
     assert snapshot.environment == {}
-    assert snapshot.activeHarness == "opencode"
-    assert set(snapshot.harnesses) == {"opencode"}
+    assert snapshot.harness.name == "opencode"
 
 
-def test_from_source_copies_every_group(tmp_path):
+def test_from_source_copies_each_configuration_area(tmp_path):
     source = (
         AgentConfigBuilder()
-        .workspace(tmp_path / "workspace")
-        .adapter(tmp_path / "adapter")
-        .environment("NATIVE_API_KEY", "source")
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("NATIVE_API_KEY", "source")
         .exec.mode("host")
-        .harness.active("native")
-        .harness.model("source/model")
+        .harness.name("native")
         .harness.native("baseUrl", "http://127.0.0.1:8000/v1")
     )
     clone = (
         AgentConfigBuilder(source)
-        .harness.active("opencode")
-        .harness.model("copy/model")
+        .harness.name("opencode")
     )
 
     sourceConfig = source.build()
     cloneConfig = clone.build()
 
-    assert cloneConfig.activeHarness == "opencode"
+    assert cloneConfig.harness.name == "opencode"
     assert cloneConfig.paths.workspace == sourceConfig.paths.workspace
     assert cloneConfig.paths.adapter == sourceConfig.paths.adapter
     assert cloneConfig.environment == {"NATIVE_API_KEY": "source"}
     assert cloneConfig.exec.mode == "host"
-    assert cloneConfig.harnesses["native"].model == "source/model"
-    assert cloneConfig.optionsFor("native") == {
+    assert cloneConfig.model() is None
+    assert cloneConfig.harness.options == {
         "baseUrl": "http://127.0.0.1:8000/v1",
     }
-    assert cloneConfig.harnesses["opencode"].model == "copy/model"
-    assert sourceConfig.harnesses["opencode"].model is None
+    assert sourceConfig.model() is None
 
     extended = AgentConfigBuilder(source).harness.native("extra", True)
-    assert "extra" not in cloneConfig.optionsFor("native")
-    assert extended.build().optionsFor("native")["extra"] is True
+    assert "extra" not in cloneConfig.harness.options
+    assert extended.build().harness.options["extra"] is True
 
-    source.workspace(tmp_path / "changed").environment("NATIVE_API_KEY", "changed")
+    source.paths.workspace(tmp_path / "changed")
+    source.environment.set("NATIVE_API_KEY", "changed")
     assert source.build().environment == {"NATIVE_API_KEY": "changed"}
     assert source.build().paths.workspace == (tmp_path / "changed").resolve()
     assert cloneConfig.paths.workspace == (tmp_path / "workspace").resolve()
     assert cloneConfig.environment == {"NATIVE_API_KEY": "source"}
-    assert cloneConfig.harnesses["native"].model == "source/model"
+    assert cloneConfig.model() is None
     with pytest.raises(TypeError):
         AgentConfigBuilder(object())
+
+
+def test_to_builder_copies_every_scope_with_a_fresh_revision(tmp_path):
+    config = (
+        AgentConfigBuilder()
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("ROOT", "root")
+        .exec.mode("host")
+        .exec.temp_root(tmp_path / "tmp")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .exec.workspace_access("read-write")
+        .exec.network(False)
+        .harness.name("native")
+        .harness.executable("native-binary")
+        .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+        .harness.config_file(str(tmp_path / "harness.json"))
+        .harness.environment.set("HARNESS", "harness")
+        .harness.native("allowedTools", ["run_command"])
+        .build()
+    )
+    config.useModel(ModelConfig("provider", "model"))
+    document = config.toDocument()
+    assert "model" not in document["harness"]
+    document["revision"] = 7
+    reloaded = AgentConfig.fromDocument(document)
+    assert reloaded.revision == 7
+    assert reloaded.model() is None
+
+    builder = reloaded.toBuilder()
+    built = builder.build()
+
+    assert isinstance(builder, AgentConfigBuilder)
+    assert builder is not reloaded
+    assert built.revision == 0
+    assert built.model() is None
+    assert built.paths.workspace == reloaded.paths.workspace
+    assert built.paths.adapter == reloaded.paths.adapter
+    assert built.environment == {"ROOT": "root"}
+    assert built.exec == reloaded.exec
+    assert built.harness.name == "native"
+    assert built.harness.executable == "native-binary"
+    assert built.harness.gateway.base_url == "https://example.com/v1"
+    assert built.harness.gateway.api_key_env == "REMOTE_KEY"
+    assert built.harness.config_file == (tmp_path / "harness.json").resolve()
+    assert built.harness.environment == {"HARNESS": "harness"}
+    assert built.harness.options == {"allowedTools": ["run_command"]}
+
+
+def test_to_builder_is_an_independent_setup(tmp_path):
+    config = (
+        AgentConfigBuilder()
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("ROOT", "root")
+        .exec.mode("host")
+        .exec.network(False)
+        .harness.name("native")
+        .harness.native("key", "value")
+        .build()
+    )
+    config.useModel(ModelConfig("source", "model"))
+
+    builder = config.toBuilder()
+    builder.paths.workspace(tmp_path / "derived")
+    builder.paths.adapter(tmp_path / "derived-adapter")
+    builder.environment.set("ROOT", "derived")
+    builder.exec.network(True)
+    builder.harness.name("opencode")
+    builder.harness.native("key", "changed")
+
+    derived = builder.build()
+    assert derived.paths.workspace == (tmp_path / "derived").resolve()
+    assert derived.paths.adapter == (tmp_path / "derived-adapter").resolve()
+    assert derived.environment == {"ROOT": "derived"}
+    assert derived.exec.network is True
+    assert derived.harness.name == "opencode"
+    assert derived.model() is None
+    assert derived.harness.options == {"key": "changed"}
+
+    assert config.paths.workspace == (tmp_path / "workspace").resolve()
+    assert config.paths.adapter == (tmp_path / "adapter").resolve()
+    assert config.environment == {"ROOT": "root"}
+    assert config.exec.network is False
+    assert config.harness.name == "native"
+    assert config.model().provider == "source"
+    assert config.model().name == "model"
+    assert config.harness.options == {"key": "value"}
+    assert config.revision == 0
+
+
+def test_to_builder_drops_dynamic_model_and_switches_harness_name(tmp_path):
+    config = (
+        AgentConfigBuilder()
+        .harness.name("native")
+        .build()
+    )
+    config.useModel(ModelConfig("provider", "model"))
+
+    derived = config.toBuilder().build()
+    assert derived.model() is None
+    assert config.model().provider == "provider"
+
+    nameBuilder = config.toBuilder().harness.name("opencode")
+    switched = nameBuilder.build()
+    assert switched.harness.name == "opencode"
+    assert switched.model() is None
+    assert config.harness.name == "native"
+    assert config.model().name == "model"
 
 
 def test_builder_values_accept_source_builders(tmp_path):
     source = (
         AgentConfigBuilder()
-        .workspace(tmp_path / "workspace")
-        .adapter(tmp_path / "adapter")
-        .environment("KEY", "value")
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("KEY", "value")
         .exec.mode("host")
-        .harness.active("native")
-        .harness.model("source/model")
+        .harness.name("native")
         .harness.native("baseUrl", "http://127.0.0.1:8000/v1")
     )
     target = (
         AgentConfigBuilder()
-        .harness.group(source)
-        .harness.active(source)
-        .workspace(source)
-        .adapter(source)
-        .environment(source)
+        .paths.workspace(source)
+        .paths.adapter(source)
+        .environment.update(source.environment())
         .exec.policy(source)
-        .harness.model(source)
-        .harness.native(source)
+        .harness(source)
     )
 
     built = target.build()
-    assert built.activeHarness == "native"
+    assert built.harness.name == "native"
     assert built.paths.workspace == (tmp_path / "workspace").resolve()
     assert built.paths.adapter == (tmp_path / "adapter").resolve()
     assert built.environment == {"KEY": "value"}
     assert built.exec == source.exec.policy()
-    assert built.harnesses["native"].model == "source/model"
-    assert built.optionsFor("native") == {
+    assert built.model() is None
+    assert built.harness.options == {
         "baseUrl": "http://127.0.0.1:8000/v1",
     }
 
     changedSource = (
         source
-        .workspace(tmp_path / "changed")
-        .environment("KEY", "changed")
+        .paths.workspace(tmp_path / "changed")
+        .environment.set("KEY", "changed")
         .exec.mode("sandbox")
-        .harness.model("changed/model")
         .harness.native("baseUrl", "changed")
     )
     assert changedSource.build().environment == {"KEY": "changed"}
     assert built.paths.workspace == (tmp_path / "workspace").resolve()
     assert built.environment == {"KEY": "value"}
     assert built.exec.mode == "host"
-    assert built.harnesses["native"].model == "source/model"
-    assert built.optionsFor("native") == {
+    assert built.model() is None
+    assert built.harness.options == {
         "baseUrl": "http://127.0.0.1:8000/v1",
     }
 
 
-def test_environment_and_exec_accept_single_source_values(tmp_path):
+def test_environment_and_exec_accept_single_source_values():
     source = (
         AgentConfigBuilder()
-        .environment("KEY", "source")
-        .environment("OTHER", "other")
+        .environment.set("KEY", "source")
+        .environment.set("OTHER", "other")
         .exec.mode("host")
         .exec.network(False)
     )
     target = (
         AgentConfigBuilder()
-        .environment("KEY", source)
+        .environment.update({"KEY": source.environment.get("KEY")})
         .exec.mode(source)
     )
 
@@ -229,42 +365,55 @@ def test_environment_and_exec_accept_single_source_values(tmp_path):
     assert built.exec.network is True
 
     with pytest.raises(KeyError):
-        target.environment("missing", source)
-    with pytest.raises(TypeError):
-        target.environment(source, "value")
+        target.environment.get("missing")
+    with pytest.raises(ValueError):
+        target.environment.update(source)
+    with pytest.raises(ValueError):
+        target.environment.set("KEY", 1)
     with pytest.raises(TypeError):
         target.exec.mode(source, "value")
 
 
-def test_group_accepts_source_builder_and_overrides_same_names():
-    source = (
-        AgentConfigBuilder()
-        .harness.group(HarnessConfig("native", "source/model", {"a": 1}))
-        .harness.group(HarnessConfig("extra"))
-    )
-    target = (
-        AgentConfigBuilder()
-        .harness.group(HarnessConfig("native", "target/model", {"a": 0}))
-        .harness.group(source)
-    )
+def test_environment_get_set_update_and_call(tmp_path):
+    builder = AgentConfigBuilder()
+    assert builder.environment() == {}
 
-    built = target.build()
-    assert built.harnesses["native"].model == "source/model"
-    assert built.optionsFor("native") == {"a": 1}
-    assert "extra" in built.harnesses
-    assert built.activeHarness == "opencode"
+    assert builder.environment.set("KEY", "value") is builder
+    assert builder.environment.set("OTHER", "second") is builder
+    assert builder.environment() == {"KEY": "value", "OTHER": "second"}
+    assert builder.environment.get("KEY") == "value"
+
+    snapshot = builder.environment()
+    snapshot["KEY"] = "changed"
+    assert builder.environment()["KEY"] == "value"
+
+    assert builder.environment.update({"KEY": "updated"}) is builder
+    assert builder.environment() == {"KEY": "updated", "OTHER": "second"}
+
+    with pytest.raises(ValueError):
+        builder.environment.set("", "value")
+    with pytest.raises(ValueError):
+        builder.environment.update({"KEY": 1})
 
 
-def test_active_and_policy_accept_source_builders():
-    source = AgentConfigBuilder().harness.active("native")
-    target = AgentConfigBuilder().harness.active("native")
+def test_root_environment_names_reuse_harness_validation(tmp_path):
+    builder = AgentConfigBuilder().paths.workspace(tmp_path)
+    paths = PathConfig(tmp_path, tmp_path / "adapter")
 
-    assert target.harness.active(source) is target
-    assert target.build().activeHarness == "native"
-    assert AgentConfigBuilder().harness.active(source).build().activeHarness == (
-        "native"
-    )
+    for name in ("", "BAD=NAME", "BAD\x00NAME"):
+        with pytest.raises(ValueError):
+            builder.environment.set(name, "value")
+        with pytest.raises(ValueError):
+            builder.environment.update({name: "value"})
+        with pytest.raises(ValueError):
+            AgentConfig(paths, environment={name: "value"})
 
+    builder._environment = {"BAD=NAME": "value"}
+    with pytest.raises(ValueError):
+        builder.build()
+
+
+def test_policy_accepts_source_builders():
     policy = EnvironmentPolicy(mode="host")
     copied = AgentConfigBuilder().exec.policy(
         AgentConfigBuilder().exec.policy(policy),
@@ -272,70 +421,71 @@ def test_active_and_policy_accept_source_builders():
     assert copied.exec.policy() is policy
 
 
-def test_model_and_native_report_missing_source_groups():
+def test_native_options_copy_from_source_builders():
     source = (
         AgentConfigBuilder()
-        .harness.active("other")
-        .harness.model("other/model")
-    )
-    target = AgentConfigBuilder().harness.active("native")
-
-    with pytest.raises(ValueError, match="not configured in source"):
-        target.harness.model(source)
-    with pytest.raises(ValueError, match="not configured in source"):
-        target.harness.native(source)
-
-    sourceOption = (
-        AgentConfigBuilder()
-        .harness.active("native")
+        .harness.name("other")
         .harness.native("key", "value")
     )
-    assert target.harness.native(sourceOption).build().optionsFor(
-        "native",
-    ) == {"key": "value"}
+    target = AgentConfigBuilder().harness.name("native")
+
+    assert target.harness.native(source) is target
+    assert target.build().harness.options == {"key": "value"}
 
 
-def test_group_adds_and_replaces_named_groups(tmp_path):
-    builder = AgentConfigBuilder().harness.group(
-        HarnessConfig("native", "first/model", {"baseUrl": "a"}),
-    )
-    first = builder.build()
+def test_builder_has_no_model_entry():
+    builder = AgentConfigBuilder()
 
-    assert first.activeHarness == "opencode"
-    assert first.harnesses["native"].model == "first/model"
-    assert first.optionsFor("native") == {"baseUrl": "a"}
-
-    assert builder.harness.group(
-        HarnessConfig("native", "second/model", {"baseUrl": "b"}),
-    ) is builder
-    second = builder.build()
-
-    assert second.harnesses["native"].model == "second/model"
-    assert second.optionsFor("native") == {"baseUrl": "b"}
-    assert first.harnesses["native"].model == "first/model"
-    assert first.optionsFor("native") == {"baseUrl": "a"}
-    with pytest.raises(ValueError, match="HarnessConfig"):
-        builder.harness.group(object())
+    assert not hasattr(builder, "model")
+    assert not hasattr(builder.harness, "model")
+    assert not hasattr(builder.harness, "defaultModel")
+    with pytest.raises(TypeError):
+        HarnessConfig("native", model="provider/model")
+    with pytest.raises(ValueError, match="options"):
+        HarnessConfig("native", "provider/model")
 
 
-def test_active_creates_missing_groups_and_selects_them():
-    builder = AgentConfigBuilder().harness.group(HarnessConfig("native"))
+def test_model_config_and_dynamic_configuration_state(tmp_path):
+    with pytest.raises(ValueError, match="provider"):
+        ModelConfig("", "name")
+    with pytest.raises(ValueError, match="name"):
+        ModelConfig("provider", "")
+    with pytest.raises(ValueError, match="reasoning"):
+        ModelConfig("provider", "name", reasoning="")
 
-    assert builder.harness.active("native") is builder
-    assert builder.harness.active() == "native"
-    assert builder.build().activeHarness == "native"
+    model = ModelConfig("provider", "name")
+    assert model.provider == "provider"
+    assert model.name == "name"
+    assert model.reasoning is None
+    assert not hasattr(ModelConfig, "fromId")
 
-    assert builder.harness.active("missing") is builder
-    built = builder.build()
-    assert built.activeHarness == "missing"
-    assert built.harnesses["missing"].model is None
-    assert built.optionsFor("missing") == {}
+    same = ModelConfig("provider", "name")
+    reasoning = ModelConfig("provider", "name", "high")
+    assert model == same
+    assert model != reasoning
+    assert hash(model) == hash(same)
+    assert len({model, same, reasoning}) == 2
+
+    config = AgentConfigBuilder().paths.workspace(tmp_path).build()
+    assert hasattr(config, "useModel")
+    assert config.model() is None
+    config.useModel(model)
+    assert config.model() is model
+    config.useModel(ModelConfig("provider", "name", "high"))
+    assert config.model().reasoning == "high"
+    config.useModel(None)
+    assert config.model() is None
+    for invalid in ("provider/name", "", 1, object()):
+        with pytest.raises(ValueError):
+            config.useModel(invalid)
+    with pytest.raises(TypeError):
+        config.useModel(ModelConfig("provider", "name"), reasoning="high")
 
 
 def test_exec_getter_setter_and_policy(tmp_path):
     builder = AgentConfigBuilder()
     assert builder.exec.policy() == EnvironmentPolicy(
-        mode="host", inheritHome=True,
+        mode="host", inherit_home=True,
     )
 
     changed = builder.exec.mode("host")
@@ -343,19 +493,19 @@ def test_exec_getter_setter_and_policy(tmp_path):
     assert changed is builder
     assert builder.exec.mode() == "host"
 
-    changed = changed.exec.tempRoot(tmp_path / "tmp")
+    changed = changed.exec.temp_root(tmp_path / "tmp")
     changed = changed.exec.bindings((
         PathBinding(tmp_path, target="${RUN}/mounted", writable=True),
     ))
-    assert changed.exec.tempRoot() == tmp_path / "tmp"
+    assert changed.exec.temp_root() == tmp_path / "tmp"
     assert changed.exec.bindings() == (
         PathBinding(tmp_path, target="${RUN}/mounted", writable=True),
     )
 
     policy = EnvironmentPolicy(
         mode="host",
-        tempRoot=tmp_path / "policy-tmp",
-        artifactDirectory=tmp_path / "policy-artifacts",
+        temp_root=tmp_path / "policy-tmp",
+        artifact_directory=tmp_path / "policy-artifacts",
     )
     replaced = changed.exec.policy(policy)
     assert replaced is builder
@@ -363,16 +513,16 @@ def test_exec_getter_setter_and_policy(tmp_path):
     assert built.exec == policy
     assert built.exec is not policy
 
-    with pytest.raises(ValueError, match="workspaceAccess"):
-        builder.exec.workspaceAccess("sometimes")
+    with pytest.raises(ValueError, match="workspace_access"):
+        builder.exec.workspace_access("sometimes")
     with pytest.raises(ValueError, match="EnvironmentPolicy"):
         builder.exec.policy(object())
 
     sandboxed = (AgentConfigBuilder().exec.mode("sandbox")).build()
     assert sandboxed.exec.mode == "sandbox"
-    assert sandboxed.exec.inheritHome is False
-    with pytest.raises(ValueError, match="inheritHome"):
-        AgentConfigBuilder().exec.mode("sandbox").exec.inheritHome(True)
+    assert sandboxed.exec.inherit_home is False
+    with pytest.raises(ValueError, match="inherit_home"):
+        AgentConfigBuilder().exec.mode("sandbox").exec.inherit_home(True)
 
 
 def test_each_exec_field_getter_and_setter_returns_root(tmp_path):
@@ -380,29 +530,29 @@ def test_each_exec_field_getter_and_setter_returns_root(tmp_path):
     binding = PathBinding(tmp_path / "src", target="${HOME}/bound", writable=True)
     values = {
         "mode": "host",
-        "backendExecutable": "custom-sandbox",
-        "tempRoot": tmp_path / "tmp",
-        "artifactDirectory": tmp_path / "artifacts",
-        "workspaceAccess": "read-write",
-        "inheritEnvironment": ("PATH", "LANG"),
-        "readOnlyPaths": (tmp_path / "read",),
-        "writablePaths": (tmp_path / "write",),
+        "backend_executable": "custom-sandbox",
+        "temp_root": tmp_path / "tmp",
+        "artifact_directory": tmp_path / "artifacts",
+        "workspace_access": "read-write",
+        "inherit_environment": ("PATH", "LANG"),
+        "read_only_paths": (tmp_path / "read",),
+        "writable_paths": (tmp_path / "write",),
         "bindings": (binding,),
-        "protectedRoots": (tmp_path / "protected",),
-        "runtimePaths": (tmp_path / "runtime",),
+        "protected_roots": (tmp_path / "protected",),
+        "runtime_paths": (tmp_path / "runtime",),
         "network": False,
-        "persistSessions": False,
-        "retainOnFailure": True,
+        "persist_sessions": False,
+        "retain_on_failure": True,
     }
     for name, value in values.items():
         setter = getattr(builder.exec, name)
         assert setter(value) is builder
         assert getattr(builder.exec, name)() == value
 
-    assert builder.exec.inheritHome(False) is builder
-    assert builder.exec.inheritHome() is False
-    assert builder.exec.inheritHome(True) is builder
-    assert builder.exec.inheritHome() is True
+    assert builder.exec.inherit_home(False) is builder
+    assert builder.exec.inherit_home() is False
+    assert builder.exec.inherit_home(True) is builder
+    assert builder.exec.inherit_home() is True
     assert builder.build().exec.network is False
 
 
@@ -410,18 +560,18 @@ def test_exec_fields_accept_source_builders(tmp_path):
     source = (
         AgentConfigBuilder()
         .exec.network(False)
-        .exec.tempRoot(tmp_path / "tmp")
+        .exec.temp_root(tmp_path / "tmp")
         .exec.bindings((PathBinding(tmp_path / "src"),))
     )
     target = (
         AgentConfigBuilder()
         .exec.network(source)
-        .exec.tempRoot(source)
+        .exec.temp_root(source)
         .exec.bindings(source)
     )
 
     assert target.exec.network() is False
-    assert target.exec.tempRoot() == tmp_path / "tmp"
+    assert target.exec.temp_root() == tmp_path / "tmp"
     assert target.exec.bindings() == (PathBinding(tmp_path / "src"),)
 
 
@@ -429,60 +579,26 @@ def test_exec_field_value_validation():
     builder = AgentConfigBuilder()
     with pytest.raises(ValueError, match="sandbox or host"):
         builder.exec.mode("sometimes")
-    with pytest.raises(ValueError, match="workspaceAccess"):
-        builder.exec.workspaceAccess("sometimes")
+    with pytest.raises(ValueError, match="workspace_access"):
+        builder.exec.workspace_access("sometimes")
     with pytest.raises(ValueError, match="booleans"):
         builder.exec.network("yes")
     with pytest.raises(ValueError, match="resource directories"):
-        builder.exec.tempRoot("relative")
+        builder.exec.temp_root("relative")
     with pytest.raises(ValueError, match="EnvironmentPolicy"):
         builder.exec.policy(object())
     assert builder.exec.mode() == "host"
     assert builder.exec.network() is True
 
 
-def test_harness_active_creates_missing_group_and_returns_root():
-    builder = AgentConfigBuilder()
-    assert "native" not in builder.build().harnesses
-
-    assert builder.harness.active("native") is builder
-    assert builder.harness.active() == "native"
-
-    built = builder.build()
-    assert built.activeHarness == "native"
-    assert set(built.harnesses) == {"opencode", "native"}
-    assert built.harnesses["native"].model is None
-    assert built.optionsFor("native") == {}
-
-
-def test_harness_group_merges_groups_and_returns_root():
-    builder = (
-        AgentConfigBuilder()
-        .harness.group(HarnessConfig("native", "native/model", {"a": 1}))
-        .harness.group(HarnessConfig("extra", options={"b": 2}))
-    )
-
-    built = builder.build()
-    assert set(built.harnesses) == {"opencode", "native", "extra"}
-    assert built.harnesses["native"].model == "native/model"
-    assert built.optionsFor("native") == {"a": 1}
-    assert built.optionsFor("extra") == {"b": 2}
-    assert builder.harness.group(HarnessConfig("extra")) is builder
-    assert builder.build().optionsFor("extra") == {}
-
-
 def test_harness_native_replaces_mapping_and_sets_one_key():
-    builder = (
-        AgentConfigBuilder()
-        .harness.active("native")
-        .harness.native({"a": 1, "b": 2})
-    )
+    builder = AgentConfigBuilder().harness.native({"a": 1, "b": 2})
     assert builder.harness.native() == {"a": 1, "b": 2}
 
     assert builder.harness.native({"c": 3}) is builder
-    assert builder.build().optionsFor("native") == {"c": 3}
+    assert builder.build().harness.options == {"c": 3}
     assert builder.harness.native("c", 4) is builder
-    assert builder.build().optionsFor("native") == {"c": 4}
+    assert builder.build().harness.options == {"c": 4}
 
     snapshot = builder.harness.native()
     snapshot["c"] = "changed"
@@ -492,26 +608,21 @@ def test_harness_native_replaces_mapping_and_sets_one_key():
 def test_harness_defaults_keep_existing_values():
     builder = (
         AgentConfigBuilder()
-        .harness.active("native")
-        .harness.model("existing/model")
+        .harness.name("native")
         .harness.native("key", "existing")
     )
-    assert builder.harness.defaultModel("other/model") is builder
     assert builder.harness.default("key", "other") is builder
     built = builder.build()
-    assert built.harnesses["native"].model == "existing/model"
-    assert built.optionsFor("native") == {"key": "existing"}
+    assert built.harness.options == {"key": "existing"}
 
-    fresh = AgentConfigBuilder().harness.active("native")
-    assert fresh.harness.defaultModel("first/model") is fresh
+    fresh = AgentConfigBuilder().harness.name("native")
     assert fresh.harness.default("key", "value") is fresh
     freshBuilt = fresh.build()
-    assert freshBuilt.harnesses["native"].model == "first/model"
-    assert freshBuilt.optionsFor("native") == {"key": "value"}
+    assert freshBuilt.harness.options == {"key": "value"}
 
 
 def test_harness_assemble_with_passes_a_view_and_returns_root():
-    builder = AgentConfigBuilder().harness.active("native")
+    builder = AgentConfigBuilder().harness.name("native")
     seen = []
 
     def assembler(view):
@@ -522,7 +633,7 @@ def test_harness_assemble_with_passes_a_view_and_returns_root():
 
     assert builder.harness.assembleWith(assembler) is builder
     assert len(seen) == 1
-    assert builder.build().optionsFor("native") == {"key": "value"}
+    assert builder.build().harness.options == {"key": "value"}
 
     with pytest.raises(TypeError, match="callable"):
         builder.harness.assembleWith(object())
@@ -536,9 +647,9 @@ def test_harness_assemble_with_passes_a_view_and_returns_root():
 
 def test_gateway_config_validates_url_and_api_key_environment():
     gateway = GatewayConfig("http://127.0.0.1:8000/v1", "NATIVE_API_KEY")
-    assert gateway.baseUrl == "http://127.0.0.1:8000/v1"
-    assert gateway.apiKeyEnv == "NATIVE_API_KEY"
-    assert GatewayConfig("https://example.com/v1").apiKeyEnv is None
+    assert gateway.base_url == "http://127.0.0.1:8000/v1"
+    assert gateway.api_key_env == "NATIVE_API_KEY"
+    assert GatewayConfig("https://example.com/v1").api_key_env is None
 
     for url in (
         "",
@@ -561,50 +672,48 @@ def test_gateway_config_validates_url_and_api_key_environment():
 
 
 def test_harness_gateway_getter_setter_and_source_builder():
-    builder = AgentConfigBuilder().harness.active("native")
+    builder = AgentConfigBuilder().harness.name("native")
     assert builder.harness.gateway() is None
 
     assert builder.harness.gateway("http://127.0.0.1:8000/v1") is builder
-    assert builder.harness.gateway().baseUrl == "http://127.0.0.1:8000/v1"
-    assert builder.harness.gateway().apiKeyEnv is None
+    assert builder.harness.gateway().base_url == "http://127.0.0.1:8000/v1"
+    assert builder.harness.gateway().api_key_env is None
 
     configured = GatewayConfig("https://example.com/v1", "REMOTE_KEY")
     assert builder.harness.gateway(configured) is builder
-    assert builder.build().harnesses["native"].gateway is not configured
-    assert builder.build().harnesses["native"].gateway.apiKeyEnv == "REMOTE_KEY"
+    assert builder.build().harness.gateway is not configured
+    assert builder.build().harness.gateway.api_key_env == "REMOTE_KEY"
     assert builder.harness.gateway(None) is builder
     assert builder.harness.gateway() is None
 
     source = (
         AgentConfigBuilder()
-        .harness.active("native")
+        .harness.name("native")
         .harness.gateway(GatewayConfig("https://source.example/v1", "SOURCE_KEY"))
     )
     assert builder.harness.gateway(source) is builder
-    assert builder.build().harnesses["native"].gateway.baseUrl == (
+    assert builder.build().harness.gateway.base_url == (
         "https://source.example/v1"
     )
-    assert builder.build().harnesses["native"].gateway.apiKeyEnv == "SOURCE_KEY"
+    assert builder.build().harness.gateway.api_key_env == "SOURCE_KEY"
 
     with pytest.raises(ValueError, match="GatewayConfig"):
         builder.harness.gateway(1)
-    with pytest.raises(ValueError, match="not configured in source"):
-        builder.harness.gateway(AgentConfigBuilder())
 
 
 def test_harness_executable_getter_setter_and_source_builder():
-    builder = AgentConfigBuilder().harness.active("native")
+    builder = AgentConfigBuilder().harness.name("native")
     assert builder.harness.executable() is None
 
     assert builder.harness.executable("native-binary") is builder
     assert builder.harness.executable() == "native-binary"
-    assert builder.build().harnesses["native"].executable == "native-binary"
+    assert builder.build().harness.executable == "native-binary"
     assert builder.harness.executable(None) is builder
     assert builder.harness.executable() is None
 
     source = (
         AgentConfigBuilder()
-        .harness.active("native")
+        .harness.name("native")
         .harness.executable("from-source")
     )
     assert builder.harness.executable(source) is builder
@@ -612,109 +721,139 @@ def test_harness_executable_getter_setter_and_source_builder():
 
     with pytest.raises(ValueError, match="executable"):
         builder.harness.executable("")
-    with pytest.raises(ValueError, match="not configured in source"):
-        builder.harness.executable(AgentConfigBuilder())
 
 
 def test_harness_config_file_and_environment_getters_and_sources(tmp_path):
     target = tmp_path / "config.json"
-    builder = AgentConfigBuilder().harness.active("native")
+    builder = AgentConfigBuilder().harness.name("native")
 
-    assert builder.harness.configFile() is None
-    assert builder.harness.configFile(
+    assert builder.harness.config_file() is None
+    assert builder.harness.config_file(
         str(tmp_path / "nested" / ".." / "config.json"),
     ) is builder
-    assert builder.harness.configFile() == target.resolve()
-    assert builder.build().harnesses["native"].configFile == target.resolve()
-    assert builder.harness.configFile(target) is builder
-    assert builder.harness.configFile() == target.resolve()
-    assert builder.harness.configFile(None) is builder
-    assert builder.harness.configFile() is None
+    assert builder.harness.config_file() == target.resolve()
+    assert builder.build().harness.config_file == target.resolve()
+    assert builder.harness.config_file(target) is builder
+    assert builder.harness.config_file() == target.resolve()
+    assert builder.harness.config_file(None) is builder
+    assert builder.harness.config_file() is None
 
     fileSource = (
         AgentConfigBuilder()
-        .harness.active("native")
-        .harness.configFile(str(tmp_path / "from-source.json"))
+        .harness.name("native")
+        .harness.config_file(str(tmp_path / "from-source.json"))
     )
-    assert builder.harness.configFile(fileSource) is builder
-    assert builder.harness.configFile() == (tmp_path / "from-source.json").resolve()
+    assert builder.harness.config_file(fileSource) is builder
+    assert builder.harness.config_file() == (tmp_path / "from-source.json").resolve()
 
     assert builder.harness.environment() == {}
-    assert builder.harness.environment("KEY", "value") is builder
-    assert builder.harness.environment("OTHER", "second") is builder
+    assert builder.harness.environment.set("KEY", "value") is builder
+    assert builder.harness.environment.set("OTHER", "second") is builder
     assert builder.harness.environment() == {"KEY": "value", "OTHER": "second"}
+    assert builder.harness.environment.get("KEY") == "value"
     snapshot = builder.harness.environment()
     snapshot["KEY"] = "changed"
     assert builder.harness.environment()["KEY"] == "value"
 
     environmentSource = (
         AgentConfigBuilder()
-        .harness.active("native")
-        .harness.environment("SOURCE", "source")
+        .harness.name("native")
+        .harness.environment.set("SOURCE", "source")
     )
-    assert builder.harness.environment(environmentSource) is builder
-    assert builder.harness.environment() == {"SOURCE": "source"}
+    assert builder.harness.environment.update(
+        environmentSource.harness.environment(),
+    ) is builder
+    assert builder.harness.environment()["SOURCE"] == "source"
 
-    with pytest.raises(TypeError):
-        builder.harness.environment(environmentSource, "value")
     with pytest.raises(ValueError):
-        builder.harness.environment("BAD=NAME", "value")
+        builder.harness.environment.update(environmentSource)
+    with pytest.raises(KeyError):
+        builder.harness.environment.get("MISSING")
     with pytest.raises(ValueError):
-        builder.harness.environment("KEY", 1)
+        builder.harness.environment.set("BAD=NAME", "value")
+    with pytest.raises(ValueError):
+        builder.harness.environment.set("KEY", 1)
 
     group = HarnessConfig(
         "native",
-        configFile=str(tmp_path / "nested" / ".." / "config.json"),
+        config_file=str(tmp_path / "nested" / ".." / "config.json"),
         environment={"KEY": "value"},
     )
-    assert group.configFile == target.resolve()
+    assert group.config_file == target.resolve()
     environment = group.environment
     environment["KEY"] = "changed"
     assert group.environment == {"KEY": "value"}
 
-    with pytest.raises(ValueError, match="configFile"):
-        HarnessConfig("native", configFile="")
-    with pytest.raises(ValueError, match="configFile"):
-        HarnessConfig("native", configFile=1)
+    with pytest.raises(ValueError, match="config_file"):
+        HarnessConfig("native", config_file="")
+    with pytest.raises(ValueError, match="config_file"):
+        HarnessConfig("native", config_file=1)
 
 
-def test_config_builder_harness_call_reads_and_writes_selected_group():
-    builder = AgentConfigBuilder().harness.active("native")
+def test_config_builder_harness_call_reads_and_writes_the_single_harness():
+    builder = AgentConfigBuilder()
     current = builder.harness()
     assert isinstance(current, HarnessConfig)
-    assert current.harness == "native"
-    assert current.model is None
+    assert current.name == "opencode"
+    assert not hasattr(current, "model")
 
-    replacement = HarnessConfig("extra", "extra/model", {"a": 1})
+    replacement = HarnessConfig("extra", {"a": 1})
     assert builder.harness(replacement) is builder
-    assert builder.harness.active() == "extra"
-    assert builder.build().activeHarness == "extra"
+    assert builder.harness().name == "extra"
+    assert builder.build().harness.name == "extra"
     assert builder.harness() is not replacement
-    assert builder.harness().harness == "extra"
+    assert builder.harness().name == "extra"
     assert builder.harness().options == {"a": 1}
 
     source = (
         AgentConfigBuilder()
-        .harness.active("native")
-        .harness.model("source/model")
+        .harness.name("native")
         .harness.native("key", "value")
     )
-    assert builder.harness.active("native") is builder
+    assert builder.harness.name("native") is builder
     assert builder.harness(source) is builder
-    assert builder.harness.active() == "native"
-    assert builder.build().activeHarness == "native"
-    assert builder.harness().model == "source/model"
+    assert builder.harness().name == "native"
+    assert builder.build().harness.name == "native"
     assert builder.harness().options == {"key": "value"}
 
     with pytest.raises(TypeError, match="HarnessConfig or builder"):
         builder.harness(object())
 
 
+def test_harness_name_changes_identity_and_preserves_fields(tmp_path):
+    builder = (
+        AgentConfigBuilder()
+        .harness.name("native")
+        .harness.executable("native-binary")
+        .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+        .harness.config_file(str(tmp_path / "harness.json"))
+        .harness.environment.set("KEY", "value")
+        .harness.native("option", True)
+    )
+
+    assert builder.harness.name("renamed") is builder
+    current = builder.harness()
+    assert current.name == "renamed"
+    assert current.executable == "native-binary"
+    assert current.gateway.base_url == "https://example.com/v1"
+    assert current.gateway.api_key_env == "REMOTE_KEY"
+    assert current.config_file == (tmp_path / "harness.json").resolve()
+    assert current.environment == {"KEY": "value"}
+    assert current.options == {"option": True}
+
+    built = builder.build()
+    assert built.harness.name == "renamed"
+    assert built.harness.options == {"option": True}
+
+    with pytest.raises(ValueError, match="nonempty"):
+        builder.harness.name("")
+
+
 def test_repeated_builds_are_independent(tmp_path):
     builder = (
         AgentConfigBuilder()
-        .workspace(tmp_path / "workspace")
-        .harness.active("native")
+        .paths.workspace(tmp_path / "workspace")
+        .harness.name("native")
         .harness.native("key", "value")
     )
 
@@ -723,49 +862,16 @@ def test_repeated_builds_are_independent(tmp_path):
 
     assert first is not second
     assert first.paths is not second.paths
-    assert first.harnesses["native"] is not second.harnesses["native"]
-    options = first.optionsFor("native")
+    assert first.harness is not second.harness
+    options = first.harness.options
     options["key"] = "changed"
-    assert second.optionsFor("native") == {"key": "value"}
+    assert second.harness.options == {"key": "value"}
 
     first.save(tmp_path / "config.json")
     assert first.revision == 0
     assert second.revision == 0
     document = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert document["revision"] == 0
-
-
-def test_with_active_harness_returns_a_new_snapshot(tmp_path):
-    config = (
-        AgentConfigBuilder()
-        .workspace(tmp_path / "workspace")
-        .environment("KEY", "value")
-        .harness.active("native")
-        .harness.model("provider/model")
-        .harness.native("key", "value")
-        .harness.active("opencode")
-        .build()
-    )
-    switched = config.withActiveHarness("native")
-
-    assert switched is not config
-    assert switched.activeHarness == "native"
-    assert switched.revision == config.revision + 1
-    assert config.activeHarness == "opencode"
-    assert config.revision == 0
-    assert switched.paths.workspace == config.paths.workspace
-    assert switched.paths.adapter == config.paths.adapter
-    assert switched.environment == config.environment
-    assert switched.exec == config.exec
-    assert switched.harnesses.keys() == config.harnesses.keys()
-    assert switched.harnesses["native"] is not config.harnesses["native"]
-    assert switched.harnesses["native"].model == "provider/model"
-    assert switched.optionsFor("native") == {"key": "value"}
-
-    with pytest.raises(ValueError, match="not configured"):
-        config.withActiveHarness("missing")
-    with pytest.raises(ValueError, match="nonempty"):
-        config.withActiveHarness("")
 
 
 def test_path_binding_rejects_invalid_field_types(tmp_path):
@@ -777,68 +883,201 @@ def test_path_binding_rejects_invalid_field_types(tmp_path):
         PathBinding(tmp_path, writable="yes")
 
 
-def test_static_validation_rejects_bad_groups_and_fields(tmp_path):
+def test_static_validation_rejects_bad_fields(tmp_path):
     paths = PathConfig(tmp_path, tmp_path / "adapter")
-    with pytest.raises(ValueError, match="does not match"):
-        AgentConfig(paths, harnesses={"a": HarnessConfig("b")})
-    with pytest.raises(ValueError, match="Active harness"):
-        AgentConfig(paths, activeHarness="missing")
+    with pytest.raises(ValueError, match="HarnessConfig"):
+        AgentConfig(paths, harness=object())
     with pytest.raises(ValueError, match="Environment values"):
         AgentConfig(paths, environment={"KEY": 1})
+    with pytest.raises(ValueError, match="revision"):
+        AgentConfig(paths, revision=-1)
     with pytest.raises(ValueError, match="option names"):
         HarnessConfig("native", options={1: "value"})
-    with pytest.raises(ValueError, match="must be text or None"):
-        HarnessConfig("native", model=1)
+    with pytest.raises(TypeError):
+        HarnessConfig("native", model="provider/model")
+    with pytest.raises(ValueError, match="options"):
+        HarnessConfig("native", "provider/model")
 
 
-def test_explain_supports_dotted_keys_and_rejects_unknown(tmp_path):
+def test_explain_supports_new_dotted_keys_and_rejects_old(tmp_path):
     builder = (
         AgentConfigBuilder()
-        .harness.active("native")
-        .harness.model("provider/model")
-        .workspace(tmp_path / "workspace")
+        .paths.workspace(tmp_path / "workspace")
+        .environment.set("ROOT", "root")
         .exec.mode("host")
+        .exec.read_only_paths((tmp_path / "read",))
+        .harness.name("native")
+        .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+        .harness.environment.set("HARNESS", "value")
+        .harness.native("key", "value")
     )
     config = builder.build()
+    config.useModel(ModelConfig("provider", "model"))
 
     assert config.explain("paths.workspace")["value"] == (
         tmp_path / "workspace"
     ).resolve()
     assert config.explain("exec.mode")["value"] == "host"
-    assert config.explain("harnesses.native.model")["value"] == "provider/model"
-    assert config.explain("activeHarness")["value"] == "native"
+    assert config.explain("exec.read_only_paths")["value"] == (tmp_path / "read",)
+    assert config.explain("harness.name")["value"] == "native"
+    assert config.explain("harness.gateway.base_url")["value"] == (
+        "https://example.com/v1"
+    )
+    assert config.explain("harness.gateway.api_key_env")["value"] == "REMOTE_KEY"
+    assert config.explain("harness.environment.HARNESS")["value"] == "value"
+    assert config.explain("harness.options.key")["value"] == "value"
+    assert config.explain("environment.ROOT")["value"] == "root"
+    assert config.explain("revision")["value"] == 0
     assert config.explain("paths.workspace")["source"] == "current"
+
+    for old in (
+        "harnesses.native.model",
+        "activeHarness",
+        "exec.tempRoot",
+        "exec.readOnlyPaths",
+        "harness.configFile",
+        "harness.model",
+    ):
+        with pytest.raises(KeyError):
+            config.explain(old)
     with pytest.raises(KeyError):
         config.explain("paths.missing")
     with pytest.raises(KeyError):
-        config.explain("harnesses.missing.model")
+        config.explain("harness.options.missing")
+
+
+def test_version_two_document_uses_single_harness_and_round_trips(tmp_path):
+    config = (
+        AgentConfigBuilder()
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("ROOT", "root")
+        .exec.mode("sandbox")
+        .harness.name("native")
+        .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+        .harness.environment.set("NATIVE", "native")
+        .harness.native("allowedTools", ["run_command"])
+        .build()
+    )
+    config.useModel(ModelConfig("provider", "model"))
+
+    document = config.toDocument()
+
+    assert document["schemaVersion"] == 2
+    assert "harness" in document
+    assert "harnesses" not in document
+    assert "activeHarness" not in document
+    assert document["harness"]["name"] == "native"
+    assert "model" not in document["harness"]
+    assert set(document["exec"]) == {
+        "mode", "backend_executable", "temp_root", "artifact_directory",
+        "workspace_access", "inherit_environment", "read_only_paths",
+        "writable_paths", "bindings", "protected_roots", "runtime_paths",
+        "network", "persist_sessions", "retain_on_failure", "inherit_home",
+    }
+
+    loaded = AgentConfig.fromDocument(document)
+    assert loaded.model() is None
+    assert loaded.toDocument() == document
+
+
+def test_version_one_document_folds_the_active_harness(tmp_path):
+    config = (
+        AgentConfigBuilder()
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .environment.set("ROOT", "root")
+        .exec.mode("host")
+        .exec.temp_root(tmp_path / "tmp")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .exec.workspace_access("read-write")
+        .exec.read_only_paths((tmp_path / "read",))
+        .exec.writable_paths((tmp_path / "write",))
+        .exec.bindings((
+            PathBinding(tmp_path / "src", target="${HOME}/bound", writable=True),
+        ))
+        .exec.protected_roots((tmp_path / "protected",))
+        .exec.network(False)
+        .exec.persist_sessions(False)
+        .exec.retain_on_failure(True)
+        .harness.name("extra")
+        .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+        .harness.config_file(str(tmp_path / "harness.json"))
+        .harness.environment.set("EXTRA", "extra")
+        .harness.native("allowedTools", ["run_command"])
+        .build()
+    )
+    versionTwo = config.toDocument()
+
+    versionOne = {
+        "schemaVersion": 1,
+        "paths": versionTwo["paths"],
+        "environment": versionTwo["environment"],
+        "exec": legacyExec(versionTwo["exec"]),
+        "activeHarness": "extra",
+        "harnesses": {
+            "native": {
+                "harness": "native",
+                "model": "native/model",
+                "options": {"old": True},
+            },
+            "extra": legacyHarness(versionTwo["harness"]),
+        },
+        "revision": 4,
+    }
+
+    loaded = AgentConfig.fromDocument(versionOne)
+
+    assert loaded.revision == 4
+    assert loaded.harness.name == "extra"
+    assert loaded.model() is None
+    assert loaded.harness.gateway.base_url == "https://example.com/v1"
+    assert loaded.harness.gateway.api_key_env == "REMOTE_KEY"
+    assert loaded.harness.config_file == (tmp_path / "harness.json").resolve()
+    assert loaded.harness.environment == {"EXTRA": "extra"}
+    assert loaded.harness.options == {"allowedTools": ["run_command"]}
+    assert loaded.environment == {"ROOT": "root"}
+    assert loaded.exec.mode == "host"
+    assert loaded.exec.network is False
+    assert loaded.exec.read_only_paths == (tmp_path / "read",)
+
+    migrated = loaded.toDocument()
+    assert migrated["schemaVersion"] == 2
+    assert "harnesses" not in migrated
+    assert migrated["harness"]["name"] == "extra"
+
+    with pytest.raises(ValueError, match="is not configured"):
+        AgentConfig.fromDocument({
+            **versionOne,
+            "activeHarness": "missing",
+        })
 
 
 def test_save_and_load_round_trip_every_exec_field(tmp_path):
     builder = (
         AgentConfigBuilder()
-        .workspace(tmp_path / "workspace")
-        .adapter(tmp_path / "adapter")
-        .harness.active("native")
-        .harness.model("provider/model")
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .harness.name("native")
         .harness.native("baseUrl", "http://127.0.0.1:8000/v1")
-        .environment("NATIVE_API_KEY", "SOME_ENV_NAME")
+        .environment.set("NATIVE_API_KEY", "SOME_ENV_NAME")
         .exec.mode("host")
-        .exec.tempRoot(tmp_path / "tmp")
-        .exec.artifactDirectory(tmp_path / "artifacts")
-        .exec.workspaceAccess("read-write")
-        .exec.readOnlyPaths((tmp_path / "read",))
-        .exec.writablePaths((tmp_path / "write",))
+        .exec.temp_root(tmp_path / "tmp")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .exec.workspace_access("read-write")
+        .exec.read_only_paths((tmp_path / "read",))
+        .exec.writable_paths((tmp_path / "write",))
         .exec.bindings((
             PathBinding(tmp_path / "src", target="${HOME}/bound", writable=True),
         ))
-        .exec.protectedRoots((tmp_path / "protected",))
+        .exec.protected_roots((tmp_path / "protected",))
         .exec.network(False)
-        .exec.persistSessions(False)
-        .exec.retainOnFailure(True)
+        .exec.persist_sessions(False)
+        .exec.retain_on_failure(True)
     )
 
     config = builder.build()
+    config.useModel(ModelConfig("provider", "model"))
     before = config.revision
     target = tmp_path / "adapter" / "config.json"
     assert config.save(target) == target
@@ -850,65 +1089,67 @@ def test_save_and_load_round_trip_every_exec_field(tmp_path):
     assert loaded.paths.workspace == config.paths.workspace
     assert loaded.paths.adapter == config.paths.adapter
     assert loaded.environment == config.environment
-    assert loaded.activeHarness == config.activeHarness
-    assert loaded.harnesses["native"].model == "provider/model"
-    assert loaded.optionsFor("native") == config.optionsFor("native")
+    assert loaded.harness.name == config.harness.name
+    assert loaded.model() is None
+    assert loaded.harness.options == config.harness.options
     assert loaded.exec == config.exec
     assert loaded.exec.bindings == config.exec.bindings
 
     document = json.loads(target.read_text(encoding="utf-8"))
-    assert document["schemaVersion"] == 1
+    assert document["schemaVersion"] == 2
+    assert "harnesses" not in document
     assert set(document["exec"]) == {
-        "mode", "backendExecutable", "tempRoot", "artifactDirectory",
-        "workspaceAccess", "inheritEnvironment", "readOnlyPaths",
-        "writablePaths", "bindings", "protectedRoots", "runtimePaths",
-        "network", "persistSessions", "retainOnFailure", "inheritHome",
+        "mode", "backend_executable", "temp_root", "artifact_directory",
+        "workspace_access", "inherit_environment", "read_only_paths",
+        "writable_paths", "bindings", "protected_roots", "runtime_paths",
+        "network", "persist_sessions", "retain_on_failure", "inherit_home",
     }
+    assert document["harness"]["name"] == "native"
 
 
 def test_load_without_inherit_home_keeps_the_safe_default(tmp_path):
-    config = AgentConfigBuilder().workspace(tmp_path / "workspace").build()
+    config = AgentConfigBuilder().paths.workspace(tmp_path / "workspace").build()
     document = config.toDocument()
-    document["exec"].pop("inheritHome")
+    document["exec"].pop("inherit_home")
     loaded = AgentConfig.fromDocument(document)
     assert loaded.exec.mode == "host"
-    assert loaded.exec.inheritHome is False
+    assert loaded.exec.inherit_home is False
 
 
 def test_document_round_trip_includes_extended_harness_fields(tmp_path):
     config = (
         AgentConfigBuilder()
-        .workspace(tmp_path / "workspace")
-        .adapter(tmp_path / "adapter")
-        .harness.active("native")
+        .paths.workspace(tmp_path / "workspace")
+        .paths.adapter(tmp_path / "adapter")
+        .harness.name("native")
         .harness.executable("native-binary")
-        .harness.model("provider/model")
         .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
-        .harness.configFile(str(tmp_path / "harness.json"))
-        .harness.environment("HARNESS_KEY", "value")
+        .harness.config_file(str(tmp_path / "harness.json"))
+        .harness.environment.set("HARNESS_KEY", "value")
         .harness.native("allowedTools", ["run_command"])
         .build()
     )
 
     document = config.toDocument()
-    group = document["harnesses"]["native"]
+    group = document["harness"]
     assert set(group) == {
-        "harness", "executable", "model", "gateway", "configFile",
+        "name", "executable", "gateway", "config_file",
         "environment", "options",
     }
+    assert "model" not in group
     assert group["executable"] == "native-binary"
     assert group["gateway"] == {
-        "baseUrl": "https://example.com/v1", "apiKeyEnv": "REMOTE_KEY",
+        "base_url": "https://example.com/v1", "api_key_env": "REMOTE_KEY",
     }
-    assert group["configFile"] == str((tmp_path / "harness.json").resolve())
+    assert group["config_file"] == str((tmp_path / "harness.json").resolve())
     assert group["environment"] == {"HARNESS_KEY": "value"}
 
-    restored = AgentConfig.fromDocument(document).harnesses["native"]
+    restored = AgentConfig.fromDocument(document).harness
     assert restored.executable == "native-binary"
-    assert restored.model == "provider/model"
-    assert restored.gateway.baseUrl == "https://example.com/v1"
-    assert restored.gateway.apiKeyEnv == "REMOTE_KEY"
-    assert restored.configFile == (tmp_path / "harness.json").resolve()
+    assert not hasattr(restored, "model")
+    assert restored.gateway.base_url == "https://example.com/v1"
+    assert restored.gateway.api_key_env == "REMOTE_KEY"
+    assert restored.config_file == (tmp_path / "harness.json").resolve()
     assert restored.environment == {"HARNESS_KEY": "value"}
     assert restored.options == {"allowedTools": ["run_command"]}
 
@@ -916,58 +1157,50 @@ def test_document_round_trip_includes_extended_harness_fields(tmp_path):
 def test_document_without_extended_harness_fields_uses_defaults():
     config = (
         AgentConfigBuilder()
-        .harness.active("native")
+        .harness.name("native")
         .harness.executable("native-binary")
         .harness.gateway("https://example.com/v1")
-        .harness.configFile("/tmp/harness.json")
-        .harness.environment("KEY", "value")
+        .harness.config_file("/tmp/harness.json")
+        .harness.environment.set("KEY", "value")
         .harness.native("allowedTools", ["run_command"])
-        .harness.active("opencode")
-        .harness.model("opencode/model")
         .build()
     )
     document = config.toDocument()
-    for group in document["harnesses"].values():
-        for key in ("executable", "gateway", "configFile", "environment"):
-            group.pop(key)
+    for key in ("executable", "gateway", "config_file", "environment"):
+        document["harness"].pop(key)
 
     loaded = AgentConfig.fromDocument(document)
-    for group in loaded.harnesses.values():
-        assert group.executable is None
-        assert group.gateway is None
-        assert group.configFile is None
-        assert group.environment == {}
-    assert loaded.activeHarness == "opencode"
-    assert loaded.harnesses["opencode"].model == "opencode/model"
-    assert loaded.optionsFor("native") == {"allowedTools": ["run_command"]}
+    assert loaded.harness.executable is None
+    assert loaded.harness.gateway is None
+    assert loaded.harness.config_file is None
+    assert loaded.harness.environment == {}
+    assert loaded.harness.name == "native"
+    assert loaded.harness.options == {"allowedTools": ["run_command"]}
 
 
-def test_from_document_keeps_root_environment_separate_from_groups():
+def test_from_document_keeps_root_environment_separate_from_harness():
     config = (
         AgentConfigBuilder()
-        .environment("ROOT", "root")
-        .harness.active("native")
-        .harness.environment("NATIVE", "native")
-        .harness.active("extra")
-        .harness.environment("EXTRA", "extra")
+        .environment.set("ROOT", "root")
+        .harness.name("native")
+        .harness.environment.set("NATIVE", "native")
         .build()
     )
     document = config.toDocument()
     assert document["environment"] == {"ROOT": "root"}
-    document["harnesses"]["opencode"]["environment"] = {"OPENCODE": "opencode"}
+    assert document["harness"]["environment"] == {"NATIVE": "native"}
+    document["harness"]["environment"] = {"HARNESS": "harness"}
 
     loaded = AgentConfig.fromDocument(document)
     assert loaded.environment == {"ROOT": "root"}
-    assert loaded.harnesses["native"].environment == {"NATIVE": "native"}
-    assert loaded.harnesses["extra"].environment == {"EXTRA": "extra"}
-    assert loaded.harnesses["opencode"].environment == {"OPENCODE": "opencode"}
+    assert loaded.harness.environment == {"HARNESS": "harness"}
 
 
 def test_save_uses_private_permissions_and_default_adapter(tmp_path):
     config = AgentConfigBuilder().build()
     assert config.paths.adapter == (Path.home() / ".agents" / "adapter").resolve()
     assert config.paths.workspace == Path.cwd().resolve()
-    assert config.exec == EnvironmentPolicy(mode="host", inheritHome=True)
+    assert config.exec == EnvironmentPolicy(mode="host", inherit_home=True)
 
     target = tmp_path / "secure" / "config.json"
     config.save(target)
@@ -981,6 +1214,11 @@ def test_load_rejects_missing_and_wrong_schema(tmp_path):
         AgentConfig.load(tmp_path / "missing.json")
 
     invalid = tmp_path / "invalid.json"
-    invalid.write_text(json.dumps({"schemaVersion": 2}), encoding="utf-8")
+    invalid.write_text(json.dumps({"schemaVersion": 3}), encoding="utf-8")
     with pytest.raises(ValueError, match="schemaVersion"):
         AgentConfig.load(invalid)
+
+    incomplete = tmp_path / "incomplete.json"
+    incomplete.write_text(json.dumps({"schemaVersion": 2}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing"):
+        AgentConfig.load(incomplete)

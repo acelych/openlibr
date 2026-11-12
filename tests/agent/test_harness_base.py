@@ -35,12 +35,12 @@ def makeConfig(tmp_path: Path) -> AgentConfig:
     workspace.mkdir(exist_ok=True)
     builder = (
         AgentConfig.builder()
-        .harness.active("echo-harness-test")
-        .workspace(workspace)
-        .adapter(tmp_path / "adapter")
+        .paths.workspace(workspace)
+        .paths.adapter(tmp_path / "adapter")
         .exec.mode("host")
-        .exec.tempRoot(tmp_path / "runs")
-        .exec.artifactDirectory(tmp_path / "artifacts")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness.name("echo-harness-test")
     )
     return builder.build()
 
@@ -59,13 +59,13 @@ def test_registration_resolution_and_unknown_names():
 
 
 def test_base_assemble_config_is_a_noop():
-    builder = AgentConfig.builder().harness.active("echo-harness-test")
+    builder = AgentConfig.builder().harness.name("echo-harness-test")
     assert builder.harness.native("keep", "value") is builder
-    before = builder.build().optionsFor("echo-harness-test")
+    before = builder.build().harness.options
 
     assert EchoHarness.assembleConfig(builder.harness) is None
 
-    assert builder.build().optionsFor("echo-harness-test") == before
+    assert builder.build().harness.options == before
 
 
 def test_load_run_and_repeat_run(tmp_path):
@@ -242,4 +242,4 @@ def test_default_token_usage_model_listing_and_exec_config(tmp_path):
     assert harness.cfg is config
     assert harness._execution.cfg is config
     assert harness._execution.cfg.exec is config.exec
-    assert harness._execution.cfg.exec.tempRoot == (tmp_path / "runs")
+    assert harness._execution.cfg.exec.temp_root == (tmp_path / "runs")

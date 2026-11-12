@@ -35,7 +35,7 @@ def test_agent_opencode_zero_config(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
 
-    builder = AgentConfigBuilder().workspace(project)
+    builder = AgentConfigBuilder().paths.workspace(project)
     builder.harness.assembleWith(Harness.resolve("opencode").assembleConfig)
     agent = Agent(builder)
     context = agent.newContext(project)

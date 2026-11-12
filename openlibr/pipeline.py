@@ -15,6 +15,7 @@ from openlibr.agent import (
     EnvironmentPolicy,
     GatewayConfig,
     HarnessConfig,
+    ModelConfig,
     PathBinding,
 )
 
@@ -58,9 +59,19 @@ def environmentPolicyFromConfig(config: Config) -> EnvironmentPolicy:
         ))
     values["bindings"] = tuple(mounts)
     return EnvironmentPolicy(
-        tempRoot=config.getPath("temporary"),
-        artifactDirectory=config.getPath("artifacts"),
-        **values,
+        mode=values["mode"],
+        backend_executable=values["backendExecutable"],
+        temp_root=config.getPath("temporary"),
+        artifact_directory=config.getPath("artifacts"),
+        workspace_access=values["workspaceAccess"],
+        inherit_environment=values["inheritEnvironment"],
+        read_only_paths=values["readOnlyPaths"],
+        writable_paths=values["writablePaths"],
+        bindings=values["bindings"],
+        runtime_paths=values["runtimePaths"],
+        network=values["network"],
+        persist_sessions=values["persistSessions"],
+        retain_on_failure=values["retainOnFailure"],
     )
 
 
@@ -135,98 +146,108 @@ def createExecutor(
         environmentPolicy if environmentPolicy is not None
         else environmentPolicyFromConfig(snapshot)
     )
-    harnesses = _harnessGroups(
+    harness = _harnessConfig(
         snapshot, selected, options, overrideEnvironment,
     )
-    builder = (
-        AgentConfigBuilder()
-        .workspace(workspace)
-        .adapter(snapshot.configDirectory / "agent")
-    )
+    staticHarness, model = harness
+    builder = AgentConfigBuilder()
+    builder.paths.workspace(workspace)
+    builder.paths.adapter(snapshot.configDirectory / "agent")
     builder.exec.policy(policy)
-    for key, value in environment.items():
-        builder = builder.environment(key, value)
-    for group in harnesses.values():
-        builder.harness.group(group)
-    builder.harness.active(selected)
-    return Agent(builder)
+    builder.environment.update(environment)
+    builder.harness(staticHarness)
+    agent = Agent(builder)
+    if model is not None:
+        agent.useModel(_modelConfig(model, selected))
+    return agent
 
 
-def _harnessGroups(
+def _modelConfig(value: object, harness: str) -> ModelConfig:
+    """Split the downstream model selector into provider and name.
+
+    A value without ``/`` keeps the selected harness name as its provider;
+    NativeHarness then treats that provider as local and sends only the name.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError("model must be a nonempty string")
+    if "/" in value:
+        provider, name = value.split("/", 1)
+    else:
+        provider, name = harness, value
+    if not provider or not name:
+        raise ValueError("model must use provider/name")
+    return ModelConfig(provider, name)
+
+
+def _harnessConfig(
     config: Config, selected: str, overrides: dict,
     overrideEnvironment: dict,
-) -> dict[str, HarnessConfig]:
-    """Translate each application harness group without interpreting options."""
+) -> tuple[HarnessConfig, str | None]:
+    """Translate the selected application harness group."""
     document = config.toDict()
     environments = document["environment"]
-    groups: dict[str, HarnessConfig] = {}
-    for name, raw in document["harnesses"].items():
-        settings = deepcopy(raw)
-        model = settings.get("model")
-        environment = dict(environments.get(name, {}))
-        if name == selected:
-            environment = {**environment, **overrideEnvironment}
-
-        executable = settings.get("executable")
-        configFile = settings.get("configFile")
-        gateway = _gatewayValue(settings.get("gateway"))
-        options = {
-            key: value for key, value in settings.items()
-            if key not in {
-                "model", "environment", "workDirectory",
-                "executable", "configFile", "gateway",
-            }
-        }
-        if name == "opencode":
-            pathEnvironment = {**environments.get("common", {}), **environment}
-            nativeConfig, database = openCodeNativePaths(
-                config, pathEnvironment, name,
-            )
-            configFile = nativeConfig
-            options.update({
-                "database": database,
-                "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
-            })
-        if name == "native":
-            options.pop("baseUrl", None)
-            options.pop("apiKeyEnv", None)
-
-        if name == selected:
-            if "model" in overrides:
-                model = overrides["model"]
-            if "executable" in overrides:
-                executable = overrides["executable"]
-            if "configFile" in overrides:
-                configFile = overrides["configFile"]
-            if "gateway" in overrides:
-                gateway = _gatewayValue(overrides["gateway"])
-            for key, value in overrides.items():
-                if key in {
-                    "model", "environment", "workDirectory",
-                    "executable", "configFile", "gateway",
-                    "baseUrl", "apiKeyEnv",
-                }:
-                    continue
-                options[key] = value
-
-        if gateway is None and name == "native":
-            baseUrl = settings.get("baseUrl")
-            apiKeyEnv = settings.get("apiKeyEnv")
-            if name == selected:
-                baseUrl = overrides.get("baseUrl", baseUrl)
-                apiKeyEnv = overrides.get("apiKeyEnv", apiKeyEnv)
-            if baseUrl is not None:
-                gateway = GatewayConfig(baseUrl, apiKeyEnv)
-
-        groups[name] = HarnessConfig(
-            name, model,
-            {key: _optionValue(value) for key, value in options.items()},
-            executable=executable,
-            gateway=gateway,
-            configFile=configFile,
-            environment=environment,
+    settings = deepcopy(document["harnesses"][selected])
+    environment = {
+        **environments.get(selected, {}),
+        **overrideEnvironment,
+    }
+    model = settings.get("model")
+    executable = settings.get("executable")
+    configFile = settings.get("config_file", settings.get("configFile"))
+    gateway = _gatewayValue(settings.get("gateway"))
+    fixed = {
+        "model", "environment", "workDirectory",
+        "executable", "config_file", "configFile", "gateway",
+    }
+    options = {
+        key: value for key, value in settings.items()
+        if key not in fixed
+    }
+    if selected == "opencode":
+        pathEnvironment = {**environments.get("common", {}), **environment}
+        nativeConfig, database = openCodeNativePaths(
+            config, pathEnvironment, selected,
         )
-    return groups
+        configFile = nativeConfig
+        options.update({
+            "database": database,
+            "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
+        })
+    if selected == "native":
+        options.pop("baseUrl", None)
+        options.pop("apiKeyEnv", None)
+
+    if "model" in overrides:
+        model = overrides["model"]
+    if "executable" in overrides:
+        executable = overrides["executable"]
+    if "config_file" in overrides:
+        configFile = overrides["config_file"]
+    elif "configFile" in overrides:
+        configFile = overrides["configFile"]
+    if "gateway" in overrides:
+        gateway = _gatewayValue(overrides["gateway"])
+    for key, value in overrides.items():
+        if key in fixed or key in {"baseUrl", "apiKeyEnv"}:
+            continue
+        options[key] = value
+
+    if gateway is None and selected == "native":
+        baseUrl = settings.get("baseUrl")
+        apiKeyEnv = settings.get("apiKeyEnv")
+        baseUrl = overrides.get("baseUrl", baseUrl)
+        apiKeyEnv = overrides.get("apiKeyEnv", apiKeyEnv)
+        if baseUrl is not None:
+            gateway = GatewayConfig(baseUrl, apiKeyEnv)
+
+    return HarnessConfig(
+        selected,
+        {key: _optionValue(value) for key, value in options.items()},
+        executable=executable,
+        gateway=gateway,
+        config_file=configFile,
+        environment=environment,
+    ), model
 
 
 def _gatewayValue(value):
@@ -239,13 +260,15 @@ def _gatewayValue(value):
         return GatewayConfig(value)
     if not isinstance(value, dict):
         raise ValueError("gateway must be an object or URL string")
-    unknown = set(value) - {"baseUrl", "apiKeyEnv"}
+    allowed = {"base_url", "api_key_env", "baseUrl", "apiKeyEnv"}
+    unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"Unknown gateway keys: {sorted(unknown)}")
-    baseUrl = value.get("baseUrl")
+    baseUrl = value.get("base_url", value.get("baseUrl"))
     if baseUrl is None:
-        raise ValueError("gateway.baseUrl is required")
-    return GatewayConfig(baseUrl, value.get("apiKeyEnv"))
+        raise ValueError("gateway.base_url is required")
+    apiKeyEnv = value.get("api_key_env", value.get("apiKeyEnv"))
+    return GatewayConfig(baseUrl, apiKeyEnv)
 
 
 def _optionValue(value):
@@ -346,19 +369,19 @@ def _workflowPolicy(
     taskDirectory: Path | None = None,
 ) -> EnvironmentPolicy:
     policy = environmentPolicyFromConfig(config)
-    writablePaths = policy.writablePaths
+    writablePaths = policy.writable_paths
     if taskDirectory is not None:
         writablePaths = (*writablePaths, taskDirectory)
     return replace(
         policy,
-        protectedRoots=_protectedResources(config, libraryRoot),
-        workspaceAccess="read-only",
-        readOnlyPaths=(
-            *policy.readOnlyPaths,
+        protected_roots=_protectedResources(config, libraryRoot),
+        workspace_access="read-only",
+        read_only_paths=(
+            *policy.read_only_paths,
             *materials,
             *clientReadOnlyPaths(),
         ),
-        writablePaths=writablePaths,
+        writable_paths=writablePaths,
     )
 
 
@@ -405,34 +428,34 @@ def _assertWorkflowIsolation(
         raise ValueError(
             "Workflow execution requires sandbox mode; host mode cannot isolate the knowledge library"
         )
-    roots = policy.protectedRoots or (libraryRoot,)
+    roots = policy.protected_roots or (libraryRoot,)
     for name, value in config.toDict()["paths"].items():
         if name == "library" or value is None:
             continue
         _assertOutside("paths." + name, config.resolvePath(value), libraryRoot)
-    for path in policy.readOnlyPaths:
+    for path in policy.read_only_paths:
         _assertOutsideRoots("readOnlyPaths entry", path, roots, libraryRoot)
-    for path in policy.writablePaths:
+    for path in policy.writable_paths:
         _assertOutsideRoots("writablePaths entry", path, roots, libraryRoot)
-    for path in policy.runtimePaths:
+    for path in policy.runtime_paths:
         _assertOutsideRoots("runtimePaths entry", path, roots, libraryRoot)
-    _assertOutsideRoots("Temporary directory", policy.tempRoot, roots, libraryRoot)
+    _assertOutsideRoots("Temporary directory", policy.temp_root, roots, libraryRoot)
     for binding in policy.bindings:
         _assertOutsideRoots("binding source", binding.source, roots, libraryRoot)
-        target = _bindingTarget(binding.target, work, policy.tempRoot)
+        target = _bindingTarget(binding.target, work, policy.temp_root)
         if target is not None:
             _assertOutsideRoots("binding target", target, roots, libraryRoot)
     for material in materials:
         _assertOutsideRoots("Material path", material, roots, libraryRoot)
-        _assertNotWithin("Temporary directory", policy.tempRoot, material)
-        _assertDisjoint("Artifact directory", policy.artifactDirectory, material)
-        for path in policy.writablePaths:
+        _assertNotWithin("Temporary directory", policy.temp_root, material)
+        _assertDisjoint("Artifact directory", policy.artifact_directory, material)
+        for path in policy.writable_paths:
             _assertDisjoint("Writable path", path, material)
         for binding in policy.bindings:
             if not binding.writable:
                 continue
             _assertDisjoint("Writable binding source", binding.source, material)
-            target = _bindingTarget(binding.target, work, policy.tempRoot)
+            target = _bindingTarget(binding.target, work, policy.temp_root)
             if target is not None:
                 _assertDisjoint("Writable binding target", target, material)
         if work is not None:

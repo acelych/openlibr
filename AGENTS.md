@@ -4,7 +4,7 @@
 
 ## 必须保持的原则
 
-- 派生经验是事后解释，不是标签组织的预存标准答案。回答应回溯事实与关系形成，不能用旧派生模型反过来裁定本轮事实划分。
+- 派生经验是事后解释，由事实与关系事后归纳形成。回答应回溯事实与关系的形成过程，不能用旧派生模型反过来裁定本轮事实划分。
 - 贴标签、质疑、扩展问题范围和标签重组阶段，管理员只能读取事实经验；派生经验的正文、标题、cue、摘要和转述均不进入这些阶段的模型材料。
 - 控制流以 DESIGN.md 的活动图、状态图和转换条件为准。事实贴标签后进入质疑与范围扩展循环；相关事实去重入队、出队质疑，范围检查完成后才重组 tag；之后加载派生 exp，先改内容再贴标签；事实 exp 先贴新标签再改可编辑内容。
 - 一个 Agent 承担一个业务状态：初始化经验、经验质疑、先验知识重组、经验再标签化、事实描述维护。状态内可以包含多个阶段；质疑 Agent 通过 CLI 提交当前判断并取得下一经验，不按每条事实重启。先验知识重组内部仍须先应用标签重组，再开放派生读取。
@@ -14,18 +14,18 @@
 - 经验 id 的分配由 graph 和工厂收拢：`ExperienceBuilder.createFactual/createDerived` 的 id 可选，None 时按已校验 title 请求 graph 生成，显式 id 原样保留且无哈希格式限制；`createTag(name, id=None)` 走同一 graph 分配器。controller 不调用 `nextResourceId`、不维护前缀或身份预留集合，只把可选 id 与内容交给现有工厂并使用返回的 `experience.id`；加载从不生成 id。
 - workflow 控制面持有业务状态与进度；Agent 只通过 CLI 的 task／seek 获取信息和提交结果，不自行推进状态或保存队列。控制面在请求路径内校验、消费并返回下一任务。
 - 上游 package 的依赖为 agent → harness → exec，三者集中在 `openlibr.agent` 子 package（`openlibr.agent` → `openlibr.agent.harness` → `openlibr.agent.exec`）；不要求独立安装或另做发行。上游不得依赖 OpenLibr 的 Config、领域类型、业务 prompts、CLI、环境命名、默认资源目录或源码位置，也不得经初始化、动态导入或隐式挂载反向加载下游。下游负责业务配置转换、任务授权与客户端资源声明；通用生命周期、上下文及执行设施继续复用。源码位于 `openlibr/agent/`；`native` 最小 harness 已注册，默认 harness 仍是 `opencode`。
-- 对外入口为 `from openlibr.agent import Agent`；`Agent` 是真实工作对象，不增加包装执行器或大写工厂。构造可用 `openlibr.agent.bootstrap.bindRuntime` 冻结设置并取得 Runtime callable，或用 `buildRuntime` 直接注入 callable；两者不能混用，`buildRuntime` 不得与其他 harness 绑定设置同时提供。`profile`／`assembler` 是构造输入并以只读属性公开。执行始终以 HarnessRuntime 为唯一运行通信对象。普通 run 接受直接消息并默认独立调用；续会话显式指定，Runtime 和运行资源逐次创建与回收。直接消息、稳定来源和本次 startupSource 分开装配；内部调用记录作为高级入口，不作为日常 API 门槛。
+- 对外入口为 `from openlibr.agent import Agent`；`Agent` 是真实工作对象，不增加包装执行器或大写工厂。`Agent(AgentConfigBuilder)` 在构造时 `build()` 出静态字段已冻结的 `AgentConfig`，并按 `cfg.harness.name` 解析、实例化唯一的 harness。普通 run 接受 `AgentContext` 与直接消息；同一 Agent 和同一上下文都拒绝重叠运行，运行资源按次创建与回收。直接消息即本次任务输入，常驻内容、资源与轮次规则由上下文提供并参与装配；会话续接由 `AgentContext.productSessionID` 显式定位。
 - OpenLibr 业务任务只通过 workflow 的 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 和 task CLI 提交；上游 Agent 不提供通用提交协议。exec 未配置时的临时根和产物根为 `~/.cache/agent/tmp`、`~/.cache/agent/artifacts`；Python 解释器、库和包资源由下游显式声明，exec 不按源码位置推断或自动投影。
-- `native` 是已注册的第二 harness：`NativeRuntime` 继承公共基类，`nativeDescriptor` 加入 entry，默认 OpenCode 不变。它只实现非流式 OpenAI-compatible chat completions；HTTP worker 与 `run_command` 在 exec 子进程内执行，sandbox 落实隔离，host 仅用于显式可信开发且不提供隔离；`requestTimeout` 只约束单次 HTTP，`allowedTools` 默认空。模型和工具私有 JSON 对象不越过 Runtime 边界，公共根不导出具体 provider。
-- Native 的 `SessionStore` 是 descriptor 进程内历史，不写宿主文件，也不增加持久化、LRU 或 budget 机制；新 Runtime 只有显式 `sessionID` 才续接，缺失、配置或策略不兼容、同会话并发都拒绝；`persistSessions=false` 不保存且不暗续。API key 只从显式 environment／本次 run environment 或已声明继承白名单中的 `apiKeyEnv` 读取，不偷读 OpenCode 配置或宿主外部 auth。
-- 提示词与自动组合：`openlibr/prompts/` 是 OpenLibr 业务提示词英文正文和组合入口的唯一归属；上游通用系统／工具提示词由上游 package 自有资源提供，不读取下游目录。业务正文以 `prompts/tasks/<action>.md`、`prompts/methods/<file>.md`、`prompts/boundaries/<action>.md`、`prompts/auxiliary/<file>.md`、`startup.md`／`finish.md` 等资源文件提供，不得在 prompts Python 或 controller、runner、CLI 中硬编码正文，也不新增任务类或权限类。业务 system、方法、boundary、startup、finish、任务说明和辅助文本均由该目录提供，controller／runner 只传状态、阶段、权限和任务数据。任务说明、当前 action 的 method 与 boundary 通过 CLI `task --get` 的 WorkflowTask.instruction 呈现；AlwaysOnContext 只放 system 与状态内稳定的辅助／工具文本，不重复 method／boundary。当前权限值随 WorkflowTask.details 或 backend 结构化任务数据返回，辅助文本不冻结旧权限；details 是现有字符串元组，CLI 以“范围”键列出，权限行与 scope 行共用同一元组，不另造详情协议。JSON 示例和提交校验仍由 controller／CLI 持有。调用方原文、证据和标签名保留原语言（可含中文）。controller 是 activity／action 与派生可见性的唯一授权来源，提示词模块不得反向依赖 controller／storage／harness，也不授予权限。
+- `native` 是已注册的第二 harness：`NativeHarness` 继承 `Harness`，与 `opencode` 共用公共生命周期、上下文装载和 exec 边界，默认 harness 仍是 `opencode`。它只实现非流式 OpenAI-compatible chat completions；HTTP worker 与 `run_command` 在 exec 子进程内执行，sandbox 落实隔离，host 仅用于显式可信开发且不提供隔离；`request_timeout` 只约束单次 HTTP，`allowed_tools` 默认空。gateway 是静态固定字段；模型是运行期状态，由 `AgentConfig` 持有：`model()` 读取当前 `ModelConfig(provider, name, reasoning)`，`availableModels()` 读取已验证的模型选项集 catalog（`tuple[ModelConfig, ...]`），`useModel()` 在 catalog 内做成员校验。`Agent.listModels()` 只负责调度所选 harness 在运行时发现模型，并把结果写回 `AgentConfig`；`Agent.useModel()` 只加空闲锁并委托 `AgentConfig.useModel()`，Agent 自身不持有 catalog。catalog 尚未建立时，`useModel` 接受传入模型作为初始模型；catalog 建立后只接受与集合成员值相等的模型，集合外拒绝；传 `None` 清空，运行中拒绝。`useModel` 不解析字符串、不接收 reasoning 参数。可用模型由 harness 实例在运行时发现，不支持时明确报错。Native 适配上游固定字段：executable 选择 Python transport 解释器，config_file 读取只读 Native options JSON（合并优先级 config_file < options < gateway），reasoning 映射为 `reasoning_effort`。固定 executable 时资源清单来自目标解释器，不由当前进程 sysconfig 推断。适配在 Native 实现内完成，静态配置契约继续由统一固定字段承载。模型私有 JSON 与工具私有 JSON 留在实现内，公共根不导出具体 provider。
+- Native 的模型历史由 `AgentContext` 持有，harness 不写宿主文件，也不增加持久化、LRU 或 budget 机制；Native 不声明 `sessionResume`，显式续接请求会被拒绝。API key 只从显式 environment／本次 run environment 或已声明继承白名单中的 `api_key_env` 读取，不读取 OpenCode 配置或宿主外部 auth。
+- 提示词与自动组合：`openlibr/prompts/` 是 OpenLibr 业务提示词英文正文和组合入口的唯一归属；上游通用系统／工具提示词由上游 package 自有资源提供，不读取下游目录。业务正文以 `prompts/tasks/<action>.md`、`prompts/methods/<file>.md`、`prompts/boundaries/<action>.md`、`prompts/auxiliary/<file>.md`、`startup.md`／`finish.md` 等资源文件提供，不得在 prompts Python 或 controller、runner、CLI 中硬编码正文，也不新增任务类或权限类。业务 system、方法、boundary、startup、finish、任务说明和辅助文本均由该目录提供，controller／runner 只传状态、阶段、权限和任务数据。任务说明、当前 action 的 method 与 boundary 通过 CLI `task --get` 的 WorkflowTask.instruction 呈现；AgentContext 的 always-on 条目只放 system 与状态内稳定的辅助／工具文本，不重复 method／boundary。当前权限值随 WorkflowTask.details 或 backend 结构化任务数据返回，辅助文本不冻结旧权限；details 是现有字符串元组，CLI 以“范围”键列出，权限行与 scope 行共用同一元组，不另造详情协议。JSON 示例和提交校验仍由 controller／CLI 持有。调用方原文、证据和标签名保留原语言（可含中文）。controller 是 activity／action 与派生可见性的唯一授权来源，提示词模块不得反向依赖 controller／storage／harness，也不授予权限。
 - 阶段推进：同一 Agent 换阶段由提交响应返回新 WorkflowTask，其 instruction 携带该 action 已授权的完整 method 与 boundary；`nextTask` 与随后的 `task --get` 显示同一快照，旧回执作为不可变 checkpoint 保留原文。缺失必需来源、无效阶段或权限不一致时在消费和启动前失败关闭，不裁剪或回退。
-- 上下文装配：`AgentInvocation` 的 profile／plan 可为空，直接消息本身即为合法任务；稳定来源由构造或本次 profile 提供，本次模板由独立 startupSource 声明，startupData 只承载该显式组合的数据，不是提示词正文。`ContextAssembler` 经 ReferenceResolver 产生 ContextPlan 与 manifest；runner 只选择已授权来源和启动数据，不创建 blocks／manifest。业务组合只经构造时显式绑定的 `composeStartup(template, data)` 回调，上游不导入业务 prompts 或解释 finishOnly／activity／action；`ContextProfile.alwaysOnSources` 不接受 `purpose=startup`。ContextSource 只接受显式授权的 UTF-8 普通文件，支持全文、明确摘录或仅引用；可选来源仅文件不存在可记 unresolved／skip，symlink、非普通文件、非 UTF-8、revision 不符等必须拒绝。有效 profile 存在时不得被忽略或由 plan 替代；有 profile 时 plan 只作候选且必须与装配结果一致；装配参数与内部记录不一致、消息／模板等输入冲突或存在未使用的显式数据时启动前拒绝。ContextPlan 不设 budgetAssessment，不实现预算门禁。
+- 上下文：`AgentContext` 统一提供常驻内容、资源与轮次规则；`setAlwaysOn`／`setAlwaysOnText` 维护常驻条目，`injectEachTurn`／`injectEachTurnText` 注入每轮条目，`turns`／`onEachTurn` 管理轮次选择与每轮规则，`Entry` 与资源由上下文统一管理。普通 run 接受直接消息；文件来源接受 `str`、`Path` 或它们的序列，字面文本使用 `*Text` 入口。文件来源接受普通文件，文本资源须为 UTF-8；symlink、非普通文件、祖先中的 symlink 以及 digest／size 不符直接拒绝。常驻内容、资源、轮次与消息均通过 `AgentContext` 表达，不设平行协议。
 - 知识文件解析：KnowledgeLibrary 拥有三份 JSONL 快照的严格解析、图构建和资源 id 提取；`parseContents(contents)` 返回 KnowledgeGraph，`resourceIds`、`reload`、历史读取共用同一严格解析。controller 的 scope 校验、恢复、预留和基线核对只调用这些公开接口及图的公开方法，不自行解析 JSONL，也不保留会跳过非法记录的平行实现。
 - 所有命令行打印由一个统一终端出口负责。handler 只返回现有的 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／Config 等实例，不自行 print、safe_dump 或拼排版；`@` 把实例传给下游，没有下游时才由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途错误统一写 stderr 并以非零退出，标明命令段索引、命令和具体问题，stdout 不得留下部分成功输出。
 - 结果格式由提交 CLI 即时检查并向当前 Agent 报错。状态内的提交可以即时消费并返回后续工作；会话结束只核对执行结果和状态工作完成记录，不追加 LLM 自检。会话后续失败不抹掉已消费的判断，不把未完成项计为已查。
 - 资源不足直接报错停止并记录 failed 或错误，不设预算门禁、不阻塞等待补充，也不静默裁剪输入。workflow 一旦建立 checkpoint，失败、未完成和取消都保留现场；成功只有在 Git 版本确认后才清理运行检查点。
-- Agent 调用不设总运行时长或状态墙钟 deadline，也不保留 `timeout` 兼容参数、能力或 Agent 端 `timed_out` 状态。单次版本探测、HTTP 请求、环境探测和进程回收等确定性有界操作仍可使用底层操作超时；`ProcessRunner` 的可选 `timeout=None` 只服务这些 bounded operations，实际 harness 会话按退出、显式取消或故障结束。版本探测超时映射 Runtime failed 的具体错误，不跨成 Agent 的 timed_out；ProcessExecution 的进程本地 timed_out 保留给有界命令，不改变 checkpoint 停止恢复协议。旧 `timeout` 配置键和 CLI 参数明确拒绝，不静默忽略，不新增后台 job 框架，也不默认自动重试。
+- Agent 调用不设总运行时长或状态墙钟 deadline，也不保留 `timeout` 兼容参数、能力或 Agent 端 `timed_out` 状态。单次版本探测、HTTP 请求、环境探测和进程回收等确定性有界操作仍可使用底层操作超时；`ProcessRunner` 的可选 `timeout=None` 只服务这些 bounded operations，实际 harness 会话按退出、显式取消或故障结束。版本探测超时映射 Harness failed 的具体错误，不跨成 Agent 的 timed_out；ProcessExecution 的进程本地 timed_out 保留给有界命令，不改变 checkpoint 停止恢复协议。旧 `timeout` 配置键和 CLI 参数明确拒绝，不静默忽略，不新增后台 job 框架，也不默认自动重试。
 - 请求身份包含材料清单的相对 path、size 和 sha256；同路径内容变化的重试也会被拒绝。素材目录、祖先或文件中的 symlink 及非普通文件直接报错，不静默跳过。
 - 知识库默认位于用户 Config 目录下的 `library`（默认 `~/.config/openlibr/library`）。Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`，不纳入配置、日志、认证或会话数据，也不自动提交源码仓库；整轮完整更新成功且 JSONL 有变化时提交一次，无变化不空提交。
 - `state.json` 同时是运行观测快照和完整 workflow checkpoint：同一请求的重试恢复 activity、action、当前任务、队列、已查与标记理由、阶段权限和回执；checkpoint 的 knowledge 是最近确认持久化的三份原始 JSONL，controller.reservedResourceIds 保存完整非 live 预留集合（历史已记录及本轮未提交删除），运行中外部改写不能成为新基线。顶层 checkpointDigest 检测断损或外部编辑；不同请求、材料内容变化或外部修改的 checkpoint 不覆盖、不自动抹掉。安装失败或安装后的 checkpoint 发布失败后本进程 faulted，只有重试恢复才继续；安装前 journal 失败回滚当前提交。
@@ -38,26 +38,33 @@
 - 链式构造、一切皆对象：root `AgentConfigBuilder` 只展开 `paths`、`environment`、`exec`、`harness` 与 `validate()`／`build()`，字段只属于所属对象；`workspace` 是 `paths.workspace`。
 - builder 链式末梢方法名与最终值对象字段同名；单字词字段用原词，多词字段用 snake_case，偏正／动宾及双字词动作用小驼峰方法。
 - `AgentConfigBuilder(source)` 复制整套配置；派生 builder 可覆盖任意对象／字段，高级对象的显式值覆盖低级默认与来源。
-- builder 返回 builder、builder 复用 builder；切换 harness、workspace 或 gateway 时派生新 builder 并重新 `build()`。`AgentConfig` 是不可变快照，`build()` 是静态与动态配置的边界。
-- 禁止 `active`、`harnesses` 多组、`useHarness`、`withActiveHarness`、`group` 等把“选组”和“配置字段”混在一起的入口。
+- builder 返回 builder、builder 复用 builder；切换 harness、workspace 或 gateway 时派生新 builder 并重新 `build()`。`AgentConfig` 的静态字段由 `build()` 冻结，`build()` 是静态配置与运行期动态状态的边界。
+- 静态字段是自由输入，builder／`AgentConfig` 在 build／构造时统一校验、核实并失败关闭；未通过核实的静态值不进入运行。builder 只管理 build 前的 setup，`AgentConfig` 保存静态字段快照。
+- 动态状态（model、context、session）只能在有限、已验证的选项集内切换，不能无中生有。模型选项集由 `AgentConfig` 保存，`Agent` 只触发发现并在空闲时委托切换。新增模型、上下文或选项不是切换：必须先经发现／刷新进入选项集，之后才可切换；目标不在选项集内时直接拒绝。
+- 模型：当前模型与已验证的模型选项集 catalog（`tuple[ModelConfig, ...]`）都由 `AgentConfig` 持有；`AgentConfig.availableModels()` 读取 catalog，`AgentConfig.useModel(model)` 做成员校验。`Agent.listModels()` 只调度 Harness 发现并把结果写回 `AgentConfig`，`Agent.useModel(model)` 只加空闲锁并委托 `AgentConfig`，Agent 不持有 catalog。`listModels()` 每次刷新 catalog，运行中拒绝；`useModel` 在 catalog 尚未建立时接受传入模型作为初始模型，catalog 建立后只接受与集合成员值相等的模型，集合外拒绝；传 `None` 清空，运行中拒绝。它不解析字符串、不接收 reasoning 参数，后续切换也不接受随手构造的 `ModelConfig`。目录与成员校验归 `AgentConfig`，模型发现归 Harness。`ModelConfig` 是发现结果与状态值对象，不是用户构造的切换参数。
+- 上下文遵循同一模式：`newContext` 新增，`loadContext` 切换到已有，`eject` 离开，`listContexts` 列出可切换状态；新增与切换分离。
+- 三类输入分离：静态字段在 build／构造时校验；动态状态在已发现选项集内切换；单次 run 输入（environment／cancellation／onEvent／requiredCapabilities）只作用于本次调用，不改变静态配置，也不扩充动态选项集。
+- 模型不进入 builder，也不写入持久化 document；当前模型与选项集由 `AgentConfig` 保存，模型发现由 harness 实例在运行时完成、由 `Agent` 触发写回，不支持时明确报错；切换 gateway 或 harness 时派生新 builder 并重新 `build()`／构造新 `Agent`。
+- `AgentConfig.toBuilder()` 将静态字段快照转回可变 builder；派生后重新 `build()`，原 `AgentConfig` 保持不变。
+- 禁止 `active`、`harnesses` 多组、`useHarness`、`withActiveHarness`、`group` 等把“选择配置组”和“设置字段”混在一起的入口。
 
 ## 修改约定
 
 - 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 pipeline，实际隔离由 exec 落实。复用现有 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／Config 等类型；不因多个调用点就新建根目录工具模块、通用 Command 基类／框架、命令注册表、执行框架或平行包装类型，也不给领域对象添加临时展示属性。类型别名随使用它的核心接口定义，不包装成工具类。
 - `openlibr/cli` 不得包含模块级私有 `def _xxx()`；私有行为归其所属对象。模块级只保留稳定的公开入口／适配函数，并只做薄委托或适配：`main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery`。CLI 由 `CliApplication`、`CliParser`、私有 `_Parser`、`TerminalOutlet`、`WorkflowClient`、`WorkflowInvocation`、`ChatInvocation` 这些有界协作者承担；不新增通用 Command 基类／框架、命令注册表、执行框架或 QueryChain 执行对象。
 - 历史查询见 DESIGN 5.5／WORKFLOW 4.7：`--tag [TAG]` 是唯一标签参数，不带 s；`@` 是查询链内的实例传递，只有末端由统一终端出口渲染 YAML；`trace` 使用不带 # 的提交哈希，版本来源属于查询上下文，不给经验添加临时字段。`hist` 每个提交一条 `{commit: 前8, parent: 前8 或 null, changes: [...]}`，不另设 commit8／parent8。当前不存在的对象 seek 报不存在，先 hist 找旧提交再 trace 查询；历史同样执行当前阶段的派生读取限制且不改变 state。
-- 返回给命令行的内容不做 JSON：`config`、`chat`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 优先规整排版。JSON 只用于声明或解释提交格式的示例，并须与真实输出分开标注；任务格式示例须明确声明为 JSON 字符串，命令业务输出本身不是 JSON。提交答案仍用 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 的格式不变。`ask` 的 `abstract`／`reference` 用 YAML 输出，内部 `compose_answer` 提交使用相同字段结构的 JSON。
+- 返回给命令行的内容采用 YAML、平实文本或 Markdown：`config`、`chat`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 优先规整排版。JSON 只用于声明或解释提交格式的示例，并须与真实输出分开标注；任务格式示例须明确声明为 JSON 字符串。提交答案仍用 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 的格式不变。`ask` 的 `abstract`／`reference` 用 YAML 输出，内部 `compose_answer` 提交使用相同字段结构的 JSON。
 - 提交格式目前分散在 DESIGN 3.7／5.4 字段表、DATA 数据约束以及 `workflows/controller.py` 各 handler、`core/` 校验中，没有独立 JSON Schema 文件，也没有统一的机器可读 schema。`task --get` 按当前任务说明字段，提示词不复制 schema；不要新增平行协议或 schema 类，也不要把示例对象当成命令输出。
 - 区分已确认规则和待定实现，不把讨论中的假设补成新类或字段。业务流程修改应同步活动图、时序图、上下文可见范围和接口说明。
 - Git 只以单次命令参数提供提交身份，尊重用户 hooks、GPG、全局配置、autocrlf 和 gitattributes，不持久改写用户 Git 配置。知识库仓库只跟踪 `tag.jsonl`、`fact.jsonl`、`deriv.jsonl`，不自动提交 OpenLibr 源码仓库；历史匹配使用 Git clean/filter 后的 blob oid，工作区外变仍比较原始文本。
 - 图使用 Markdown 中的 Mermaid。未经明确要求，不导出图片，不新增绘图或渲染验证脚本。
-- research/ 是证据与历史分析，others/ 是背景材料和完整旧稿；不把其中的假设或旧流程当成当前规则。当前设计以 DESIGN.md 的已确认流程为准。
+- research/ 是证据与历史分析，others/ 是背景材料和完整旧稿；其中的假设或旧流程仅作背景，当前规则以 DESIGN.md 的已确认流程为准。
 - 合并文档先保留原稿，再逐章节记录迁移去向；不得因去重删除独有接口、示例或未定事项。
 
 ## 测试纪律
 
 - 禁止滥用全量测试；禁止子代理执行全量测试。子代理仅执行其修改直接涉及的定向测试，并向主代理报告测试范围、命令和结果；只读审查不得重复执行已有验证。
-- 测试须明确分类并持续维护，按验证边界选择，而不是按文件名或通过数量判断覆盖充分性：
+- 测试须明确分类并持续维护，覆盖充分性以验证边界为准，文件名与通过数量不作依据：
   - **单元测试**：验证单个领域行为、算法或校验规则；保持快速、隔离，不启动真实 CLI、HTTP 服务或外部进程。
   - **集成测试**：验证模块或实际设施的协作，例如 controller 与 storage、HTTP 通道、真实 Git、沙箱；只运行受本次改动影响的组合。
   - **端到端测试**：从公开入口验证完整业务链路和最终结果；明确区分替身驱动与真实模型驱动，不以替身端到端测试冒充真实模型实测。

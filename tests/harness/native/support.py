@@ -5,65 +5,102 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from openlibr.agent import Agent
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentConfigBuilder, GatewayConfig, HarnessConfig
+from openlibr.agent.utils import (
+    AgentConfigBuilder,
+    GatewayConfig,
+    HarnessConfig,
+    ModelConfig,
+)
 
 
 def hostPolicy(
-    tmp_path, *, persistSessions=True, network=True, workspaceAccess="read-write",
-    readOnlyPaths=(),
+    tmp_path, *, persist_sessions=True, network=True, workspace_access="read-write",
+    read_only_paths=(),
 ):
     return EnvironmentPolicy(
         mode="host",
-        tempRoot=tmp_path / "tmp",
-        artifactDirectory=tmp_path / "artifacts",
-        persistSessions=persistSessions,
+        temp_root=tmp_path / "tmp",
+        artifact_directory=tmp_path / "artifacts",
+        persist_sessions=persist_sessions,
         network=network,
-        workspaceAccess=workspaceAccess,
-        readOnlyPaths=tuple(readOnlyPaths),
+        workspace_access=workspace_access,
+        read_only_paths=tuple(read_only_paths),
     )
 
 
 def nativeBuilder(
-    tmp_path, *, model="test/model", policy=None, workspace=None,
-    environment=None, **options,
+    tmp_path, *, policy=None, workspace=None, environment=None,
+    executable=None, config_file=None, defaults=True, **options,
 ):
     work = Path(workspace or tmp_path / "work")
     work.mkdir(parents=True, exist_ok=True)
-    values = {"baseUrl": "http://127.0.0.1:1/v1", "requestTimeout": 5.0}
+    values = (
+        {"baseUrl": "http://127.0.0.1:1/v1", "requestTimeout": 5.0}
+        if defaults else {}
+    )
     values.update(options)
     baseUrl = values.pop("baseUrl", None)
     apiKeyEnv = values.pop("apiKeyEnv", None)
     gateway = (
         GatewayConfig(baseUrl, apiKeyEnv) if baseUrl is not None else None
     )
-    group = HarnessConfig("native", model, values, gateway=gateway)
+    group = HarnessConfig(
+        "native", values, executable=executable, gateway=gateway,
+        config_file=config_file,
+    )
     builder = (
         AgentConfigBuilder()
-        .workspace(work)
-        .adapter(tmp_path / "adapter")
+        .paths.workspace(work)
+        .paths.adapter(tmp_path / "adapter")
         .exec.policy(policy or hostPolicy(tmp_path))
-        .harness.group(group)
-        .harness.active("native")
+        .harness(group)
     )
-    for key, value in (environment or {}).items():
-        builder = builder.environment(key, value)
+    if environment:
+        builder = builder.environment.update(environment)
     return builder
 
 
 def nativeConfig(
     tmp_path, *, model="test/model", policy=None, workspace=None,
-    environment=None, **options,
+    environment=None, executable=None, config_file=None, defaults=True,
+    **options,
 ):
-    return nativeBuilder(
+    config = nativeBuilder(
         tmp_path,
-        model=model,
         policy=policy,
         workspace=workspace,
         environment=environment,
+        executable=executable,
+        config_file=config_file,
+        defaults=defaults,
         **options,
     ).build()
+    if model is not None:
+        config.useModel(ModelConfig("native", model))
+    return config
+
+
+def nativeAgent(
+    tmp_path, *, model="test/model", policy=None, workspace=None,
+    environment=None, executable=None, config_file=None, defaults=True,
+    **options,
+):
+    agent = Agent(nativeBuilder(
+        tmp_path,
+        policy=policy,
+        workspace=workspace,
+        environment=environment,
+        executable=executable,
+        config_file=config_file,
+        defaults=defaults,
+        **options,
+    ))
+    if model is not None:
+        agent.useModel(ModelConfig("native", model))
+    return agent
 
 
 def nativeHarness(tmp_path, **options):

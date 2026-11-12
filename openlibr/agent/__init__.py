@@ -19,12 +19,15 @@ from .utils import (
     AgentConfig,
     AgentConfigBuilder,
     AgentContext,
+    EnvironmentConfigBuilder,
     ExecConfigBuilder,
     GatewayConfig,
     HarnessConfig,
     HarnessConfigBuilder,
     JsonValue,
+    ModelConfig,
     PathConfig,
+    PathConfigBuilder,
 )
 
 
@@ -35,6 +38,7 @@ __all__ = [
     "AgentContext",
     "AgentResult",
     "ContextSerializer",
+    "EnvironmentConfigBuilder",
     "EnvironmentPolicy",
     "EnvironmentRequirements",
     "EnvironmentUnavailable",
@@ -45,8 +49,10 @@ __all__ = [
     "HarnessConfig",
     "HarnessConfigBuilder",
     "JsonValue",
+    "ModelConfig",
     "PathBinding",
     "PathConfig",
+    "PathConfigBuilder",
     "ProcessExecution",
     "ProcessRunner",
 ]

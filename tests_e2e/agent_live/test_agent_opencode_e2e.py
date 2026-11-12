@@ -44,6 +44,7 @@ from openlibr.agent import (  # noqa: E402
     AgentConfigBuilder,
     EnvironmentPolicy,
     HarnessConfig,
+    ModelConfig,
     PathBinding,
 )
 
@@ -154,11 +155,11 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
 
     policy = EnvironmentPolicy(
         mode="sandbox",
-        backendExecutable="bwrap",
-        tempRoot=root / "runs",
-        artifactDirectory=root / "artifacts",
-        workspaceAccess="read-write",
-        readOnlyPaths=(
+        backend_executable="bwrap",
+        temp_root=root / "runs",
+        artifact_directory=root / "artifacts",
+        workspace_access="read-write",
+        read_only_paths=(
             resources["plugin"],
             resources["nodeModules"],
             resources["package"],
@@ -177,25 +178,25 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
                 writable=False,
             ),
         ),
-        inheritEnvironment=(
+        inherit_environment=(
             "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         ),
     )
     builder = (
         AgentConfigBuilder()
-        .workspace(project)
-        .adapter(root / "adapter")
-        .harness.group(HarnessConfig("opencode", MODEL, {
+        .paths.workspace(project)
+        .paths.adapter(root / "adapter")
+        .harness(HarnessConfig("opencode", {
             "database": str(database),
             "promptMode": "append",
             "agent": "build",
             "permissions": "allow",
-        }, configFile=config))
-        .harness.active("opencode")
+        }, config_file=config))
         .exec.policy(policy)
     )
     agent = Agent(builder)
+    agent.useModel(ModelConfig(provider, modelId))
     context = agent.newContext(project)
 
     nonce = f"LIVE-TOKEN-{uuid.uuid4().hex}"

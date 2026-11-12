@@ -121,22 +121,18 @@ class AcceptanceInvalidHarness(Harness):
 def makeConfig(
     tmp_path: Path,
     *,
-    active: str = "acceptance-echo",
-    names: tuple[str, ...] = ("acceptance-echo",),
+    name: str = "acceptance-echo",
 ) -> AgentConfigBuilder:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    builder = AgentConfigBuilder()
-    for name in names:
-        builder = builder.harness.active(name)
     return (
-        builder
-        .harness.active(active)
-        .workspace(workspace)
-        .adapter(tmp_path / "adapter")
+        AgentConfigBuilder()
+        .paths.workspace(workspace)
+        .paths.adapter(tmp_path / "adapter")
         .exec.mode("host")
-        .exec.tempRoot(tmp_path / "runs")
-        .exec.artifactDirectory(tmp_path / "artifacts")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness.name(name)
     )
 
 
@@ -228,12 +224,8 @@ def test_multiple_contexts_stay_isolated_and_persist_independently(tmp_path):
 
 
 def test_shared_context_rejects_concurrent_agents_until_released(tmp_path):
-    first = Agent(makeConfig(tmp_path, active="acceptance-gate", names=(
-        "acceptance-gate", "acceptance-echo",
-    )))
-    second = Agent(makeConfig(tmp_path, active="acceptance-gate", names=(
-        "acceptance-gate", "acceptance-echo",
-    )))
+    first = Agent(makeConfig(tmp_path, name="acceptance-gate"))
+    second = Agent(makeConfig(tmp_path, name="acceptance-gate"))
     context = first.newContext()
     gate = first._harness
     gate.started = Event()
@@ -263,13 +255,10 @@ def test_shared_context_rejects_concurrent_agents_until_released(tmp_path):
     assert userTexts(context) == ["first", "third"]
 
 
-def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
-    config = makeConfig(
-        tmp_path,
-        active="acceptance-gate",
-        names=("acceptance-gate", "acceptance-echo", "acceptance-invalid"),
-    )
-    agent = Agent(config)
+def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
+    tmp_path,
+):
+    agent = Agent(makeConfig(tmp_path, name="acceptance-gate"))
     gate = agent._harness
     gateCfg = agent.cfg
     gate.started = Event()
@@ -287,13 +276,14 @@ def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
     thread = Thread(target=work)
     thread.start()
     assert gate.started.wait(5)
-    revision = agent.cfg.revision
     try:
-        with pytest.raises(RuntimeError):
-            agent.useHarness("acceptance-echo")
+        other = Agent(
+            AgentConfigBuilder(makeConfig(tmp_path, name="acceptance-echo"))
+        )
+        assert other.cfg is not gateCfg
+        assert gateCfg.harness.name == "acceptance-gate"
         assert agent.cfg is gateCfg
-        assert agent.cfg.activeHarness == "acceptance-gate"
-        assert agent.cfg.revision == revision
+        assert agent.cfg.harness.name == "acceptance-gate"
         assert agent._harness is gate
     finally:
         gate.release.set()
@@ -302,25 +292,21 @@ def test_harness_switch_rejects_active_run_and_keeps_the_context(tmp_path):
     assert failures == []
     assert results[0].text == "first"
 
-    agent.useHarness("acceptance-echo")
-    assert agent.cfg is not gateCfg
-    assert gateCfg.activeHarness == "acceptance-gate"
-    assert agent.cfg.activeHarness == "acceptance-echo"
-    assert agent._harness.name == "acceptance-echo"
-    assert gate._context is None
-    assert agent.run(context, "second").text == "second"
-
-    echo = agent._harness
-    echoCfg = agent.cfg
-    revision = agent.cfg.revision
-    with pytest.raises(ValueError, match="acceptance invalid"):
-        agent.useHarness("acceptance-invalid")
-    assert agent.cfg is echoCfg
-    assert agent.cfg.activeHarness == "acceptance-echo"
-    assert agent.cfg.revision == revision
-    assert agent._harness is echo
+    assert other.cfg.harness.name == "acceptance-echo"
+    assert other._harness.name == "acceptance-echo"
+    assert other.run(context, "second").text == "second"
     assert agent.run(context, "third").text == "third"
     assert userTexts(context) == ["first", "second", "third"]
+
+    echo = other._harness
+    echoCfg = other.cfg
+    with pytest.raises(ValueError, match="acceptance invalid"):
+        Agent(AgentConfigBuilder(makeConfig(tmp_path, name="acceptance-invalid")))
+    assert other.cfg is echoCfg
+    assert other.cfg.harness.name == "acceptance-echo"
+    assert other._harness is echo
+    assert other.run(context, "fourth").text == "fourth"
+    assert userTexts(context) == ["first", "second", "third", "fourth"]
 
 
 def test_extreme_context_rules_tools_and_after_turn_validation(tmp_path):

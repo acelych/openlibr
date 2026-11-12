@@ -98,24 +98,19 @@ class ExecBrokenHarness(Harness):
 
 def makeConfig(
     tmp_path: Path,
-    names: tuple[str, ...] = ("exec-echo",),
-    active: str = "exec-echo",
+    name: str = "exec-echo",
 ) -> AgentConfigBuilder:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
-    builder = AgentConfigBuilder()
-    for name in names:
-        builder = builder.harness.active(name)
-    builder = (
-        builder
-        .harness.active(active)
-        .workspace(workspace)
-        .adapter(tmp_path / "adapter")
+    return (
+        AgentConfigBuilder()
+        .paths.workspace(workspace)
+        .paths.adapter(tmp_path / "adapter")
         .exec.mode("host")
-        .exec.tempRoot(tmp_path / "runs")
-        .exec.artifactDirectory(tmp_path / "artifacts")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness.name(name)
     )
-    return builder
 
 
 @pytest.fixture(autouse=True)
@@ -178,9 +173,7 @@ def test_each_run_appends_a_new_user_turn(tmp_path):
 
 
 def test_overlapping_runs_are_rejected_and_a_later_run_is_serial(tmp_path):
-    agent = Agent(makeConfig(
-        tmp_path, ("exec-echo", "exec-block"), "exec-block",
-    ))
+    agent = Agent(makeConfig(tmp_path, "exec-block"))
     harness = agent._harness
     harness.started = Event()
     harness.release = Event()
@@ -312,28 +305,28 @@ def test_save_rejects_an_invalid_context_id(tmp_path):
         agent.saveContext(context)
 
 
-def test_harness_switch_ejects_old_harness_and_keeps_context_usable(tmp_path):
-    config = makeConfig(tmp_path, ("exec-echo", "exec-block"), "exec-echo")
-    agent = Agent(config)
+def test_derived_builder_switches_harness_and_keeps_context_usable(tmp_path):
+    agent = Agent(makeConfig(tmp_path, "exec-echo"))
     firstHarness = agent._harness
     oldCfg = agent.cfg
     context = agent.newContext()
 
     assert agent.run(context, "first").text == "first"
-    agent.useHarness("exec-block")
 
-    assert agent.cfg is not oldCfg
-    assert oldCfg.activeHarness == "exec-echo"
-    assert agent.cfg.activeHarness == "exec-block"
-    assert firstHarness._context is None
-    assert agent.run(context, "second").text == "second"
-    assert agent._harness.name == "exec-block"
+    other = Agent(AgentConfigBuilder(makeConfig(tmp_path, "exec-block")))
+
+    assert other.cfg is not oldCfg
+    assert oldCfg.harness.name == "exec-echo"
+    assert other.cfg.harness.name == "exec-block"
+    assert agent.cfg is oldCfg
+    assert agent._harness is firstHarness
+    assert other.run(context, "second").text == "second"
+    assert other._harness.name == "exec-block"
     assert [
         entry["content"]["text"]
         for entry in context.toDocument()["body"]["entries"]
     ] == ["first", "second"]
 
-    agent.useHarness("exec-echo")
     assert agent.run(context, "third").text == "third"
     assert [
         observation["message"] for observation in ExecEchoHarness.observations
@@ -343,23 +336,18 @@ def test_harness_switch_ejects_old_harness_and_keeps_context_usable(tmp_path):
     ] == ["second"]
 
 
-def test_failed_candidate_construction_keeps_the_old_harness(tmp_path):
-    config = makeConfig(
-        tmp_path, ("exec-echo", "exec-broken"), "exec-echo",
-    )
-    agent = Agent(config)
+def test_failed_new_agent_construction_leaves_the_old_agent_usable(tmp_path):
+    agent = Agent(makeConfig(tmp_path, "exec-echo"))
     oldHarness = agent._harness
     oldCfg = agent.cfg
-    oldRevision = agent.cfg.revision
     context = agent.newContext()
     assert agent.run(context, "before").text == "before"
 
     with pytest.raises(RuntimeError, match="candidate harness unavailable"):
-        agent.useHarness("exec-broken")
+        Agent(AgentConfigBuilder(makeConfig(tmp_path, "exec-broken")))
 
     assert agent.cfg is oldCfg
-    assert agent.cfg.activeHarness == "exec-echo"
-    assert agent.cfg.revision == oldRevision
+    assert agent.cfg.harness.name == "exec-echo"
     assert agent._harness is oldHarness
     assert agent.run(context, "after").text == "after"
     assert [

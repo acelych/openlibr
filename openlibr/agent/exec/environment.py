@@ -37,16 +37,16 @@ class ExecutionEnvironment:
         policy = config.exec
         self.requirements = requirements or EnvironmentRequirements()
         self._backend = None
-        for path in (*policy.readOnlyPaths, *(binding.source for binding in policy.bindings if not binding.writable), *self.requirements.readOnlyPaths):
+        for path in (*policy.read_only_paths, *(binding.source for binding in policy.bindings if not binding.writable), *self.requirements.readOnlyPaths):
             if not path.exists():
                 raise FileNotFoundError(path)
         if self.requirements.workDirectory is not None and not self.requirements.workDirectory.is_dir():
             raise NotADirectoryError(self.requirements.workDirectory)
         static = []
         if self.requirements.workDirectory is not None:
-            static.append((self.requirements.workDirectory.resolve(), self.requirements.workDirectory.resolve(), policy.workspaceAccess == "read-write"))
-        static.extend((path.resolve(), path.resolve(), False) for path in policy.readOnlyPaths)
-        static.extend((path.resolve(), path.resolve(), True) for path in policy.writablePaths)
+            static.append((self.requirements.workDirectory.resolve(), self.requirements.workDirectory.resolve(), policy.workspace_access == "read-write"))
+        static.extend((path.resolve(), path.resolve(), False) for path in policy.read_only_paths)
+        static.extend((path.resolve(), path.resolve(), True) for path in policy.writable_paths)
         static.extend((binding.source.resolve(), Path(binding.target), binding.writable) for binding in policy.bindings if binding.target is not None and "${" not in binding.target)
         targets = {}
         for source, target, writable in static:
@@ -62,9 +62,9 @@ class ExecutionEnvironment:
                 raise EnvironmentUnavailable(f"Executable not found: {self.requirements.executable}")
             self._executable = Path(value).resolve()
         if policy.mode == "sandbox":
-            self._backend = shutil.which(policy.backendExecutable)
+            self._backend = shutil.which(policy.backend_executable)
             if self._backend is None:
-                raise EnvironmentUnavailable(f"Sandbox backend not found: {policy.backendExecutable}")
+                raise EnvironmentUnavailable(f"Sandbox backend not found: {policy.backend_executable}")
             # This harmless probe tests namespace availability, not the task's
             # filesystem policy. Actual commands start with an empty root.
             try:
@@ -97,7 +97,7 @@ class RunEnvironment:
         self.workDirectory = None
         self._bindings: list[tuple[Path, Path, bool]] = []
         self._protectedRoots = tuple(
-            path.expanduser().resolve() for path in self.cfg.exec.protectedRoots
+            path.expanduser().resolve() for path in self.cfg.exec.protected_roots
         )
         self._declaredStatePaths = {
             path.expanduser().resolve()
@@ -106,9 +106,9 @@ class RunEnvironment:
 
     def __enter__(self):
         # Reject protected write locations before creating any directory.
-        self._assertOutsideProtected(self.cfg.exec.tempRoot, target=False)
-        self.cfg.exec.tempRoot.mkdir(parents=True, exist_ok=True)
-        self._temporary = TemporaryDirectory(prefix="run-", dir=self.cfg.exec.tempRoot)
+        self._assertOutsideProtected(self.cfg.exec.temp_root, target=False)
+        self.cfg.exec.temp_root.mkdir(parents=True, exist_ok=True)
+        self._temporary = TemporaryDirectory(prefix="run-", dir=self.cfg.exec.temp_root)
         self.root = Path(self._temporary.name).resolve()
         self.home = self.root / "home"
         self.tmp = self.root / "tmp"
@@ -121,10 +121,10 @@ class RunEnvironment:
             source_work = self.root / "work"
             source_work.mkdir()
             self.workDirectory = self.requirements.workDirectory or source_work
-            if self.requirements.workDirectory is not None and self.cfg.exec.workspaceAccess != "none":
+            if self.requirements.workDirectory is not None and self.cfg.exec.workspace_access != "none":
                 source_work = self.requirements.workDirectory
-            self._bind(source_work, self.workDirectory, self.requirements.workDirectory is None or self.cfg.exec.workspaceAccess in {"read-write", "none"})
-            for path in self.cfg.exec.runtimePaths:
+            self._bind(source_work, self.workDirectory, self.requirements.workDirectory is None or self.cfg.exec.workspace_access in {"read-write", "none"})
+            for path in self.cfg.exec.runtime_paths:
                 if path.exists():
                     self._bind(path.resolve(), path.absolute(), False)
             if self.owner._executable is not None:
@@ -135,15 +135,15 @@ class RunEnvironment:
                 self._bind(
                     resolved, path.absolute(), False, allowedProtected={resolved},
                 )
-            for path in self.cfg.exec.readOnlyPaths:
+            for path in self.cfg.exec.read_only_paths:
                 self._bind(path.resolve(), path.absolute(), False)
-            for path in self.cfg.exec.writablePaths:
+            for path in self.cfg.exec.writable_paths:
                 self._assertOutsideProtected(path, target=False)
                 if not path.exists():
                     path.mkdir(parents=True)
                 self._bind(path.resolve(), path.resolve(), True)
             for name, path in self.requirements.statePaths.items():
-                if self.cfg.exec.persistSessions:
+                if self.cfg.exec.persist_sessions:
                     parent = path.expanduser().resolve().parent
                     self._assertStateParentSafe(parent)
                     parent.mkdir(parents=True, exist_ok=True)
@@ -274,7 +274,7 @@ class RunEnvironment:
 
     def environment(self, *overrides: Mapping[str, str]) -> dict[str, str]:
         self._check()
-        values = {key: os.environ[key] for key in self.cfg.exec.inheritEnvironment if key in os.environ}
+        values = {key: os.environ[key] for key in self.cfg.exec.inherit_environment if key in os.environ}
         values.update(self.requirements.environment)
         for override in overrides:
             values.update(override)
@@ -282,7 +282,7 @@ class RunEnvironment:
         # A host run may explicitly inherit the ambient user's home and XDG
         # directories; temporary locations and the working directory stay
         # scoped to the invocation in every mode.
-        if self.cfg.exec.mode == "host" and self.cfg.exec.inheritHome:
+        if self.cfg.exec.mode == "host" and self.cfg.exec.inherit_home:
             home = os.environ.get("HOME") or str(Path.home())
             values.update({
                 "HOME": home,
@@ -339,7 +339,7 @@ class RunEnvironment:
     def finish(self, artifacts: Mapping[str, Path], *, success: bool) -> dict[str, Path]:
         self._check()
         exported = {}
-        destination = self.cfg.exec.artifactDirectory / uuid4().hex
+        destination = self.cfg.exec.artifact_directory / uuid4().hex
         ephemeral_state = self.root / "state"
         for name, path in artifacts.items():
             path = path.resolve()
@@ -363,7 +363,7 @@ class RunEnvironment:
             else:
                 # Only declared resources can become returned local artifacts.
                 exported[name] = path
-        if not success and self.cfg.exec.retainOnFailure:
+        if not success and self.cfg.exec.retain_on_failure:
             # Diagnostics never include the private HOME: mounted authentication
             # and native caches may be present there. Retain only run-owned work
             # and generated context, which are the materials needed to diagnose

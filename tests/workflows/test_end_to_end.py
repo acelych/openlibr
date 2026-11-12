@@ -13,7 +13,7 @@ import yaml
 
 from openlibr import Config
 from openlibr.agent import (
-    AgentConfig, AgentContext, AgentResult, HarnessConfig, PathConfig,
+    AgentConfig, AgentContext, AgentResult, HarnessConfig, ModelConfig, PathConfig,
 )
 from openlibr.pipeline import environmentPolicyFromConfig
 from openlibr.cli.main import main
@@ -30,15 +30,18 @@ pytestmark = pytest.mark.integration
 
 def configForPolicy(policy, workspace=None, harness="opencode", model=None, options=None):
     """Build the AgentConfig an ExecutionEnvironment needs around a policy."""
-    base = Path(policy.tempRoot).parent
+    base = Path(policy.temp_root).parent
     work = Path(workspace) if workspace is not None else base
-    return AgentConfig(
+    config = AgentConfig(
         PathConfig(work, base / "adapter"),
         {},
         policy,
-        harness,
-        {harness: HarnessConfig(harness, model, options)},
+        HarnessConfig(harness, options),
     )
+    if model is not None:
+        provider, name = model.split("/", 1) if "/" in model else (harness, model)
+        config.useModel(ModelConfig(provider, name))
+    return config
 
 
 class CliDrivingExecutor:
@@ -174,11 +177,11 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
     assert all((library / name).read_bytes() == content for name, content in before.items())
     assert len(policies) == 2
     for policy in policies:
-        assert materialFile in policy.readOnlyPaths
-        assert materialDirectory in policy.readOnlyPaths
-        assert tmp_path not in policy.readOnlyPaths
-        assert materialFile not in policy.writablePaths
-        assert materialDirectory not in policy.writablePaths
+        assert materialFile in policy.read_only_paths
+        assert materialDirectory in policy.read_only_paths
+        assert tmp_path not in policy.read_only_paths
+        assert materialFile not in policy.writable_paths
+        assert materialDirectory not in policy.writable_paths
     for startup in (executor.messages[0], executor.messages[-1]):
         assert str(materialFile) in startup and str(materialDirectory) in startup
         assert "Readable material file" in startup and "Readable material directory" in startup
@@ -663,7 +666,7 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
 
     monkeypatch.setattr("openlibr.pipeline.createExecutor", fakeCreateExecutor)
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
-    assert set(captured["policy"].protectedRoots) == {
+    assert set(captured["policy"].protected_roots) == {
         config.getPath("library").resolve(),
         config.configFile.resolve(),
         (config.configDirectory / "agent").resolve(),
@@ -698,7 +701,7 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
         native = library / "native.jsonc"
         native.write_text("{}")
         config.update({"environment": {"opencode": {"OPENCODE_CONFIG": str(native)}}})
-        expected = {"configFile": str(native.resolve())}
+        expected = {"config_file": str(native.resolve())}
     elif case == "always-on":
         config.update({"paths": {"opencodeAlwaysOn": "sessions/library/AGENTS.md"}})
         expected = {"alwaysOnFile": str((library / "AGENTS.md").resolve())}
@@ -711,22 +714,22 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
         expected = {"executable": str(executable)}
     work = tmp_path / "work"
     work.mkdir()
-    policy = replace(environmentPolicyFromConfig(config), protectedRoots=(library,))
+    policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
     try:
         agent = createExecutor(
             config, projectDirectory=work, overrides={"model": "fake/model"},
             environmentPolicy=policy,
         )
-        options = agent.cfg.optionsFor("opencode")
-        group = agent.cfg.harnesses["opencode"]
+        options = agent.cfg.harness.options
+        group = agent.cfg.harness
         harness = OpenCodeHarness(agent.cfg)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     assert agent.cfg.paths.workspace == work.resolve()
-    assert agent.cfg.exec.protectedRoots == (library.resolve(),)
+    assert agent.cfg.exec.protected_roots == (library.resolve(),)
     for name, value in expected.items():
-        if name == "configFile":
-            assert group.configFile == Path(value)
+        if name == "config_file":
+            assert group.config_file == Path(value)
         elif name == "executable":
             assert group.executable == value
         else:
@@ -751,9 +754,9 @@ def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
     library = tree / "library"
     library.mkdir(parents=True)
     policy = replace(EnvironmentPolicy(
-        tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
-        runtimePaths=(tree,),
-    ), protectedRoots=(library,))
+        temp_root=tmp_path / "tmp", artifact_directory=tmp_path / "artifacts",
+        runtime_paths=(tree,),
+    ), protected_roots=(library,))
     try:
         manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     except EnvironmentUnavailable as error:
@@ -761,7 +764,7 @@ def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
     with pytest.raises(ValueError, match="protected root"):
         with manager.open("runtime"):
             pass
-    policy = replace(policy, runtimePaths=(), readOnlyPaths=(library,))
+    policy = replace(policy, runtime_paths=(), read_only_paths=(library,))
     manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     with pytest.raises(ValueError, match="protected root"):
         with manager.open("requirement"):
@@ -784,7 +787,7 @@ def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library
         (library / "fact.jsonl").write_text("")
         before = {path.relative_to(library) for path in library.rglob("*")}
     values = {
-        "tempRoot": tmp_path / "tmp", "artifactDirectory": tmp_path / "artifacts",
+        "temp_root": tmp_path / "tmp", "artifact_directory": tmp_path / "artifacts",
     }
     requirements = EnvironmentRequirements()
     if kind == "state-parent":
@@ -792,12 +795,12 @@ def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library
             statePaths={"database": library / "new" / "db.sqlite"},
         )
     elif kind == "writable":
-        values["writablePaths"] = (library / "new",)
+        values["writable_paths"] = (library / "new",)
     elif kind == "binding-source":
         values["bindings"] = (PathBinding(library / "new", writable=True),)
     else:
-        values["tempRoot"] = library / "new"
-    policy = replace(EnvironmentPolicy(**values), protectedRoots=(library,))
+        values["temp_root"] = library / "new"
+    policy = replace(EnvironmentPolicy(**values), protected_roots=(library,))
     try:
         manager = ExecutionEnvironment(configForPolicy(policy), requirements)
     except EnvironmentUnavailable as error:
@@ -861,7 +864,7 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
     config = Config.load(tmp_path / "config.json")
     config.update({"paths": {"library": "library"}, "executionEnvironment": {"mode": "sandbox"}})
     library = config.getPath("library")
-    policy = replace(environmentPolicyFromConfig(config), protectedRoots=(library,))
+    policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
     work = tmp_path / "work"
     work.mkdir()
     try:
@@ -920,9 +923,9 @@ def test_real_sandbox_keeps_library_hidden_and_task_metadata_writable(tmp_path):
     sibling.write_text("not authorized")
     try:
         manager = ExecutionEnvironment(configForPolicy(EnvironmentPolicy(
-            tempRoot=tmp_path / "tmp", artifactDirectory=tmp_path / "artifacts",
-            workspaceAccess="read-only", writablePaths=(taskDirectory,),
-            readOnlyPaths=(work, materialFile, materialDirectory), network=True,
+            temp_root=tmp_path / "tmp", artifact_directory=tmp_path / "artifacts",
+            workspace_access="read-only", writable_paths=(taskDirectory,),
+            read_only_paths=(work, materialFile, materialDirectory), network=True,
         ), workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
@@ -1468,8 +1471,8 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
     library = config.getPath("library")
     roots = _protectedResources(config, library)
     policy = replace(
-        environmentPolicyFromConfig(config), protectedRoots=roots,
-        workspaceAccess="read-only",
+        environmentPolicyFromConfig(config), protected_roots=roots,
+        workspace_access="read-only",
     )
     work = tmp_path / "work"
     work.mkdir()
@@ -1509,8 +1512,8 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
     work = tmp_path / "work"
     work.mkdir()
     policy = replace(
-        environmentPolicyFromConfig(config), protectedRoots=roots,
-        workspaceAccess="read-only",
+        environmentPolicyFromConfig(config), protected_roots=roots,
+        workspace_access="read-only",
     )
     try:
         manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
@@ -1576,8 +1579,8 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     config.update({"paths": {"opencodeConfig": str(native)}})
     roots = _protectedResources(config, config.getPath("library"))
     policy = replace(
-        environmentPolicyFromConfig(config), protectedRoots=roots,
-        workspaceAccess="read-only",
+        environmentPolicyFromConfig(config), protected_roots=roots,
+        workspace_access="read-only",
     )
     work = tmp_path / "work"
     work.mkdir()

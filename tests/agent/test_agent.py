@@ -12,6 +12,7 @@ from openlibr.agent import (
     AgentContext,
     AgentResult,
     Harness,
+    ModelConfig,
 )
 from openlibr.agent.exec.environment import EnvironmentRequirements
 
@@ -37,7 +38,7 @@ class EchoHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return ["echo-model"]
+        return [ModelConfig("echo", "model")]
 
     def _executeNative(self) -> None:
         EchoHarness.executed.append(self.name)
@@ -60,7 +61,7 @@ class EchoTwoHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return ["echo-two-model"]
+        return [ModelConfig("echo", "two-model")]
 
     def _executeNative(self) -> None:
         EchoTwoHarness.executed.append(self.name)
@@ -72,14 +73,12 @@ def makeConfig(tmp_path: Path) -> AgentConfigBuilder:
     workspace.mkdir(exist_ok=True)
     return (
         AgentConfigBuilder()
-        .harness.active("echo-test")
-        .harness.active("echo-two")
-        .harness.active("echo-test")
-        .workspace(workspace)
-        .adapter(tmp_path / "adapter")
+        .paths.workspace(workspace)
+        .paths.adapter(tmp_path / "adapter")
         .exec.mode("host")
-        .exec.tempRoot(tmp_path / "runs")
-        .exec.artifactDirectory(tmp_path / "artifacts")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness.name("echo-test")
     )
 
 
@@ -96,7 +95,7 @@ def test_agent_construction_and_minimal_result(tmp_path):
     config = makeConfig(tmp_path)
     agent = Agent(config)
 
-    assert agent.cfg.activeHarness == "echo-test"
+    assert agent.cfg.harness.name == "echo-test"
     assert agent.cfg.revision == 0
     result = agent.run(agent.newContext(), "hello", invocationId="fixed")
 
@@ -158,7 +157,12 @@ def test_token_usage_and_model_listing_delegate_to_harness(tmp_path):
     agent = Agent(makeConfig(tmp_path))
 
     assert agent.tokenUsage(agent.newContext()) is None
-    assert agent.listModels() == ["echo-model"]
+    assert agent.cfg.availableModels() is None
+    models = agent.listModels()
+    assert len(models) == 1
+    assert (models[0].provider, models[0].name) == ("echo", "model")
+    assert isinstance(agent.cfg.availableModels(), tuple)
+    assert agent.cfg.availableModels() == tuple(models)
 
 
 def test_shared_context_rejects_concurrent_agents_until_released(tmp_path):
@@ -197,128 +201,170 @@ def test_shared_context_rejects_concurrent_agents_until_released(tmp_path):
     ] == ["first", "third"]
 
 
-def test_use_harness_switches_the_next_run(tmp_path):
+def test_derived_builder_creates_a_new_agent_with_another_harness(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     context = agent.newContext()
     previous = agent._harness
     oldCfg = agent.cfg
-    assert oldCfg.revision == 0
+    assert oldCfg.harness.name == "echo-test"
 
-    agent.useHarness("echo-two")
+    other = Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness.name("echo-two"))
 
-    newCfg = agent.cfg
+    newCfg = other.cfg
     assert newCfg is not oldCfg
-    assert newCfg.activeHarness == "echo-two"
-    assert newCfg.revision == 1
-    assert oldCfg.activeHarness == "echo-test"
-    assert oldCfg.revision == 0
-    assert agent._harness is not previous
-    agent.useHarness("echo-two")
-    assert agent.cfg is newCfg
-    assert agent.cfg.revision == 1
-    result = agent.run(context, "after switch")
+    assert newCfg.harness.name == "echo-two"
+    assert oldCfg.harness.name == "echo-test"
+    assert other._harness is not previous
+    assert agent.cfg is oldCfg
+    assert agent._harness is previous
+    result = other.run(context, "after switch")
     assert result.text == "after switch"
     assert EchoHarness.executed == []
     assert EchoTwoHarness.executed == ["echo-two"]
-    assert agent.listModels() == ["echo-two-model"]
+    models = other.listModels()
+    assert len(models) == 1
+    assert (models[0].provider, models[0].name) == ("echo", "two-model")
+
+    assert agent.run(context, "original").text == "original"
+    assert EchoHarness.executed == ["echo-test"]
 
 
-def test_use_harness_during_run_is_rejected_and_rolled_back(tmp_path):
+def test_config_to_builder_derives_a_new_agent_from_a_built_snapshot(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    harness = agent._harness
+    agent.useModel(ModelConfig("source", "model"))
     oldCfg = agent.cfg
-    harness.gate = Event()
     context = agent.newContext()
-    results = []
-    failures = []
+    assert oldCfg.model().provider == "source"
+    assert oldCfg.model().name == "model"
+    assert "model" not in oldCfg.toDocument()["harness"]
 
-    def work():
-        try:
-            results.append(agent.run(context, "blocked"))
-        except BaseException as error:
-            failures.append(error)
+    other = Agent(oldCfg.toBuilder())
+
+    assert other.cfg is not oldCfg
+    assert other.cfg.revision == 0
+    assert other.cfg.harness.name == "echo-test"
+    assert other.model() is None
+    other.useModel(ModelConfig("cannbot", "GLM-5.3"))
+    assert other.model().provider == "cannbot"
+    assert other.model().name == "GLM-5.3"
+    assert agent.cfg is oldCfg
+    assert oldCfg.model().name == "model"
+    assert other.run(context, "derived").text == "derived"
+    assert agent.run(context, "original").text == "original"
+    assert EchoHarness.executed == ["echo-test", "echo-test"]
+
+
+def test_agent_use_model_before_a_catalog_is_the_initial_model(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    before = agent.cfg.toDocument()
+    assert agent.model() is None
+    assert agent.cfg.availableModels() is None
+    assert hasattr(agent.cfg, "useModel")
+
+    model = ModelConfig("provider", "name", reasoning=None)
+    agent.useModel(model)
+    assert agent.model() is model
+    assert agent.cfg.model() is model
+    assert agent.cfg.toDocument() == before
+    assert agent.cfg.revision == 0
+    assert agent.cfg.harness.name == "echo-test"
+
+    reasoning = ModelConfig("source", "model", "high")
+    agent.useModel(reasoning)
+    assert agent.model() is reasoning
+    assert agent.model().reasoning == "high"
+
+    for invalid in ("", "provider/name", 1, object()):
+        with pytest.raises(ValueError):
+            agent.useModel(invalid)
+
+    with pytest.raises(TypeError):
+        agent.useModel(model, reasoning="low")
+
+    agent.useModel(None)
+    assert agent.model() is None
+
+
+def test_agent_list_models_catalog_limits_model_switching(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    models = agent.listModels()
+    listed = models[0]
+
+    assert isinstance(agent.cfg.availableModels(), tuple)
+    assert agent.cfg.availableModels() == (listed,)
+
+    agent.useModel(listed)
+    assert agent.model() is listed
+
+    equal = ModelConfig(listed.provider, listed.name, listed.reasoning)
+    agent.useModel(equal)
+    assert agent.model() == equal
+    assert agent.model() in agent.cfg.availableModels()
+
+    with pytest.raises(ValueError, match="catalog"):
+        agent.useModel(ModelConfig("outside", "model"))
+    assert agent.model() == listed
+
+    agent.useModel(None)
+    assert agent.model() is None
+
+
+def test_agent_model_switching_and_listing_are_idle_only(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    model = ModelConfig("provider", "name")
+    agent.useModel(model)
+
+    gate = Event()
+    entered = Event()
+
+    def blocking() -> None:
+        entered.set()
+        gate.wait(5)
+        EchoHarness._executeNative(agent._harness)
+
+    agent._harness._executeNative = blocking
+    outcomes = []
+
+    def work() -> None:
+        outcomes.append(agent.run(agent.newContext(), "blocked"))
 
     thread = Thread(target=work)
-    thread.start()
-    assert harness.started.wait(5)
-    try:
-        with pytest.raises(RuntimeError):
-            agent.useHarness("echo-two")
-        assert agent.cfg is oldCfg
-        assert agent.cfg.activeHarness == "echo-test"
-        assert agent.cfg.revision == 0
-        assert agent._harness is harness
-    finally:
-        harness.gate.set()
-        thread.join(5)
-
-    assert failures == []
-    assert results[0].text == "blocked"
-    assert EchoHarness.executed == ["echo-test"]
-    assert EchoTwoHarness.executed == []
-
-    agent.useHarness("echo-two")
-    assert agent._harness.name == "echo-two"
-
-
-def test_concurrent_harness_switches_are_serialized(tmp_path, monkeypatch):
-    agent = Agent(makeConfig(tmp_path))
-    entered, release = Event(), Event()
-    original = EchoTwoHarness.__init__
-
-    def blocking(self, config):
-        entered.set()
-        release.wait(5)
-        original(self, config)
-
-    monkeypatch.setattr(EchoTwoHarness, "__init__", blocking)
-    failures = []
-    oldCfg = agent.cfg
-
-    def switch():
-        try:
-            agent.useHarness("echo-two")
-        except BaseException as error:
-            failures.append(error)
-
-    thread = Thread(target=switch)
     thread.start()
     try:
         assert entered.wait(5)
         with pytest.raises(RuntimeError, match="running"):
-            agent.useHarness("echo-two")
-        assert agent.cfg is oldCfg
-        assert agent.cfg.activeHarness == "echo-test"
-        assert agent.cfg.revision == 0
-        assert agent._harness.name == "echo-test"
+            agent.useModel(ModelConfig("other", "model"))
+        with pytest.raises(RuntimeError, match="running"):
+            agent.listModels()
     finally:
-        release.set()
+        gate.set()
         thread.join(5)
 
-    assert failures == []
-    assert agent.cfg.activeHarness == "echo-two"
-    assert agent.cfg.revision == 1
-    assert agent._harness.name == "echo-two"
+    assert outcomes[0].text == "blocked"
+    assert agent.model() is model
 
 
-def test_failed_harness_switch_preserves_the_active_object_and_config(
+def test_failed_new_agent_construction_leaves_the_old_agent_usable(
     tmp_path, monkeypatch,
 ):
     agent = Agent(makeConfig(tmp_path))
     previous = agent._harness
     oldCfg = agent.cfg
+    context = agent.newContext()
 
     def fail(self, config):
         raise RuntimeError("candidate construction failed")
 
     monkeypatch.setattr(EchoTwoHarness, "__init__", fail)
     with pytest.raises(RuntimeError, match="candidate"):
-        agent.useHarness("echo-two")
+        Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness.name("echo-two"))
 
     assert agent._harness is previous
     assert agent.cfg is oldCfg
-    assert agent.cfg.activeHarness == "echo-test"
-    assert agent.cfg.revision == 0
+    assert agent.cfg.harness.name == "echo-test"
+    assert agent.run(context, "still usable").text == "still usable"
+    assert EchoHarness.executed == ["echo-test"]
+    assert EchoTwoHarness.executed == []
 
 
 def test_run_input_validation(tmp_path):

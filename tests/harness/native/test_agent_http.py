@@ -4,21 +4,19 @@ import sys
 
 import pytest
 
-from openlibr.agent import Agent
-
-from .support import completion, hostPolicy, nativeBuilder, toolCall
+from .support import completion, hostPolicy, nativeAgent, toolCall
 
 
 pytestmark = pytest.mark.integration
 
 
 def agentFor(tmp_path, server, **options):
-    return Agent(nativeBuilder(
+    return nativeAgent(
         tmp_path,
         baseUrl=server.url,
         policy=hostPolicy(tmp_path),
         **options,
-    ))
+    )
 
 
 def test_agent_runs_a_tool_in_the_workspace_then_returns_final_text(
@@ -124,14 +122,14 @@ def test_http_error_body_and_authorization_do_not_leak(tmp_path, modelServer):
         return 401, b"provider body says TOPSECRET"
 
     server = modelServer(respond)
-    agent = Agent(nativeBuilder(
+    agent = nativeAgent(
         tmp_path,
         baseUrl=server.url,
         policy=hostPolicy(tmp_path),
         apiKeyEnv="NATIVE_TEST_KEY",
         environment={"NATIVE_TEST_KEY": "sk-super-secret"},
         requestTimeout=10,
-    ))
+    )
     result = agent.run(agent.newContext(), "task")
     assert result.status == "failed"
     assert "401" in result.error

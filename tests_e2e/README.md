@@ -17,18 +17,20 @@ require `bwrap`, but still needs the host's native OpenCode configuration/auth.
 
 ### Zero-configuration host (`test_agent_opencode_zero_config.py`)
 
-Builds `AgentConfigBuilder().workspace(project)` and wires the OpenCode
+Builds `AgentConfigBuilder().paths.workspace(project)` and wires the OpenCode
 installation assembler through
 `builder.harness.assembleWith(Harness.resolve("opencode").assembleConfig)`. The
 assembler only fills in the installed config file and `database` option (from
 `OPENCODE_CONFIG`/`OPENCODE_DB` or the host XDG directories); it does not read
 or bind `auth.json`/`session.json`. Host authentication and sessions remain
 native to OpenCode, while sandbox runs still need explicit credential bindings.
-The independent builder otherwise defaults to `mode="host", inheritHome=True`,
+The independent builder otherwise defaults to `mode="host", inherit_home=True`,
 so OpenCode resolves its native config/model/auth/session from the host
-`HOME`/XDG directories. This is a real host run: the test does not use a
-test-owned database, and the run creates a session in the host OpenCode SQLite
-database. It asserts the run succeeds, `result.text` contains `PONG`, and
+`HOME`/XDG directories. This test leaves model selection to OpenCode: the
+builder configures no model, `agent.model()` stays `None`, and the test calls no
+`useModel`, so OpenCode chooses from its native configuration. This is a real
+host run: the test does not use a test-owned database, and the run creates a
+session in the host OpenCode SQLite database. It asserts the run succeeds, `result.text` contains `PONG`, and
 `context.productSessionID` starts with `ses_`.
 
 ### Sandbox project repair (`test_agent_opencode_e2e.py`)
@@ -59,8 +61,15 @@ copies are read-only bound into the run-owned `HOME`; the directory is deleted
 when the test ends, including on failure, and the live files are never printed
 or written back. Their sha256 digests are checked before and after the run. This
 keeps the read-only-binding assertion deterministic even if an unrelated host
-process refreshes the live session token while the test runs. The model
-defaults to `cannbot/DeepSeek-V4.1-Flash` (fixed in the sandbox test).
+process refreshes the live session token while the test runs. The builder keeps
+model out of static configuration; after constructing `Agent` the sandbox test
+calls `agent.useModel(ModelConfig(provider, modelId))`, so model selection lives
+in runtime `AgentConfig` state. This exercises the initial-model path: the model
+catalog has not been built on `AgentConfig`, so `Agent.useModel` delegates to
+`AgentConfig.useModel` and accepts the supplied `ModelConfig` directly. Any
+later switch must first call `listModels()` (which writes the discovered catalog
+back to `AgentConfig`) and choose a member of that catalog; a model outside it
+is rejected.
 
 Run:
 
@@ -86,7 +95,7 @@ proves:
   across save/load and round 3
 - the temporary OpenCode SQLite database has exactly one `session` row for the
   context session id, with `parent_id` null and the model provider/id equal to
-  the configured model
+  `agent.model()`
 - `result2.complete` is true and `result2.artifacts["database"]` points at an
   existing regular file
 - importing `openlibr.agent` in a clean `python -I -c` subprocess loads no other

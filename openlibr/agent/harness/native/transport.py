@@ -56,21 +56,72 @@ def _reject(message):
     return {"ok": False, "error": message}
 
 
+def _models(payload):
+    url = payload.get("url")
+    apiKey = payload.get("apiKey")
+    requestTimeout = payload.get("requestTimeout")
+    if not isinstance(url, str) or not url:
+        return _reject("Invalid transport URL")
+    if apiKey is not None and (not isinstance(apiKey, str) or not apiKey):
+        return _reject("Invalid transport credential")
+    if (
+        isinstance(requestTimeout, bool)
+        or not isinstance(requestTimeout, (int, float))
+        or not requestTimeout > 0
+    ):
+        return _reject("Invalid transport request timeout")
+    headers = {"Accept": "application/json"}
+    if apiKey is not None:
+        headers["Authorization"] = "Bearer " + apiKey
+    request = Request(url, headers=headers, method="GET")
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(request, timeout=requestTimeout) as response:
+            content = response.read()
+    except HTTPError as error:
+        error.close()
+        return _reject(f"HTTP request failed with status {error.code}")
+    except URLError as error:
+        reason = error.reason
+        if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+            return _reject("HTTP request timed out")
+        return _reject(f"Network request failed: {type(reason).__name__}")
+    except OSError as error:
+        if isinstance(error, TimeoutError) or "timed out" in str(error).lower():
+            return _reject("HTTP request timed out")
+        return _reject(f"Network request failed: {type(error).__name__}")
+    try:
+        value = _strictLoads(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return _reject("HTTP response was not valid UTF-8 JSON")
+    return {"ok": True, "body": value}
+
+
 def _request(payload):
     if not isinstance(payload, dict):
         return _reject("Invalid transport request")
+    operation = payload.get("operation")
+    if operation is not None:
+        if operation == "models":
+            return _models(payload)
+        return _reject("Invalid transport operation")
     url = payload.get("url")
     model = payload.get("model")
     messages = payload.get("messages")
     tools = payload.get("tools", [])
     apiKey = payload.get("apiKey")
     requestTimeout = payload.get("requestTimeout")
+    reasoningEffort = payload.get("reasoning_effort")
     if not isinstance(url, str) or not url:
         return _reject("Invalid transport URL")
     if not isinstance(model, str) or not model:
         return _reject("Invalid transport model")
     if not isinstance(messages, list) or not isinstance(tools, list):
         return _reject("Invalid transport messages or tools")
+    if reasoningEffort is not None and (
+        not isinstance(reasoningEffort, str) or not reasoningEffort.strip()
+    ):
+        return _reject("Invalid transport reasoning effort")
     if apiKey is not None and (not isinstance(apiKey, str) or not apiKey):
         return _reject("Invalid transport credential")
     if (
@@ -87,6 +138,8 @@ def _request(payload):
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
+    if reasoningEffort is not None:
+        body["reasoning_effort"] = reasoningEffort
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if apiKey is not None:
         headers["Authorization"] = "Bearer " + apiKey

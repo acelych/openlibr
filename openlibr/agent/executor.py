@@ -10,7 +10,7 @@ from threading import Event, Lock
 from uuid import uuid4
 
 from .harness.base import Harness
-from .utils.configuration import AgentConfig, AgentConfigBuilder
+from .utils.configuration import AgentConfig, AgentConfigBuilder, ModelConfig
 from .utils.context import AgentContext
 
 
@@ -70,8 +70,9 @@ class Agent:
             raise TypeError("Agent requires an AgentConfigBuilder")
         self._cfg = builder.build()
         self._runLock = Lock()
+        self._contextSaveLock = Lock()
         self._running = False
-        self._harness = Harness.resolve(self._cfg.activeHarness)(self._cfg)
+        self._harness = Harness.resolve(self._cfg.harness.name)(self._cfg)
 
     @property
     def cfg(self) -> AgentConfig:
@@ -94,6 +95,10 @@ class Agent:
         if not isinstance(context, AgentContext):
             raise TypeError("saveContext requires an AgentContext")
         identifier = self._validateContextId(context.id)
+        with self._contextSaveLock:
+            self._saveContextLocked(context, identifier)
+
+    def _saveContextLocked(self, context: AgentContext, identifier: str) -> None:
         directory = self._contextDirectory()
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
@@ -207,31 +212,27 @@ class Agent:
     def tokenUsage(self, context: AgentContext, unit: str = "tokens"):
         return self._harness.tokenUsage(context, unit)
 
-    def listModels(self):
-        return self._harness.listModels()
-
-    def useHarness(self, name: str) -> None:
-        """Construct, verify and swap the active harness under the run lock."""
-        if not isinstance(name, str) or not name:
-            raise ValueError("Harness name must be a nonempty string")
+    def listModels(self) -> list[ModelConfig]:
         if not self._runLock.acquire(blocking=False):
-            raise RuntimeError("Cannot switch harness while the agent is running")
+            raise RuntimeError("Cannot list models while the agent is running")
         self._running = True
         try:
-            if name == self._cfg.activeHarness:
-                return
-            if name not in self._cfg.harnesses:
-                raise ValueError(f"Harness group {name!r} is not configured")
-            if self._harness._running:
-                raise RuntimeError(
-                    "Cannot switch harness while the agent is running"
-                )
-            newCfg = self._cfg.withActiveHarness(name)
-            candidate = Harness.resolve(name)(newCfg)
-            previous = self._harness
-            previous.eject()
-            self._harness = candidate
-            self._cfg = newCfg
+            models = tuple(self._harness.listModels())
+            self._cfg._setAvailableModels(models)
+            return list(models)
+        finally:
+            self._running = False
+            self._runLock.release()
+
+    def model(self) -> ModelConfig | None:
+        return self._cfg.model()
+
+    def useModel(self, model: ModelConfig | None) -> None:
+        if not self._runLock.acquire(blocking=False):
+            raise RuntimeError("Cannot change model while the agent is running")
+        self._running = True
+        try:
+            self._cfg.useModel(model)
         finally:
             self._running = False
             self._runLock.release()

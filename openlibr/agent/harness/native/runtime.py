@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import sysconfig
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.configuration import HarnessConfigBuilder
+from ...utils.configuration import (
+    AgentConfig,
+    HarnessConfigBuilder,
+    ModelConfig,
+)
 from ...utils.context import ToolCall
 from .model import NativeProtocol
 from .tools import NativeTools
@@ -30,6 +38,15 @@ class NativeHarness(Harness):
     _options = ("baseUrl", "apiKeyEnv", "requestTimeout", "allowedTools")
     _environmentName = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
     _transport = Path(__file__).with_name("transport.py").resolve()
+    _probeScript = (
+        "import json, sysconfig\n"
+        "value = {name: sysconfig.get_path(name)"
+        " for name in ('stdlib', 'platstdlib')}\n"
+        "for name in ('LIBDIR', 'LDLIBRARY', 'INSTSONAME',"
+        " 'LIBRARY', 'PY3LIBRARY'):\n"
+        "    value[name] = sysconfig.get_config_var(name)\n"
+        "print(json.dumps(value))\n"
+    )
 
     class _ToolOutcome:
         def __init__(
@@ -120,24 +137,71 @@ class NativeHarness(Harness):
             tools.append(name)
         return tuple(tools)
 
-    @staticmethod
-    def _modelValue(value: object) -> str:
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError("model must be a nonempty string")
-        return value.strip()
+    def _modelIdentifier(self) -> str:
+        model = self._cfg.model()
+        if model is None:
+            raise ValueError("Native harness requires a model")
+        if model.provider == self.name:
+            return model.name
+        return f"{model.provider}/{model.name}"
+
+    @classmethod
+    def _readConfigFile(cls, path: Path | None) -> dict:
+        if path is None:
+            return {}
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Native config_file does not exist: {path}"
+            )
+        if not path.is_file():
+            raise ValueError(
+                f"Native config_file is not a regular file: {path}"
+            )
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(
+                f"Native config_file is not valid UTF-8: {path}"
+            ) from error
+        try:
+            value = json.loads(text)
+        except ValueError as error:
+            raise ValueError(
+                f"Native config_file is not valid JSON: {path}"
+            ) from error
+        if not isinstance(value, dict):
+            raise ValueError(
+                f"Native config_file must contain a JSON object: {path}"
+            )
+        return value
 
     def __init__(self, config) -> None:
+        if isinstance(config, AgentConfig):
+            group = config.harness
+            if group.executable is not None:
+                self._executable = self._resolveExecutable(
+                    str(group.executable)
+                )
+                self._pythonResourcePaths = self._buildPythonResources(
+                    self._executable,
+                    self._probePythonResources(self._executable),
+                )
+            else:
+                self._executable = sys.executable
+                self._pythonResourcePaths = None
+            self._configFile = group.config_file
+            self._configOptions = self._readConfigFile(self._configFile)
         super().__init__(config)
-        options = config.optionsFor(self.name)
-        group = self.group
+        group = config.harness
+        options = {**self._configOptions, **group.options}
         gateway = group.gateway
-        self._model = self._modelValue(group.model)
-        baseUrl = gateway.baseUrl if gateway is not None else options.get("baseUrl")
-        self._baseUrl = self._baseUrlValue(baseUrl)
+        if gateway is not None:
+            options["baseUrl"] = gateway.base_url
+            options["apiKeyEnv"] = gateway.api_key_env
+        self.validateConfig(options)
+        self._baseUrl = self._baseUrlValue(options.get("baseUrl"))
         self._endpoint = self._baseUrl + "/chat/completions"
-        apiKeyEnv = (
-            gateway.apiKeyEnv if gateway is not None else options.get("apiKeyEnv")
-        )
+        apiKeyEnv = options.get("apiKeyEnv")
         self._apiKeyEnv = apiKeyEnv if apiKeyEnv is not None else None
         self._requestTimeout = self._timeoutValue(
             options.get("requestTimeout", 60.0)
@@ -159,32 +223,7 @@ class NativeHarness(Harness):
         return path if path.is_absolute() else path.absolute()
 
     @classmethod
-    def _pythonResources(cls) -> tuple[Path, ...]:
-        executable = cls._lexicalPath(sys.executable)
-        candidates: list[Path] = [
-            cls._transport, executable, executable.resolve(),
-        ]
-        for name in ("stdlib", "platstdlib"):
-            value = sysconfig.get_path(name)
-            if not value:
-                continue
-            path = cls._lexicalPath(value)
-            if not path.exists():
-                continue
-            candidates.append(path)
-            dynamic = cls._lexicalPath(path / "lib-dynload")
-            if dynamic.exists():
-                candidates.append(dynamic)
-        libdir = sysconfig.get_config_var("LIBDIR")
-        if libdir:
-            directory = cls._lexicalPath(libdir)
-            for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
-                value = sysconfig.get_config_var(name)
-                if not value:
-                    continue
-                library = cls._lexicalPath(directory / value)
-                if library.exists():
-                    candidates.extend((library, library.resolve()))
+    def _uniqueResources(cls, candidates: list[Path]) -> tuple[Path, ...]:
         unique: list[Path] = []
         seen: set[Path] = set()
         for path in candidates:
@@ -195,15 +234,236 @@ class NativeHarness(Harness):
             unique.append(lexical)
         return tuple(unique)
 
+    @staticmethod
+    def _resolveExecutable(value: str) -> str:
+        if os.sep in value or (os.altsep is not None and os.altsep in value):
+            candidate = Path(value)
+            if not candidate.is_file():
+                raise FileNotFoundError(value)
+            if not os.access(candidate, os.X_OK):
+                raise PermissionError(value)
+            return str(candidate.absolute())
+        resolved = shutil.which(value)
+        if resolved is None:
+            raise FileNotFoundError(value)
+        return str(Path(resolved).absolute())
+
+    def _probePythonResources(self, executable: str) -> dict:
+        try:
+            completed = subprocess.run(
+                [executable, "-I", "-c", self._probeScript],
+                capture_output=True,
+                timeout=10,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                "Native Python resource probe timed out after 10 seconds"
+            ) from error
+        except OSError as error:
+            raise RuntimeError(
+                "Native Python resource probe could not start"
+            ) from error
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "Native Python resource probe exited with code "
+                f"{completed.returncode}"
+            )
+        try:
+            text = completed.stdout.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise RuntimeError(
+                "Native Python resource probe output is not valid UTF-8"
+            ) from error
+        try:
+            value = json.loads(text)
+        except ValueError as error:
+            raise RuntimeError(
+                "Native Python resource probe output is not valid JSON"
+            ) from error
+        if not isinstance(value, dict):
+            raise RuntimeError(
+                "Native Python resource probe output is not a JSON object"
+            )
+        for name in (
+            "stdlib", "platstdlib", "LIBDIR", "LDLIBRARY",
+            "INSTSONAME", "LIBRARY", "PY3LIBRARY",
+        ):
+            if name not in value or (
+                value[name] is not None
+                and not isinstance(value[name], str)
+            ):
+                raise RuntimeError(
+                    "Native Python resource probe returned an invalid manifest"
+                )
+        return value
+
+    def _buildPythonResources(
+        self, executable: str, manifest: dict,
+    ) -> tuple[Path, ...]:
+        target = self._lexicalPath(executable)
+        candidates: list[Path] = [
+            self._transport, target, target.resolve(),
+        ]
+        for name in ("stdlib", "platstdlib"):
+            value = manifest.get(name)
+            if not isinstance(value, str) or not value:
+                continue
+            path = self._lexicalPath(value)
+            if not path.exists():
+                continue
+            candidates.append(path)
+            dynamic = self._lexicalPath(path / "lib-dynload")
+            if dynamic.exists():
+                candidates.append(dynamic)
+        libdir = manifest.get("LIBDIR")
+        if isinstance(libdir, str) and libdir:
+            directory = self._lexicalPath(libdir)
+            for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
+                value = manifest.get(name)
+                if not isinstance(value, str) or not value:
+                    continue
+                library = self._lexicalPath(directory / value)
+                if library.exists():
+                    candidates.extend((library, library.resolve()))
+        return self._uniqueResources(candidates)
+
+    def _pythonResources(self) -> tuple[Path, ...]:
+        if self._pythonResourcePaths is not None:
+            return self._pythonResourcePaths
+        executable = self._lexicalPath(self._executable)
+        candidates: list[Path] = [
+            self._transport, executable, executable.resolve(),
+        ]
+        for name in ("stdlib", "platstdlib"):
+            value = sysconfig.get_path(name)
+            if not value:
+                continue
+            path = self._lexicalPath(value)
+            if not path.exists():
+                continue
+            candidates.append(path)
+            dynamic = self._lexicalPath(path / "lib-dynload")
+            if dynamic.exists():
+                candidates.append(dynamic)
+        libdir = sysconfig.get_config_var("LIBDIR")
+        if libdir:
+            directory = self._lexicalPath(libdir)
+            for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
+                value = sysconfig.get_config_var(name)
+                if not value:
+                    continue
+                library = self._lexicalPath(directory / value)
+                if library.exists():
+                    candidates.extend((library, library.resolve()))
+        return self._uniqueResources(candidates)
+
     def _requirements(self) -> EnvironmentRequirements:
+        readOnly = self._pythonResources()
+        if self._configFile is not None:
+            readOnly = (self._configFile, *readOnly)
         return EnvironmentRequirements(
             workDirectory=self._cfg.paths.workspace,
-            executable=sys.executable,
-            readOnlyPaths=self._pythonResources(),
+            executable=self._executable,
+            readOnlyPaths=readOnly,
             environment=self._environment(),
         )
 
+    def listModels(self) -> list[ModelConfig]:
+        with self._execution.open(uuid4().hex) as scope:
+            environment = scope.environment(self._environment())
+            apiKey = None
+            if self._apiKeyEnv is not None:
+                apiKey = environment.get(self._apiKeyEnv)
+                if not apiKey:
+                    raise RuntimeError(
+                        "Missing API key environment variable: "
+                        f"{self._apiKeyEnv}"
+                    )
+                environment.pop(self._apiKeyEnv, None)
+            payload = {
+                "operation": "models",
+                "url": self._baseUrl + "/models",
+                "apiKey": apiKey,
+                "requestTimeout": self._requestTimeout,
+            }
+            process = self._runner.run(
+                [self._executable, "-I", str(self._transport)],
+                cwd=scope.workDirectory,
+                environment=environment,
+                input=json.dumps(payload, ensure_ascii=False),
+                timeout=self._requestTimeout,
+                cancellation=None,
+                runEnvironment=scope,
+                encodingErrors="strict",
+            )
+        if process.status == "cancelled":
+            raise RuntimeError("Model listing request was cancelled")
+        if process.status == "timed_out":
+            raise RuntimeError(
+                "Model listing request timed out after "
+                f"{self._requestTimeout:g} seconds"
+            )
+        if process.status == "failed":
+            detail = self._workerDiagnostic(process.error)
+            if detail:
+                raise RuntimeError(
+                    f"Model listing worker failed: {detail}"
+                )
+            raise RuntimeError("Model listing worker failed")
+        if process.status != "exited":
+            raise RuntimeError(
+                f"Model listing worker ended with status: {process.status}"
+            )
+        if process.returncode != 0:
+            raise RuntimeError(
+                "Model listing worker exited with code "
+                f"{process.returncode}"
+            )
+        try:
+            result = json.loads(process.stdout)
+        except (TypeError, ValueError) as error:
+            raise RuntimeError(
+                "Model listing worker returned invalid JSON"
+            ) from error
+        if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+            raise RuntimeError(
+                "Model listing worker returned an invalid result"
+            )
+        if not result["ok"]:
+            message = result.get("error")
+            if not isinstance(message, str) or not message:
+                message = "request failed"
+            raise RuntimeError("Model listing request failed: " + message)
+        body = result.get("body")
+        if not isinstance(body, dict):
+            raise RuntimeError(
+                "Model listing response is not an OpenAI-compatible object"
+            )
+        data = body.get("data")
+        if not isinstance(data, list):
+            raise RuntimeError(
+                "Model listing response has no OpenAI-compatible data array"
+            )
+        models: list[ModelConfig] = []
+        seen: set[str] = set()
+        for item in data:
+            if not isinstance(item, dict):
+                raise RuntimeError(
+                    "Model listing response has an invalid model entry"
+                )
+            identifier = item.get("id")
+            if not isinstance(identifier, str) or not identifier.strip():
+                continue
+            identifier = identifier.strip()
+            if identifier in seen:
+                continue
+            seen.add(identifier)
+            models.append(ModelConfig(self.name, identifier))
+        return models
+
     def _executeNative(self) -> None:
+        if self._cfg.model() is None:
+            raise ValueError("Native harness requires a model")
         pending: list[NativeProtocol.ToolRequest] = []
         try:
             self._runConversation(pending)
@@ -286,14 +546,17 @@ class NativeHarness(Harness):
             environment.pop(self._apiKeyEnv, None)
         payload = {
             "url": self._endpoint,
-            "model": self._model,
+            "model": self._modelIdentifier(),
             "messages": messages,
             "tools": self._toolDefinitions,
             "apiKey": apiKey,
             "requestTimeout": self._requestTimeout,
         }
+        model = self._cfg.model()
+        if model is not None and model.reasoning is not None:
+            payload["reasoning_effort"] = model.reasoning
         process = self._runner.run(
-            [sys.executable, "-I", str(self._transport)],
+            [self._executable, "-I", str(self._transport)],
             cwd=scope.workDirectory,
             environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
