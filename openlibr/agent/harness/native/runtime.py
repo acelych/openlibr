@@ -6,13 +6,11 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import sysconfig
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
@@ -35,8 +33,7 @@ class NativeHarness(Harness):
         "alwaysOn", "nativeTools", "cancellation", "streaming",
         "scopedEnvironment",
     )
-    _options = ("baseUrl", "apiKeyEnv", "requestTimeout", "allowedTools")
-    _environmentName = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+    _options = ("requestTimeout", "allowedTools")
     _transport = Path(__file__).with_name("transport.py").resolve()
     _probeScript = (
         "import json, sysconfig\n"
@@ -66,6 +63,28 @@ class NativeHarness(Harness):
         return cls._options
 
     @classmethod
+    def transportPath(cls) -> Path:
+        """Return the HTTP worker resource path used by this harness."""
+        return cls._transport
+
+    @classmethod
+    def resolveExecutable(cls, value: str) -> str:
+        """Resolve a configured interpreter without starting it."""
+        return cls._resolveExecutable(value)
+
+    @classmethod
+    def validateExecutable(cls, value: str) -> str:
+        """Resolve the interpreter and require a successful resource probe."""
+        resolved = cls.resolveExecutable(value)
+        cls._probePythonResources(resolved)
+        return resolved
+
+    @classmethod
+    def validateConfigFile(cls, configFile: Path | None, options) -> None:
+        """Validate residual options merged over the config_file contents."""
+        cls.validateConfig({**cls._readConfigFile(configFile), **options})
+
+    @classmethod
     def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
         return None
 
@@ -75,43 +94,8 @@ class NativeHarness(Harness):
         unknown = set(options) - set(cls._options)
         if unknown:
             raise ValueError(f"Unknown native option: {sorted(unknown)[0]}")
-        if "baseUrl" in options:
-            cls._baseUrlValue(options.get("baseUrl"))
-        apiKeyEnv = options.get("apiKeyEnv")
-        if apiKeyEnv is not None and (
-            not isinstance(apiKeyEnv, str)
-            or cls._environmentName.fullmatch(apiKeyEnv) is None
-        ):
-            raise ValueError(
-                "apiKeyEnv must be an environment variable name or null"
-            )
         cls._timeoutValue(options.get("requestTimeout", 60.0))
         cls._toolValue(options.get("allowedTools"))
-
-    @staticmethod
-    def _baseUrlValue(value: object) -> str:
-        if not isinstance(value, str) or not value:
-            raise ValueError("baseUrl must be a nonempty HTTP or HTTPS URL")
-        if any(
-            character.isspace() or ord(character) < 32 for character in value
-        ):
-            raise ValueError(
-                "baseUrl must not contain whitespace or control characters"
-            )
-        parts = urlsplit(value)
-        if parts.scheme not in {"http", "https"} or not parts.netloc or not parts.hostname:
-            raise ValueError("baseUrl must be an absolute HTTP or HTTPS URL")
-        if parts.username is not None or parts.password is not None:
-            raise ValueError("baseUrl must not contain user information")
-        if "?" in value or "#" in value or parts.query or parts.fragment:
-            raise ValueError("baseUrl must not contain a query or fragment")
-        try:
-            port = parts.port
-        except ValueError as error:
-            raise ValueError("baseUrl has an invalid port") from error
-        if port is not None and not 0 < port < 65536:
-            raise ValueError("baseUrl has an invalid port")
-        return value.rstrip("/")
 
     @staticmethod
     def _timeoutValue(value: object) -> float:
@@ -141,9 +125,12 @@ class NativeHarness(Harness):
         model = self._cfg.model()
         if model is None:
             raise ValueError("Native harness requires a model")
-        if model.provider == self.name:
-            return model.name
-        return f"{model.provider}/{model.name}"
+        if model.provider != self.name:
+            raise ValueError(
+                "Native model provider must be native: "
+                f"{model.provider}/{model.name}"
+            )
+        return model.name
 
     @classmethod
     def _readConfigFile(cls, path: Path | None) -> dict:
@@ -195,14 +182,12 @@ class NativeHarness(Harness):
         group = config.harness
         options = {**self._configOptions, **group.options}
         gateway = group.gateway
-        if gateway is not None:
-            options["baseUrl"] = gateway.base_url
-            options["apiKeyEnv"] = gateway.api_key_env
+        if gateway is None:
+            raise ValueError("Native harness requires a gateway")
         self.validateConfig(options)
-        self._baseUrl = self._baseUrlValue(options.get("baseUrl"))
+        self._baseUrl = gateway.base_url.rstrip("/")
         self._endpoint = self._baseUrl + "/chat/completions"
-        apiKeyEnv = options.get("apiKeyEnv")
-        self._apiKeyEnv = apiKeyEnv if apiKeyEnv is not None else None
+        self._apiKeyEnv = gateway.api_key_env
         self._requestTimeout = self._timeoutValue(
             options.get("requestTimeout", 60.0)
         )
@@ -212,9 +197,10 @@ class NativeHarness(Harness):
             raise ValueError(
                 "Native HTTP cannot enforce network=False in host mode"
             )
-        if not self._transport.is_file():
+        transport = self.transportPath()
+        if not transport.is_file():
             raise FileNotFoundError(
-                f"Native HTTP transport resource is missing: {self._transport}"
+                f"Native HTTP transport resource is missing: {transport}"
             )
 
     @staticmethod
@@ -248,10 +234,11 @@ class NativeHarness(Harness):
             raise FileNotFoundError(value)
         return str(Path(resolved).absolute())
 
-    def _probePythonResources(self, executable: str) -> dict:
+    @classmethod
+    def _probePythonResources(cls, executable: str) -> dict:
         try:
             completed = subprocess.run(
-                [executable, "-I", "-c", self._probeScript],
+                [executable, "-I", "-c", cls._probeScript],
                 capture_output=True,
                 timeout=10,
             )
@@ -302,7 +289,7 @@ class NativeHarness(Harness):
     ) -> tuple[Path, ...]:
         target = self._lexicalPath(executable)
         candidates: list[Path] = [
-            self._transport, target, target.resolve(),
+            self.transportPath(), target, target.resolve(),
         ]
         for name in ("stdlib", "platstdlib"):
             value = manifest.get(name)
@@ -332,7 +319,7 @@ class NativeHarness(Harness):
             return self._pythonResourcePaths
         executable = self._lexicalPath(self._executable)
         candidates: list[Path] = [
-            self._transport, executable, executable.resolve(),
+            self.transportPath(), executable, executable.resolve(),
         ]
         for name in ("stdlib", "platstdlib"):
             value = sysconfig.get_path(name)
@@ -369,7 +356,15 @@ class NativeHarness(Harness):
         )
 
     def listModels(self) -> list[ModelConfig]:
-        with self._execution.open(uuid4().hex) as scope:
+        if not self._runLock.acquire(blocking=False):
+            raise RuntimeError("Cannot list models while the harness is running")
+        try:
+            return self._listModels()
+        finally:
+            self._runLock.release()
+
+    def _listModels(self) -> list[ModelConfig]:
+        with self._execution.open() as scope:
             environment = scope.environment(self._environment())
             apiKey = None
             if self._apiKeyEnv is not None:
@@ -387,7 +382,7 @@ class NativeHarness(Harness):
                 "requestTimeout": self._requestTimeout,
             }
             process = self._runner.run(
-                [self._executable, "-I", str(self._transport)],
+                [self._executable, "-I", str(self.transportPath())],
                 cwd=scope.workDirectory,
                 environment=environment,
                 input=json.dumps(payload, ensure_ascii=False),
@@ -453,7 +448,9 @@ class NativeHarness(Harness):
                 )
             identifier = item.get("id")
             if not isinstance(identifier, str) or not identifier.strip():
-                continue
+                raise RuntimeError(
+                    "Model listing response has an invalid model entry"
+                )
             identifier = identifier.strip()
             if identifier in seen:
                 continue
@@ -556,7 +553,7 @@ class NativeHarness(Harness):
         if model is not None and model.reasoning is not None:
             payload["reasoning_effort"] = model.reasoning
         process = self._runner.run(
-            [self._executable, "-I", str(self._transport)],
+            [self._executable, "-I", str(self.transportPath())],
             cwd=scope.workDirectory,
             environment=environment,
             input=json.dumps(payload, ensure_ascii=False),

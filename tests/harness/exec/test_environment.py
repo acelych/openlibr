@@ -94,7 +94,7 @@ def test_real_sandbox_blocks_external_reads_and_readonly_writes(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
     manager = isolated(tmp_path, EnvironmentRequirements(workDirectory=work, executable=sys.executable), writable_paths=(output,))
-    with manager.open("test") as scope:
+    with manager.open() as scope:
         root = scope.root
         code = f'''
 import json, pathlib
@@ -126,7 +126,7 @@ def test_environment_is_allowlisted_and_home_is_per_run(tmp_path, monkeypatch):
     manager = isolated(tmp_path, EnvironmentRequirements(executable=sys.executable))
     homes = []
     for _ in range(2):
-        with manager.open("same-id") as scope:
+        with manager.open() as scope:
             homes.append(scope.home)
             execution = ProcessRunner().run(
                 [sys.executable, "-c", 'import os,json; print(json.dumps({"secret":os.getenv("HOST_VALUE_MUST_NOT_LEAK"),"explicit":os.getenv("EXPLICIT"),"home":os.getenv("HOME")}))'],
@@ -164,7 +164,7 @@ def test_host_inherit_home_uses_ambient_home_and_keeps_scoped_temp(
     manager = ExecutionEnvironment(
         config(tmp_path, mode="host", inherit_home=True),
     )
-    with manager.open("inherit-home") as scope:
+    with manager.open() as scope:
         values = scope.environment()
         assert values["HOME"] == str(hostHome)
         assert values["XDG_CONFIG_HOME"] == str(hostHome / "config")
@@ -194,7 +194,7 @@ def test_host_inherit_home_uses_ambient_home_and_keeps_scoped_temp(
         }
 
     private = ExecutionEnvironment(config(tmp_path, mode="host"))
-    with private.open("private-home") as scope:
+    with private.open() as scope:
         values = scope.environment()
         assert values["HOME"] == str(scope.home)
         assert values["XDG_CONFIG_HOME"] == str(scope.home / ".config")
@@ -205,15 +205,15 @@ def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
     state = tmp_path / "persistent" / "session.db"
     requirements = EnvironmentRequirements(statePaths={"session": state})
     manager = ExecutionEnvironment(config(tmp_path, mode="host"), requirements)
-    with manager.open("first") as scope:
+    with manager.open() as scope:
         scope.statePath("session").write_text("saved")
         root = scope.root
         assert scope.finish({"session": state}, success=True) == {"session": state}
     assert not root.exists()
-    with manager.open("second") as scope:
+    with manager.open() as scope:
         assert scope.statePath("session").read_text() == "saved"
     ephemeral = ExecutionEnvironment(config(tmp_path, mode="host", persist_sessions=False), requirements)
-    with ephemeral.open("third") as scope:
+    with ephemeral.open() as scope:
         temporary_state = scope.statePath("session")
         temporary_state.write_text("temporary")
         assert scope.finish({"session": temporary_state}, success=True) == {}
@@ -224,11 +224,11 @@ def test_state_persists_but_ephemeral_state_is_not_exported(tmp_path):
 def test_owned_files_are_cleaned_on_exception_and_declared_artifacts_survive(tmp_path):
     manager = ExecutionEnvironment(config(tmp_path, mode="host"))
     with pytest.raises(ValueError):
-        with manager.open("failure") as scope:
+        with manager.open() as scope:
             root = scope.root
             raise ValueError("failure")
     assert not root.exists()
-    with manager.open("success") as scope:
+    with manager.open() as scope:
         file = scope.tmp / "result.txt"
         file.write_text("result")
         exported = scope.finish({"result": file}, success=True)
@@ -238,7 +238,7 @@ def test_owned_files_are_cleaned_on_exception_and_declared_artifacts_survive(tmp
 
 def test_retained_failure_diagnostics_do_not_export_private_home(tmp_path):
     manager = ExecutionEnvironment(config(tmp_path, mode="host", retain_on_failure=True))
-    with manager.open("failure") as scope:
+    with manager.open() as scope:
         (scope.home / "credential.txt").write_text("must not be retained")
         (scope.contextDirectory / "AGENTS.md").write_text("context")
         retained = scope.finish({}, success=False)["runEnvironment"]
@@ -251,7 +251,7 @@ def test_explicit_resource_projection_does_not_copy_or_delete_source(tmp_path):
     source = tmp_path / "authentication.txt"
     source.write_text("fixture credential")
     manager = isolated(tmp_path, EnvironmentRequirements(executable=sys.executable), bindings=(PathBinding(source, "${HOME}/auth.txt"),))
-    with manager.open("projection") as scope:
+    with manager.open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", 'import os,pathlib; print((pathlib.Path(os.environ["HOME"])/"auth.txt").read_text())'],
             cwd=scope.workDirectory, environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
@@ -265,7 +265,7 @@ def test_unavailable_backend_never_falls_back_and_closed_scope_is_unusable(tmp_p
     with pytest.raises(EnvironmentUnavailable):
         ExecutionEnvironment(config(tmp_path, backend_executable="nonexistent-openlibr-bwrap"))
     manager = ExecutionEnvironment(config(tmp_path, mode="host"))
-    with manager.open("closed") as scope:
+    with manager.open() as scope:
         root = scope.root
     with pytest.raises(RuntimeError, match="not active"):
         scope.environment()
@@ -295,7 +295,7 @@ def test_protected_state_parent_supports_single_sqlite_database_and_wal(tmp_path
         "c.execute('create table if not exists t(v)');"
         "c.execute('insert into t values(1)');c.commit();c.close()"
     )
-    with manager().open("first-wal") as scope:
+    with manager().open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", write, str(scope.statePath("database"))],
             cwd=scope.workDirectory, environment=scope.environment(),
@@ -312,7 +312,7 @@ def test_protected_state_parent_supports_single_sqlite_database_and_wal(tmp_path
         "c=sqlite3.connect(pathlib.Path(sys.argv[1]));"
         "print(c.execute('select count(*) from t').fetchone()[0])"
     )
-    with manager().open("second-wal") as scope:
+    with manager().open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", read, str(scope.statePath("database"))],
             cwd=scope.workDirectory, environment=scope.environment(),
@@ -346,7 +346,7 @@ def test_protected_state_parent_rejects_undeclared_entries(tmp_path, stateName, 
         protected_roots=(protected,), workspace_access="read-only",
     )
     with pytest.raises(ValueError, match="dedicated session directory"):
-        with manager.open("undeclared"):
+        with manager.open():
             pass
 
 
@@ -359,7 +359,7 @@ def test_unprotected_host_state_parent_keeps_explicit_directory_semantics(tmp_pa
         config(tmp_path, mode="host"),
         EnvironmentRequirements(statePaths={"database": database}),
     )
-    with manager.open("host-explicit") as scope:
+    with manager.open() as scope:
         assert scope.statePath("database") == database.resolve()
         scope.statePath("database").write_text("database", encoding="utf-8")
     assert database.read_text() == "database"
@@ -384,7 +384,7 @@ native = pathlib.Path({str(native)!r})
 sibling = pathlib.Path({str(sibling)!r})
 print(json.dumps({{"native": native.read_text(), "sibling": sibling.exists()}}))
 '''
-    with manager.open("native-config") as scope:
+    with manager.open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", code], cwd=scope.workDirectory,
             environment=scope.environment(), input="", timeout=10,
@@ -414,7 +414,7 @@ def test_protected_state_parent_allows_all_declared_files_and_sqlite_sidecars(tm
             "database": database, "alwaysOn": alwaysOn,
         }),
     )
-    with manager.open("declared-siblings") as scope:
+    with manager.open() as scope:
         assert scope.statePath("database") == database.resolve()
         assert scope.statePath("alwaysOn") == alwaysOn.resolve()
 
@@ -435,7 +435,7 @@ def test_python_and_package_sources_are_not_projected_implicitly(tmp_path):
     import openlibr.agent.exec.environment as environmentModule
 
     manager = ExecutionEnvironment(config(tmp_path, mode="host"))
-    with manager.open("explicit-resources") as scope:
+    with manager.open() as scope:
         sources = {source for source, _, _ in scope._bindings}
     packageRoot = Path(environmentModule.__file__).resolve().parents[2]
     assert Path(sys.executable).resolve() not in sources
@@ -453,7 +453,7 @@ def test_readonly_projection_preserves_declared_symlink_target(tmp_path, declare
     )
     settings = {"read_only_paths": (link,)} if declared == "policy" else {}
     manager = ExecutionEnvironment(config(tmp_path, mode="host", **settings), requirements)
-    with manager.open("projection") as scope:
+    with manager.open() as scope:
         resolved = Path(sys.executable).resolve()
         assert (resolved, link.absolute(), False) in scope._bindings
         assert (resolved, resolved, False) not in scope._bindings
@@ -473,7 +473,7 @@ def test_real_sandbox_runs_symlinked_interpreter_at_declared_path(tmp_path):
         manager = ExecutionEnvironment(config(tmp_path, read_only_paths=(link,)), requirements)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
-    with manager.open("symlink-interpreter") as scope:
+    with manager.open() as scope:
         execution = ProcessRunner().run(
             [str(link), "-c", "print('symlink-ok')"], cwd=scope.workDirectory,
             environment=scope.environment(), input="", timeout=10,

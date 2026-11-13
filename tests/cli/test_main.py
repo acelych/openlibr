@@ -94,6 +94,10 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
     def start(self, command, **kwargs):
         if command[-1] == "--version":
             return ProcessExecution("exited", 0, stdout="1.19.4")
+        if command[-1] == "models":
+            return ProcessExecution(
+                "exited", 0, stdout="custom/model\nopencode/default\n",
+            )
         seen.update(kwargs)
         seen["command"] = command
         snapshot = json.loads(config.getPath("state").read_text())
@@ -142,6 +146,10 @@ def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, mo
     def start(self, command, **kwargs):
         if command[-1] == "--version":
             return ProcessExecution("exited", 0, stdout="1.19.4")
+        if command[-1] == "models":
+            return ProcessExecution(
+                "exited", 0, stdout="custom/model\nopencode/default\n",
+            )
         seen.update(kwargs)
         seen["command"] = command
         value = '{"type":"text","sessionID":"ses_config","part":{"text":"reply"}}\n'
@@ -170,6 +178,7 @@ def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, mo
 ])
 def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, capsys, status, outcome):
     config = Config.load(tmp_path / "config.json")
+    runInvocationIds = []
 
     class FakeExecutor:
         def newContext(self):
@@ -182,13 +191,9 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
 
             return Context()
 
-        def run(
-            self, context, message, *, invocationId=None,
-            requiredCapabilities=(), environment=None, cancellation=None,
-            onEvent=None,
-        ):
+        def run(self, context, message):
             state = json.loads(config.getPath("state").read_text())
-            assert state["current"] == {"invocationId": invocationId}
+            runInvocationIds.append(state["current"]["invocationId"])
             return AgentResult(
                 status, text="private reply", error="private native error",
             )
@@ -201,7 +206,7 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     captured = capsys.readouterr()
     if outcome == "succeeded":
         output = yaml.safe_load(captured.out)
-        assert set(output) == {"status", "artifacts", "text", "error", "complete"}
+        assert set(output) == {"status", "artifacts", "text", "error", "complete", "turns"}
         assert output["status"] == status
         assert output["artifacts"] == {}
         assert output["text"] == "private reply"
@@ -218,6 +223,7 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     records = [json.loads(line) for line in log.read_text().splitlines()]
     final = records[-1]
     assert final["event"] == "run_finished"
+    assert runInvocationIds and final["data"]["current"]["invocationId"] == runInvocationIds[0]
     assert final["data"]["to"]["status"] == outcome
     assert final["data"]["current"]["complete"] == complete
     assert "submitted" not in final["data"]["current"]
@@ -255,11 +261,7 @@ def test_chat_maps_session_and_always_on_sources_to_the_context(
             seen.append(context)
             return context
 
-        def run(
-            self, context, message, *, invocationId=None,
-            requiredCapabilities=(), environment=None, cancellation=None,
-            onEvent=None,
-        ):
+        def run(self, context, message):
             return AgentResult("succeeded", text="ok")
 
     monkeypatch.setattr(
@@ -362,6 +364,20 @@ def test_chat_native_uses_configured_http_endpoint_and_yaml_output(
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if not self.path.rstrip("/").endswith("/models"):
+                self.send_response(404)
+                self.end_headers()
+                return
+            content = json.dumps({
+                "data": [{"id": "stub/model"}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
         def do_POST(self):
             if self.path != "/chat/completions":
                 self.send_response(404)
@@ -392,10 +408,12 @@ def test_chat_native_uses_configured_http_endpoint_and_yaml_output(
         work.mkdir()
         config = Config.load(tmp_path / "config.json")
         config.update({
+            "paths": {"workDirectory": str(work)},
             "harnesses": {"native": {
                 "model": "stub/model",
-                "baseUrl": f"http://127.0.0.1:{server.server_port}",
-                "workDirectory": str(work),
+                "gateway": {
+                    "base_url": f"http://127.0.0.1:{server.server_port}",
+                },
             }},
             "executionEnvironment": {"mode": "host"},
         })

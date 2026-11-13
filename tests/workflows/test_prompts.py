@@ -826,11 +826,10 @@ class PromptDrivingExecutor:
     def newContext(self):
         return AgentContext("context", self.base)
 
-    def run(
-        self, context, message, *, invocationId, requiredCapabilities,
-        environment, cancellation=None, onEvent=None,
-    ):
-        assert "loopback" in requiredCapabilities
+    def run(self, context, message):
+        environment = context.environment()
+        invocationId = environment["OPENLIBR_INVOCATION_ID"]
+        assert "loopback" in context.requiredCapabilities()
         self.calls.append(invocationId)
         while True:
             task = taskGet(environment)

@@ -194,9 +194,10 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
             "permissions": "allow",
         }, config_file=config))
         .exec.policy(policy)
+        .model(ModelConfig(provider, modelId))
     )
     agent = Agent(builder)
-    agent.useModel(ModelConfig(provider, modelId))
+    assert agent.model() == ModelConfig(provider, modelId)
     context = agent.newContext(project)
 
     nonce = f"LIVE-TOKEN-{uuid.uuid4().hex}"

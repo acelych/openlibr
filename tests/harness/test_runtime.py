@@ -35,6 +35,9 @@ class ProbeHarness(Harness):
         self.action = lambda instance: None
         self.roots = []
 
+    def listModels(self):
+        return []
+
     def _executeNative(self):
         self.roots.append(self._runEnvironment.root)
         self.action(self)
@@ -77,8 +80,6 @@ def pythonStep(instance, code: str):
         runEnvironment=scope,
     )
     instance._text = process.stdout.strip()
-    instance._stderr = process.stderr
-    instance._returncode = process.returncode
     instance._error = process.error
     if process.status == "cancelled":
         instance._status = "cancelled"
@@ -91,7 +92,6 @@ def pythonStep(instance, code: str):
 def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
     instance = ProbeHarness(config(tmp_path))
     loaded = context(tmp_path, "Context")
-    instance.load(loaded)
     events = []
 
     def action(harness):
@@ -102,8 +102,8 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
         harness._emit("text", "answer")
 
     instance.action = action
-    assert instance.run(
-        invocationId="first",
+    assert instance._runInContext(
+        loaded,
         onEvent=lambda kind, value: events.append((kind, value)),
     ) is None
     assert instance.succeeded and instance.text == "answer"
@@ -118,15 +118,11 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
     assert "result" in instance.artifacts
 
     instance.action = lambda harness: setattr(harness, "_text", "second")
-    instance.run(invocationId="second")
+    instance._runInContext(loaded)
     assert instance.status == "succeeded" and instance.text == "second"
-    assert instance._invocationId == "second"
     assert instance.roots[1] != firstRoot and not instance.roots[1].exists()
     assert not firstRoot.exists()
-
-    instance.eject()
-    with pytest.raises(RuntimeError, match="loaded context"):
-        instance.run(invocationId="third")
+    assert instance._context is loaded
 
 
 def test_construction_and_configuration_are_validated(tmp_path):
@@ -141,7 +137,7 @@ def test_construction_and_configuration_are_validated(tmp_path):
         ),
         HarnessConfig("opencode"),
     ))
-    assert single.group.name == "opencode"
+    assert single.cfg.harness.name == "opencode"
     with pytest.raises(ValueError, match="mapping"):
         ProbeHarness.validateConfig([])
     assert ProbeHarness.configSchema() == ()
@@ -150,56 +146,49 @@ def test_construction_and_configuration_are_validated(tmp_path):
 def test_run_requires_a_loaded_context_and_matching_types(tmp_path):
     instance = ProbeHarness(config(tmp_path))
     with pytest.raises(RuntimeError, match="loaded context"):
-        instance.run(invocationId="missing")
+        instance._runLocked({}, None, (), None)
     with pytest.raises(TypeError, match="AgentContext"):
-        instance.load(object())
+        instance._runInContext(object())
     loaded = context(tmp_path)
-    instance.load(loaded)
-    for value in ("", None):
-        with pytest.raises(ValueError, match="invocation id"):
-            instance.run(invocationId=value)
     with pytest.raises(ValueError, match="collection"):
-        instance.run(invocationId="text", requiredFeatures="alwaysOn")
+        instance._runInContext(loaded, requiredFeatures="alwaysOn")
     with pytest.raises(TypeError, match="threading.Event"):
-        instance.run(invocationId="event", cancellation=Event().set)
+        instance._runInContext(loaded, cancellation=Event().set)
     with pytest.raises(TypeError, match="callable"):
-        instance.run(invocationId="observer", onEvent="not-callable")
+        instance._runInContext(loaded, onEvent="not-callable")
     with pytest.raises(ValueError, match="strings to strings"):
-        instance.run(invocationId="env", environment={"KEY": 1})
-    instance.eject()
-    with pytest.raises(RuntimeError, match="loaded context"):
-        instance.run(invocationId="ejected")
+        instance._runInContext(loaded, environment={"KEY": 1})
 
 
 def test_unsupported_and_precancelled_runs_never_open_a_scope(tmp_path):
     instance = ProbeHarness(config(tmp_path))
     instance.features = ()
-    instance.load(context(tmp_path, "Context"))
-    instance.run(invocationId="unsupported")
+    instance._runInContext(context(tmp_path, "Context"))
     assert instance.status == "unsupported" and instance.roots == []
     assert "alwaysOn" in instance.error
     assert not (tmp_path / "tmp").exists()
 
     cancelled = ProbeHarness(config(tmp_path))
-    cancelled.load(context(tmp_path))
     signal = Event()
     signal.set()
-    cancelled.run(invocationId="cancelled", cancellation=signal)
+    cancelledContext = context(tmp_path)
+    cancelled._runInContext(
+        cancelledContext, cancellation=signal,
+    )
     assert cancelled.status == "cancelled" and cancelled.roots == []
     assert not (tmp_path / "tmp").exists()
 
     for feature in ("promptMode", "timeout"):
         with pytest.raises(ValueError, match="Unknown harness feature"):
-            cancelled.supports(feature)
+            cancelled._supports(feature)
 
 
 @pytest.mark.parametrize("external", [False, True])
-def test_running_rejects_load_eject_and_second_run_until_cancelled(
+def test_running_rejects_second_run_until_cancelled(
     tmp_path, external,
 ):
     instance = ProbeHarness(config(tmp_path))
     loaded = context(tmp_path, "Context")
-    instance.load(loaded)
     ready, signal = Event(), Event()
     errors = []
 
@@ -212,9 +201,9 @@ def test_running_rejects_load_eject_and_second_run_until_cancelled(
 
     def run():
         try:
-            instance.run(
-                invocationId="current",
-                cancellation=signal if external else None,
+            instance._runInContext(
+                loaded,
+                cancellation=signal,
                 onEvent=lambda *_: ready.set(),
             )
         except BaseException as error:
@@ -224,14 +213,10 @@ def test_running_rejects_load_eject_and_second_run_until_cancelled(
     thread.start()
     try:
         assert ready.wait(5)
-        with pytest.raises(RuntimeError, match="running"):
-            instance.load(context(tmp_path))
-        with pytest.raises(RuntimeError, match="running"):
-            instance.eject()
         with pytest.raises(RuntimeError, match="already running"):
-            instance.run(invocationId="other")
+            instance._runInContext(loaded)
     finally:
-        signal.set() if external else instance.cancel()
+        signal.set()
         thread.join(5)
     assert not thread.is_alive() and errors == []
     assert instance.status == "cancelled"
@@ -256,8 +241,7 @@ def test_native_exceptions_use_the_shared_exit_path(
         raise error
 
     instance.action = action
-    instance.load(context(tmp_path))
-    instance.run(invocationId="current")
+    instance._runInContext(context(tmp_path))
     assert instance.status == status and instance.error == message
     assert not instance.roots[0].exists() and instance._runEnvironment is None
 
@@ -265,16 +249,14 @@ def test_native_exceptions_use_the_shared_exit_path(
 def test_keyboard_interrupt_cancels_while_system_exit_is_not_swallowed(tmp_path):
     interrupted = ProbeHarness(config(tmp_path))
     interrupted.action = lambda harness: (_ for _ in ()).throw(KeyboardInterrupt())
-    interrupted.load(context(tmp_path))
-    interrupted.run(invocationId="interrupted")
+    interrupted._runInContext(context(tmp_path))
     assert interrupted.status == "cancelled"
     assert not interrupted.roots[0].exists()
 
     exited = ProbeHarness(config(tmp_path))
     exited.action = lambda harness: (_ for _ in ()).throw(SystemExit("stop"))
-    exited.load(context(tmp_path))
     with pytest.raises(SystemExit, match="stop"):
-        exited.run(invocationId="system-exit")
+        exited._runInContext(context(tmp_path))
     assert exited.status == "failed" and not exited.roots[0].exists()
 
 
@@ -285,8 +267,7 @@ def test_artifact_preservation_failure_is_reported_without_host_leak(tmp_path):
     instance.action = lambda harness: setattr(
         harness, "_artifacts", {"secret": outside},
     )
-    instance.load(context(tmp_path))
-    instance.run(invocationId="current")
+    instance._runInContext(context(tmp_path))
     assert instance.status == "failed"
     assert "Artifact preservation" in instance.error
     assert instance.artifacts == {}
@@ -303,8 +284,7 @@ def test_observer_failure_stops_execution_and_reclaims_the_scope(tmp_path):
     instance.action = lambda harness: pythonStep(
         harness, 'import time; print("ready"); time.sleep(30)',
     )
-    instance.load(context(tmp_path))
-    instance.run(invocationId="current", onEvent=observer)
+    instance._runInContext(context(tmp_path), onEvent=observer)
     assert instance.status == "failed"
     assert "observer failed" in instance.error
     assert not instance.roots[0].exists()

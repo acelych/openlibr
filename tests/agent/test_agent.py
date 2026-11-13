@@ -22,6 +22,7 @@ pytestmark = pytest.mark.unit
 
 class EchoHarness(Harness):
     name = "echo-test"
+    contextStages = ("beforeRequest", "afterTurn")
 
     @classmethod
     def assembleConfig(cls, cfg) -> None:
@@ -46,6 +47,24 @@ class EchoHarness(Harness):
             self.started.set()
             self.gate.wait(5)
         self._text = self._serializer.serialize(self._context).message
+
+
+class NoStageHarness(Harness):
+    name = "no-stage"
+    contextStages = ()
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
+
+    def _requirements(self) -> EnvironmentRequirements:
+        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+
+    def listModels(self):
+        return [ModelConfig("no-stage", "model")]
+
+    def _executeNative(self) -> None:
+        return None
 
 
 class EchoTwoHarness(Harness):
@@ -97,13 +116,14 @@ def test_agent_construction_and_minimal_result(tmp_path):
 
     assert agent.cfg.harness.name == "echo-test"
     assert agent.cfg.revision == 0
-    result = agent.run(agent.newContext(), "hello", invocationId="fixed")
+    result = agent.run(agent.newContext(), "hello")
 
     assert isinstance(result, AgentResult)
     assert result.status == "succeeded"
     assert result.text == "hello"
     assert result.error is None
     assert result.artifacts == {}
+    assert result.turns == 1
     assert result.complete
     assert EchoHarness.executed == ["echo-test"]
 
@@ -111,6 +131,36 @@ def test_agent_construction_and_minimal_result(tmp_path):
         Agent(object())
     with pytest.raises(ValueError):
         AgentResult("unknown")
+
+
+def test_cfg_is_a_snapshot_without_public_switches(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    snapshot = agent.cfg
+    assert snapshot is not agent.cfg
+    assert snapshot.model() is None
+    assert agent.model() is None
+    assert not hasattr(agent, "eject")
+    assert not hasattr(agent, "useHarness")
+    assert not hasattr(agent, "useModel")
+    assert not hasattr(agent, "listModels")
+    assert not hasattr(snapshot, "availableModels")
+
+
+def test_agent_run_uses_the_atomic_harness_entry(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    harness = agent._harness
+    assert not hasattr(harness, "load")
+    assert not hasattr(harness, "eject")
+    context = agent.newContext()
+
+    result = agent.run(context, "hello")
+
+    assert result.text == "hello"
+    assert harness._context is context
+    assert context.environment() == {}
+    assert context.cancellation() is None
+    assert context.observer() is None
+    assert context.requiredCapabilities() == ()
 
 
 def test_new_context_save_load_and_list(tmp_path):
@@ -153,16 +203,10 @@ def test_save_context_rejects_stale_revision(tmp_path):
         agent.saveContext(context)
 
 
-def test_token_usage_and_model_listing_delegate_to_harness(tmp_path):
+def test_token_usage_delegates_to_harness(tmp_path):
     agent = Agent(makeConfig(tmp_path))
 
     assert agent.tokenUsage(agent.newContext()) is None
-    assert agent.cfg.availableModels() is None
-    models = agent.listModels()
-    assert len(models) == 1
-    assert (models[0].provider, models[0].name) == ("echo", "model")
-    assert isinstance(agent.cfg.availableModels(), tuple)
-    assert agent.cfg.availableModels() == tuple(models)
 
 
 def test_shared_context_rejects_concurrent_agents_until_released(tmp_path):
@@ -215,104 +259,132 @@ def test_derived_builder_creates_a_new_agent_with_another_harness(tmp_path):
     assert newCfg.harness.name == "echo-two"
     assert oldCfg.harness.name == "echo-test"
     assert other._harness is not previous
-    assert agent.cfg is oldCfg
+    assert agent.cfg.harness.name == oldCfg.harness.name
     assert agent._harness is previous
     result = other.run(context, "after switch")
     assert result.text == "after switch"
     assert EchoHarness.executed == []
     assert EchoTwoHarness.executed == ["echo-two"]
-    models = other.listModels()
-    assert len(models) == 1
-    assert (models[0].provider, models[0].name) == ("echo", "two-model")
 
     assert agent.run(context, "original").text == "original"
     assert EchoHarness.executed == ["echo-test"]
 
 
-def test_config_to_builder_derives_a_new_agent_from_a_built_snapshot(tmp_path):
-    agent = Agent(makeConfig(tmp_path))
-    agent.useModel(ModelConfig("source", "model"))
+def test_config_to_builder_keeps_the_construction_time_model(tmp_path):
+    listed = ModelConfig("echo", "model")
+    agent = Agent(makeConfig(tmp_path).model(listed))
     oldCfg = agent.cfg
     context = agent.newContext()
-    assert oldCfg.model().provider == "source"
-    assert oldCfg.model().name == "model"
+    assert oldCfg.model() == listed
     assert "model" not in oldCfg.toDocument()["harness"]
+    assert "model" not in oldCfg.toDocument()
 
     other = Agent(oldCfg.toBuilder())
 
     assert other.cfg is not oldCfg
     assert other.cfg.revision == 0
     assert other.cfg.harness.name == "echo-test"
-    assert other.model() is None
-    other.useModel(ModelConfig("cannbot", "GLM-5.3"))
-    assert other.model().provider == "cannbot"
-    assert other.model().name == "GLM-5.3"
-    assert agent.cfg is oldCfg
-    assert oldCfg.model().name == "model"
+    assert other.model() == listed
+    assert agent.cfg.harness.name == oldCfg.harness.name
+    assert oldCfg.model() == listed
     assert other.run(context, "derived").text == "derived"
     assert agent.run(context, "original").text == "original"
     assert EchoHarness.executed == ["echo-test", "echo-test"]
 
 
-def test_agent_use_model_before_a_catalog_is_the_initial_model(tmp_path):
-    agent = Agent(makeConfig(tmp_path))
-    before = agent.cfg.toDocument()
-    assert agent.model() is None
-    assert agent.cfg.availableModels() is None
-    assert hasattr(agent.cfg, "useModel")
+def test_agent_accepts_reasoning_for_a_discovered_provider_and_model(tmp_path):
+    listed = ModelConfig("echo", "model", "high")
+    agent = Agent(makeConfig(tmp_path).model(listed))
 
-    model = ModelConfig("provider", "name", reasoning=None)
-    agent.useModel(model)
-    assert agent.model() is model
-    assert agent.cfg.model() is model
+    assert agent.model() == listed
+
+
+def test_agent_construction_validates_the_configured_model(tmp_path):
+    listed = ModelConfig("echo", "model")
+    agent = Agent(makeConfig(tmp_path).model(listed))
+    before = agent.cfg.toDocument()
+    assert agent.model() == listed
+    assert agent.cfg.model() == listed
     assert agent.cfg.toDocument() == before
     assert agent.cfg.revision == 0
     assert agent.cfg.harness.name == "echo-test"
 
-    reasoning = ModelConfig("source", "model", "high")
-    agent.useModel(reasoning)
-    assert agent.model() is reasoning
-    assert agent.model().reasoning == "high"
+    with pytest.raises(ValueError, match="discovered"):
+        Agent(makeConfig(tmp_path).model(ModelConfig("source", "model", "high")))
 
-    for invalid in ("", "provider/name", 1, object()):
-        with pytest.raises(ValueError):
-            agent.useModel(invalid)
-
-    with pytest.raises(TypeError):
-        agent.useModel(model, reasoning="low")
-
-    agent.useModel(None)
-    assert agent.model() is None
+    with pytest.raises(ValueError):
+        makeConfig(tmp_path).model("provider/name")
 
 
-def test_agent_list_models_catalog_limits_model_switching(tmp_path):
+def test_construction_fails_when_harness_model_discovery_fails(tmp_path):
+    def missing(self) -> None:
+        raise NotImplementedError("model discovery unavailable")
+
+    original = EchoHarness.listModels
+    EchoHarness.listModels = missing
+    try:
+        with pytest.raises(NotImplementedError, match="discovery"):
+            Agent(makeConfig(tmp_path))
+    finally:
+        EchoHarness.listModels = original
+
+
+def test_run_validation_failure_keeps_the_appended_turn(tmp_path):
+    agent = Agent(
+        AgentConfigBuilder(makeConfig(tmp_path)).harness.name("no-stage")
+    )
+    context = agent.newContext()
+    context.setAlwaysOnText("system")
+
+    with pytest.raises(ValueError, match="context stage"):
+        agent.run(context, "must persist")
+
+    assert agent._harness.status == "failed"
+    assert "context stage" in agent._harness.error
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+        if entry["role"] == "user"
+    ] == ["must persist"]
+
+
+def test_validation_failure_after_success_replaces_the_last_status(tmp_path):
+    agent = Agent(
+        AgentConfigBuilder(makeConfig(tmp_path)).harness.name("no-stage")
+    )
+    context = agent.newContext()
+    assert agent.run(context, "first").status == "succeeded"
+    assert agent._harness.status == "succeeded"
+    invalid = agent.newContext()
+    invalid.setAlwaysOnText("system")
+
+    with pytest.raises(ValueError, match="context stage"):
+        agent.run(invalid, "second")
+
+    assert agent._harness.status == "failed"
+    assert "context stage" in agent._harness.error
+
+
+def test_unknown_required_capability_keeps_the_appended_turn(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    models = agent.listModels()
-    listed = models[0]
+    context = agent.newContext()
+    context.setRequiredCapabilities(["not-a-feature"])
 
-    assert isinstance(agent.cfg.availableModels(), tuple)
-    assert agent.cfg.availableModels() == (listed,)
+    with pytest.raises(ValueError, match="Unknown harness feature"):
+        agent.run(context, "must remain")
 
-    agent.useModel(listed)
-    assert agent.model() is listed
-
-    equal = ModelConfig(listed.provider, listed.name, listed.reasoning)
-    agent.useModel(equal)
-    assert agent.model() == equal
-    assert agent.model() in agent.cfg.availableModels()
-
-    with pytest.raises(ValueError, match="catalog"):
-        agent.useModel(ModelConfig("outside", "model"))
-    assert agent.model() == listed
-
-    agent.useModel(None)
-    assert agent.model() is None
+    assert agent._harness.status == "failed"
+    assert "Unknown harness feature" in agent._harness.error
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+    ] == ["must remain"]
 
 
-def test_agent_model_switching_and_listing_are_idle_only(tmp_path):
+def test_context_save_and_token_usage_are_idle_only(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    model = ModelConfig("provider", "name")
-    agent.useModel(model)
+    model = ModelConfig("echo", "model")
+    agent = Agent(makeConfig(tmp_path).model(model))
 
     gate = Event()
     entered = Event()
@@ -333,15 +405,15 @@ def test_agent_model_switching_and_listing_are_idle_only(tmp_path):
     try:
         assert entered.wait(5)
         with pytest.raises(RuntimeError, match="running"):
-            agent.useModel(ModelConfig("other", "model"))
+            agent.saveContext(agent.newContext())
         with pytest.raises(RuntimeError, match="running"):
-            agent.listModels()
+            agent.tokenUsage(agent.newContext())
     finally:
         gate.set()
         thread.join(5)
 
     assert outcomes[0].text == "blocked"
-    assert agent.model() is model
+    assert agent.model() == model
 
 
 def test_failed_new_agent_construction_leaves_the_old_agent_usable(
@@ -360,7 +432,7 @@ def test_failed_new_agent_construction_leaves_the_old_agent_usable(
         Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness.name("echo-two"))
 
     assert agent._harness is previous
-    assert agent.cfg is oldCfg
+    assert agent.cfg.harness.name == oldCfg.harness.name
     assert agent.cfg.harness.name == "echo-test"
     assert agent.run(context, "still usable").text == "still usable"
     assert EchoHarness.executed == ["echo-test"]
@@ -376,13 +448,39 @@ def test_run_input_validation(tmp_path):
     with pytest.raises(ValueError):
         agent.run(context, "")
     with pytest.raises(ValueError):
-        agent.run(context, "hello", requiredCapabilities="streaming")
+        context.setRequiredCapabilities("streaming")
     with pytest.raises(ValueError):
-        agent.run(context, "hello", environment={"A": 1})
+        context.setEnvironment({"A": 1})
     with pytest.raises(TypeError):
-        agent.run(context, "hello", cancellation="stop")
+        context.setCancellation("stop")
     with pytest.raises(TypeError):
-        agent.run(context, "hello", onEvent="callback")
+        context.setObserver("callback")
+
+
+def test_runtime_inputs_do_not_enter_the_context_document(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+    context.setEnvironment({"RUNTIME_TOKEN": "secret"})
+    context.setCancellation(Event())
+    context.setObserver(lambda kind, content: None)
+    context.setRequiredCapabilities(["alwaysOn"])
+
+    document = context.toDocument()
+    serialized = str(document)
+    assert "RUNTIME_TOKEN" not in serialized
+    assert "secret" not in serialized
+    assert "alwaysOn" not in document
+    assert "requiredCapabilities" not in document
+    assert "environment" not in document
+    assert "observer" not in document
+    assert "cancellation" not in document
+
+    assert agent.run(context, "hello").text == "hello"
+    assert "RUNTIME_TOKEN" not in str(context.toDocument())
+    assert context.environment() == {}
+    assert context.cancellation() is None
+    assert context.observer() is None
+    assert context.requiredCapabilities() == ()
 
 
 def test_load_context_rejects_mismatched_id(tmp_path):
@@ -417,3 +515,92 @@ def test_agent_context_type_is_required(tmp_path):
         agent.saveContext(None)
     with pytest.raises(ValueError):
         agent.loadContext(123)
+
+
+def test_failed_run_preserves_history_and_reports_new_turns(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+
+    def fail() -> None:
+        raise RuntimeError("native failed")
+
+    agent._harness._executeNative = fail
+    result = agent.run(context, "kept after failure")
+
+    assert result.status == "failed"
+    assert "native failed" in result.error
+    assert result.turns == 1
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+    ] == ["kept after failure"]
+
+
+def test_unsupported_run_preserves_history_and_reports_new_turns(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+    context.setRequiredCapabilities(["nativeTools"])
+
+    result = agent.run(context, "kept after unsupported")
+
+    assert result.status == "unsupported"
+    assert result.turns == 1
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+    ] == ["kept after unsupported"]
+
+
+def test_cancelled_run_preserves_history_and_reports_new_turns(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+    signal = Event()
+    signal.set()
+    context.setCancellation(signal)
+
+    result = agent.run(context, "kept after cancellation")
+
+    assert result.status == "cancelled"
+    assert result.turns == 1
+    assert [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+    ] == ["kept after cancellation"]
+
+
+def test_run_turns_counts_all_new_turns_added_by_the_run(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+
+    def execute(harness) -> None:
+        harness._context.appendUser("inner")
+        harness._text = "ok"
+
+    original = EchoHarness._executeNative
+    EchoHarness._executeNative = execute
+    try:
+        result = agent.run(context, "outer")
+    finally:
+        EchoHarness._executeNative = original
+
+    assert result.status == "succeeded"
+    assert result.turns == 2
+    assert len(context.turns()) == 2
+
+
+def test_run_turns_reports_only_the_turns_added_by_that_run(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+
+    assert agent.run(context, "first").turns == 1
+    assert agent.run(context, "second").turns == 1
+    assert len(context.turns()) == 2
+
+    context.onEachTurn().turns().last(1).keep()
+    assert agent.run(context, "third").turns == 1
+
+    cleared = agent.newContext()
+    cleared.appendUser("old")
+    cleared.appendAssistant("old-answer")
+    cleared.onEachTurn().turns().last(0).keep()
+    assert agent.run(cleared, "dropped").turns == 0

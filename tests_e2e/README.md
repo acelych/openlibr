@@ -27,8 +27,9 @@ native to OpenCode, while sandbox runs still need explicit credential bindings.
 The independent builder otherwise defaults to `mode="host", inherit_home=True`,
 so OpenCode resolves its native config/model/auth/session from the host
 `HOME`/XDG directories. This test leaves model selection to OpenCode: the
-builder configures no model, `agent.model()` stays `None`, and the test calls no
-`useModel`, so OpenCode chooses from its native configuration. This is a real
+builder configures no model, `agent.model()` stays `None`, and there is no
+post-construction model entry, so OpenCode chooses from its native
+configuration. This is a real
 host run: the test does not use a test-owned database, and the run creates a
 session in the host OpenCode SQLite database. It asserts the run succeeds, `result.text` contains `PONG`, and
 `context.productSessionID` starts with `ses_`.
@@ -61,15 +62,13 @@ copies are read-only bound into the run-owned `HOME`; the directory is deleted
 when the test ends, including on failure, and the live files are never printed
 or written back. Their sha256 digests are checked before and after the run. This
 keeps the read-only-binding assertion deterministic even if an unrelated host
-process refreshes the live session token while the test runs. The builder keeps
-model out of static configuration; after constructing `Agent` the sandbox test
-calls `agent.useModel(ModelConfig(provider, modelId))`, so model selection lives
-in runtime `AgentConfig` state. This exercises the initial-model path: the model
-catalog has not been built on `AgentConfig`, so `Agent.useModel` delegates to
-`AgentConfig.useModel` and accepts the supplied `ModelConfig` directly. Any
-later switch must first call `listModels()` (which writes the discovered catalog
-back to `AgentConfig`) and choose a member of that catalog; a model outside it
-is rejected.
+process refreshes the live session token while the test runs. The builder selects the model before
+construction. Constructing `Agent(builder)` opens the harness, discovers the
+available models, and requires the configured model to be a member of that
+result; otherwise construction fails. The model is fixed after construction:
+there is no `useModel` or `listModels`, and `Agent`/`AgentConfig` expose only
+`model()` for reading. Choosing another model means constructing another Agent
+with another configuration item.
 
 Run:
 
@@ -104,8 +103,12 @@ proves:
   credential copies are unchanged and removed afterward (the live credential
   files are never mounted)
 
-The zero-configuration test also verifies the clean-import property. Each round
-runs with a test-side `threading.Timer(480, cancellation.set)` watchdog; it adds
-no Agent-wide runtime limit. The sandbox test records event kinds, tool command
-text, file hashes, context roles, session rows and artifacts, and fails without
-retrying if the model changes tests or the first round edits code.
+The zero-configuration test also verifies the clean-import property. It performs
+a single direct `agent.run(context, message)` and does not use `runRound` or a
+watchdog. The sandbox test runs each round through `runRound`, which sets
+cancellation and the observer through `AgentContext` setters and then calls
+`run(context, message)`; the runtime inputs are cleared after the round.
+`runRound` adds a test-side `threading.Timer(480, cancellation.set)` watchdog;
+it adds no Agent-wide runtime limit. The sandbox test records event kinds, tool
+command text, file hashes, context roles, session rows and artifacts, and fails
+without retrying if the model changes tests or the first round edits code.

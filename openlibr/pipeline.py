@@ -14,6 +14,7 @@ from openlibr.agent import (
     AgentConfigBuilder,
     EnvironmentPolicy,
     GatewayConfig,
+    Harness,
     HarnessConfig,
     ModelConfig,
     PathBinding,
@@ -112,10 +113,11 @@ def clientReadOnlyPaths() -> tuple[Path, ...]:
     return tuple(paths)
 
 
-def createExecutor(
+def _agentConfigBuilder(
     config: Config, name: str | None = None, *, projectDirectory: Path | None = None,
     overrides: dict | None = None, environmentPolicy: EnvironmentPolicy | None = None,
-) -> Agent:
+) -> AgentConfigBuilder:
+    """Assemble the static Agent configuration shared by all constructors."""
     snapshot = Config(config.configFile, config.toDict())
     selected = name if name is not None else snapshot.defaultHarness
     rawGroups = snapshot.toDict()["harnesses"]
@@ -156,24 +158,52 @@ def createExecutor(
     builder.exec.policy(policy)
     builder.environment.update(environment)
     builder.harness(staticHarness)
-    agent = Agent(builder)
     if model is not None:
-        agent.useModel(_modelConfig(model, selected))
-    return agent
+        builder.model(_modelConfig(model, selected))
+    return builder
+
+
+def createExecutor(
+    config: Config, name: str | None = None, *, projectDirectory: Path | None = None,
+    overrides: dict | None = None, environmentPolicy: EnvironmentPolicy | None = None,
+) -> Agent:
+    return Agent(_agentConfigBuilder(
+        config, name,
+        projectDirectory=projectDirectory,
+        overrides=overrides,
+        environmentPolicy=environmentPolicy,
+    ))
+
+
+def listHarnessModels(
+    config: Config, name: str | None = None,
+) -> list[ModelConfig]:
+    """Discover one harness catalog through the same static configuration.
+
+    The harness is opened without constructing an Agent. Its configured model
+    is set before discovery so the OpenCode gateway overlay can be applied.
+    Discovery errors are raised unchanged for the caller to classify.
+    """
+    builder = _agentConfigBuilder(config, name)
+    cfg = builder.build()
+    harness = Harness.resolve(cfg.harness.name)(cfg)
+    return harness.listModels()
 
 
 def _modelConfig(value: object, harness: str) -> ModelConfig:
-    """Split the downstream model selector into provider and name.
+    """Resolve a downstream model selector for the selected harness.
 
-    A value without ``/`` keeps the selected harness name as its provider;
-    NativeHarness then treats that provider as local and sends only the name.
+    Native catalog entries use the harness name as provider and keep the
+    provider's model id intact; OpenCode uses a provider/name selector.
     """
     if not isinstance(value, str) or not value:
         raise ValueError("model must be a nonempty string")
-    if "/" in value:
-        provider, name = value.split("/", 1)
-    else:
+    if harness == "native":
         provider, name = harness, value
+    else:
+        if "/" not in value:
+            raise ValueError("model must use provider/name")
+        provider, name = value.split("/", 1)
     if not provider or not name:
         raise ValueError("model must use provider/name")
     return ModelConfig(provider, name)
@@ -193,52 +223,63 @@ def _harnessConfig(
     }
     model = settings.get("model")
     executable = settings.get("executable")
-    configFile = settings.get("config_file", settings.get("configFile"))
-    gateway = _gatewayValue(settings.get("gateway"))
+    configFile = settings.get("config_file")
+    if configFile is not None:
+        configFile = Path(configFile).expanduser()
+        if not configFile.is_absolute():
+            configFile = config.configDirectory / configFile
+        configFile = configFile.resolve()
+    gateway = gatewayValue(settings.get("gateway"))
     fixed = {
         "model", "environment", "workDirectory",
-        "executable", "config_file", "configFile", "gateway",
+        "executable", "config_file", "gateway",
     }
     options = {
         key: value for key, value in settings.items()
         if key not in fixed
     }
     if selected == "opencode":
+        if "config_file" in settings:
+            raise ValueError(
+                "opencode config_file must use paths.opencodeConfig"
+            )
+        if "environment" in settings or "workDirectory" in settings:
+            raise ValueError(
+                "opencode environment/workDirectory must use their dedicated mappings"
+            )
         pathEnvironment = {**environments.get("common", {}), **environment}
         nativeConfig, database = openCodeNativePaths(
             config, pathEnvironment, selected,
         )
+        if "database" in options:
+            raise ValueError("opencode database must use paths.opencodeDatabase")
+        if "alwaysOnFile" in options:
+            raise ValueError("opencode alwaysOnFile must use paths.opencodeAlwaysOn")
         configFile = nativeConfig
+        alwaysOn = config.getPath("opencodeAlwaysOn")
         options.update({
             "database": database,
-            "alwaysOnFile": config.getPath("opencodeAlwaysOn"),
+            "alwaysOnFile": alwaysOn,
         })
-    if selected == "native":
-        options.pop("baseUrl", None)
-        options.pop("apiKeyEnv", None)
-
+    elif selected == "native":
+        if "environment" in settings or "workDirectory" in settings:
+            raise ValueError(
+                "native environment/workDirectory must use their dedicated mappings"
+            )
+    if "config_file" in overrides:
+        raise ValueError("config_file is not a supported override")
+    if "database" in overrides or "alwaysOnFile" in overrides:
+        raise ValueError("database/alwaysOnFile must use paths mappings")
     if "model" in overrides:
         model = overrides["model"]
     if "executable" in overrides:
         executable = overrides["executable"]
-    if "config_file" in overrides:
-        configFile = overrides["config_file"]
-    elif "configFile" in overrides:
-        configFile = overrides["configFile"]
     if "gateway" in overrides:
-        gateway = _gatewayValue(overrides["gateway"])
+        gateway = gatewayValue(overrides["gateway"])
     for key, value in overrides.items():
-        if key in fixed or key in {"baseUrl", "apiKeyEnv"}:
+        if key in fixed:
             continue
         options[key] = value
-
-    if gateway is None and selected == "native":
-        baseUrl = settings.get("baseUrl")
-        apiKeyEnv = settings.get("apiKeyEnv")
-        baseUrl = overrides.get("baseUrl", baseUrl)
-        apiKeyEnv = overrides.get("apiKeyEnv", apiKeyEnv)
-        if baseUrl is not None:
-            gateway = GatewayConfig(baseUrl, apiKeyEnv)
 
     return HarnessConfig(
         selected,
@@ -250,7 +291,7 @@ def _harnessConfig(
     ), model
 
 
-def _gatewayValue(value):
+def gatewayValue(value):
     """Accept a configured gateway object or a bare base URL string."""
     if value is None:
         return None
@@ -260,15 +301,14 @@ def _gatewayValue(value):
         return GatewayConfig(value)
     if not isinstance(value, dict):
         raise ValueError("gateway must be an object or URL string")
-    allowed = {"base_url", "api_key_env", "baseUrl", "apiKeyEnv"}
+    allowed = {"base_url", "api_key_env"}
     unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"Unknown gateway keys: {sorted(unknown)}")
-    baseUrl = value.get("base_url", value.get("baseUrl"))
+    baseUrl = value.get("base_url")
     if baseUrl is None:
         raise ValueError("gateway.base_url is required")
-    apiKeyEnv = value.get("api_key_env", value.get("apiKeyEnv"))
-    return GatewayConfig(baseUrl, apiKeyEnv)
+    return GatewayConfig(baseUrl, value.get("api_key_env"))
 
 
 def _optionValue(value):

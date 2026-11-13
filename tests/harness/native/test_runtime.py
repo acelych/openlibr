@@ -3,13 +3,13 @@
 import json
 import sys
 from importlib.resources import files
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 
 from openlibr.agent.exec import ProcessExecution
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, ModelConfig
+from openlibr.agent.utils import AgentContext, GatewayConfig, ModelConfig
 
 from .support import completion, invoke, nativeConfig, toolCall
 
@@ -17,9 +17,11 @@ from .support import completion, invoke, nativeConfig, toolCall
 pytestmark = pytest.mark.integration
 
 
-def harnessFor(tmp_path, server, **options):
+def harnessFor(tmp_path, server, gateway=None, **options):
     return NativeHarness(nativeConfig(
-        tmp_path, baseUrl=server.url + "/v1", **options,
+        tmp_path,
+        gateway=gateway or GatewayConfig(server.url + "/v1"),
+        **options,
     ))
 
 
@@ -58,11 +60,24 @@ class FakeTransportRunner:
         return self.response
 
 
+class BlockingTransportRunner(FakeTransportRunner):
+    def __init__(self, started, release, response):
+        super().__init__(response=response)
+        self.started = started
+        self.release = release
+
+    def run(self, command, **options):
+        self.started.set()
+        assert self.release.wait(5)
+        return super().run(command, **options)
+
+
 def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        baseUrl="http://127.0.0.1:9/v1/",
-        apiKeyEnv="NATIVE_TEST_KEY",
+        gateway=GatewayConfig(
+            "http://127.0.0.1:9/v1/", "NATIVE_TEST_KEY",
+        ),
         environment={"NATIVE_TEST_KEY": "listing-secret"},
         requestTimeout=12.5,
     ))
@@ -70,7 +85,7 @@ def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
         "ok": True,
         "body": {"data": [
             {"id": "alpha"}, {"id": " beta "}, {"id": "alpha"},
-            {"id": ""}, {"id": 5}, {"id": None}, {"id": "gamma"},
+            {"id": "gamma"},
         ]},
     })
     harness._runner = runner
@@ -83,7 +98,7 @@ def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
     assert len(runner.calls) == 1
     call = runner.calls[0]
     assert call["command"] == [
-        sys.executable, "-I", str(NativeHarness._transport),
+        sys.executable, "-I", str(NativeHarness.transportPath()),
     ]
     assert json.loads(call["input"]) == {
         "operation": "models",
@@ -95,14 +110,57 @@ def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
     assert call["timeout"] == 12.5
 
 
+@pytest.mark.parametrize("identifier", ["", "   ", 5, None])
+def test_list_models_rejects_invalid_model_ids(tmp_path, identifier):
+    harness = NativeHarness(nativeConfig(tmp_path))
+    harness._runner = FakeTransportRunner(stdout={
+        "ok": True, "body": {"data": [{"id": "ok"}, {"id": identifier}]},
+    })
+
+    with pytest.raises(RuntimeError, match="invalid model entry"):
+        harness.listModels()
+
+
+def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
+    harness = NativeHarness(nativeConfig(tmp_path))
+    started, release = Event(), Event()
+    harness._runner = BlockingTransportRunner(
+        started, release,
+        ProcessExecution("exited", 0, stdout=json.dumps({
+            "ok": True, "body": completion("done"),
+        })),
+    )
+    errors = []
+
+    def execute():
+        try:
+            invoke(harness, contextFor(tmp_path), "task")
+        except BaseException as error:
+            errors.append(error)
+
+    thread = Thread(target=execute)
+    thread.start()
+    try:
+        assert started.wait(5)
+        with pytest.raises(
+            RuntimeError,
+            match="Cannot list models while the harness is running",
+        ):
+            harness.listModels()
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert errors == []
+
+
 def test_list_models_uses_static_environment_without_run_state(tmp_path):
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        baseUrl="http://127.0.0.1:9/v1",
+        gateway=GatewayConfig("http://127.0.0.1:9/v1"),
         environment={"STATIC": "value"},
     ))
     harness._variables = {"RUN_ONLY": "value"}
-    harness._cancelSignal.set()
     runner = FakeTransportRunner()
     harness._runner = runner
 
@@ -116,7 +174,10 @@ def test_list_models_uses_static_environment_without_run_state(tmp_path):
 
 def test_list_models_requires_the_declared_api_key(tmp_path):
     harness = NativeHarness(nativeConfig(
-        tmp_path, apiKeyEnv="NATIVE_MISSING_KEY",
+        tmp_path,
+        gateway=GatewayConfig(
+            "http://127.0.0.1:1/v1", "NATIVE_MISSING_KEY",
+        ),
     ))
     runner = FakeTransportRunner()
     harness._runner = runner
@@ -187,10 +248,10 @@ def test_custom_executable_is_used_for_models_and_chat_transport(tmp_path):
     executable = customExecutable(tmp_path)
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        baseUrl="http://127.0.0.1:9/v1",
+        gateway=GatewayConfig("http://127.0.0.1:9/v1"),
         executable=str(executable),
     ))
-    expected = [str(executable), "-I", str(NativeHarness._transport)]
+    expected = [str(executable), "-I", str(NativeHarness.transportPath())]
 
     models = FakeTransportRunner(stdout={"ok": True, "body": {"data": []}})
     harness._runner = models
@@ -218,9 +279,9 @@ def test_reasoning_is_sent_as_reasoning_effort(
 
     server = modelServer(respond)
     config = nativeConfig(
-        tmp_path, baseUrl=server.url + "/v1", model=None,
+        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
+        model=ModelConfig("native", "test/model", reasoning),
     )
-    config.useModel(ModelConfig("native", "test/model", reasoning))
     harness = NativeHarness(config)
     invoke(harness, contextFor(tmp_path), "task")
 
@@ -534,7 +595,7 @@ def test_cancellation_fills_unexecuted_tool_calls_and_keeps_a_valid_turn(
 
     resumedServer = modelServer(resume)
     resumed = harnessFor(tmp_path, resumedServer, allowedTools=["run_command"])
-    invoke(resumed, context, "continue", invocationId="resumed")
+    invoke(resumed, context, "continue")
     assert resumed.succeeded and resumed.text == "resumed"
     messages = resumedServer.requests[0]["body"]["messages"]
     assert [message["role"] for message in messages] == [
@@ -568,13 +629,18 @@ def test_network_failure_and_missing_api_key_are_reported(tmp_path, modelServer)
         return 200, completion("must not arrive")
 
     server = modelServer(respond)
-    harness = NativeHarness(nativeConfig(tmp_path, baseUrl="http://127.0.0.1:1"))
+    harness = NativeHarness(nativeConfig(
+        tmp_path, gateway=GatewayConfig("http://127.0.0.1:1"),
+    ))
     invoke(harness, contextFor(tmp_path), "task")
     assert harness.status == "failed"
     assert "Model HTTP request failed" in harness.error
     assert server.requests == []
 
-    missing = harnessFor(tmp_path, server, apiKeyEnv="NATIVE_TEST_KEY")
+    missing = harnessFor(
+        tmp_path, server,
+        gateway=GatewayConfig(server.url + "/v1", "NATIVE_TEST_KEY"),
+    )
     invoke(missing, contextFor(tmp_path), "task")
     assert missing.status == "failed"
     assert "Missing API key environment variable" in missing.error
@@ -590,8 +656,7 @@ def test_api_key_from_configuration_is_sent_without_entering_worker_env(
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        baseUrl=server.url + "/v1",
-        apiKeyEnv="NATIVE_TEST_KEY",
+        gateway=GatewayConfig(server.url + "/v1", "NATIVE_TEST_KEY"),
         environment={"NATIVE_TEST_KEY": "run-secret"},
     ))
     invoke(harness, contextFor(tmp_path), "task")
@@ -609,10 +674,10 @@ def test_capabilities_match_native_features(tmp_path):
         "alwaysOn", "nativeTools", "cancellation", "streaming",
         "scopedEnvironment", "loopback",
     ):
-        assert harness.supports(feature)
-    assert not harness.supports("sessionResume")
+        assert harness._supports(feature)
+    assert not harness._supports("sessionResume")
     with pytest.raises(ValueError, match="Unknown harness feature"):
-        harness.supports("timeout")
+        harness._supports("timeout")
 
 
 @pytest.mark.parametrize("arguments", [

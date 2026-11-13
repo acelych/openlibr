@@ -126,11 +126,10 @@ def test_state_completed_logged_after_normal_confirmation(tmp_path):
         def newContext(self):
             return AgentContext("ask", tmp_path)
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation=None, onEvent=None,
-        ):
-            assert "loopback" in requiredCapabilities
+        def run(self, context, message):
+            environment = context.environment()
+            invocationId = environment["OPENLIBR_INVOCATION_ID"]
+            assert "loopback" in context.requiredCapabilities()
             task = call(environment, "/task")["task"]
             call(environment, "/task", {
                 "invocationId": invocationId,
@@ -166,11 +165,8 @@ def test_state_completed_logged_on_finish_only_confirmation(tmp_path):
         def newContext(self):
             return AgentContext("finish", tmp_path)
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation=None, onEvent=None,
-        ):
-            assert "loopback" in requiredCapabilities
+        def run(self, context, message):
+            assert "loopback" in context.requiredCapabilities()
             return AgentResult("succeeded")
 
     with RunLog.open(config, "ask") as run:
@@ -194,11 +190,8 @@ def test_agent_success_without_state_completion_does_not_log_state_completed(tmp
         def newContext(self):
             return AgentContext("idle", tmp_path)
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation=None, onEvent=None,
-        ):
-            assert "loopback" in requiredCapabilities
+        def run(self, context, message):
+            assert "loopback" in context.requiredCapabilities()
             return AgentResult("succeeded")
 
     with RunLog.open(config, "add") as run:
@@ -226,11 +219,8 @@ def test_confirmation_persistence_failure_does_not_log_state_completed(tmp_path)
         def newContext(self):
             return AgentContext("finish", tmp_path)
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation=None, onEvent=None,
-        ):
-            assert "loopback" in requiredCapabilities
+        def run(self, context, message):
+            assert "loopback" in context.requiredCapabilities()
             return AgentResult("succeeded")
 
     with pytest.raises(OSError, match="disk full"):

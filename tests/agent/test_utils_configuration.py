@@ -69,6 +69,11 @@ def legacyHarness(document):
     }
 
 
+def selectModel(config, model):
+    """Derive a new snapshot with a construction-time model."""
+    return config.toBuilder().model(model).build()
+
+
 def test_builder_groups_options_and_public_values(tmp_path):
     builder = (
         AgentConfigBuilder()
@@ -153,7 +158,7 @@ def test_from_source_copies_each_configuration_area(tmp_path):
         .environment.set("NATIVE_API_KEY", "source")
         .exec.mode("host")
         .harness.name("native")
-        .harness.native("baseUrl", "http://127.0.0.1:8000/v1")
+        .harness.native("requestTimeout", 5.0)
     )
     clone = (
         AgentConfigBuilder(source)
@@ -170,7 +175,7 @@ def test_from_source_copies_each_configuration_area(tmp_path):
     assert cloneConfig.exec.mode == "host"
     assert cloneConfig.model() is None
     assert cloneConfig.harness.options == {
-        "baseUrl": "http://127.0.0.1:8000/v1",
+        "requestTimeout": 5.0,
     }
     assert sourceConfig.model() is None
 
@@ -208,7 +213,7 @@ def test_to_builder_copies_every_scope_with_a_fresh_revision(tmp_path):
         .harness.native("allowedTools", ["run_command"])
         .build()
     )
-    config.useModel(ModelConfig("provider", "model"))
+    config = selectModel(config, ModelConfig("provider", "model"))
     document = config.toDocument()
     assert "model" not in document["harness"]
     document["revision"] = 7
@@ -248,7 +253,7 @@ def test_to_builder_is_an_independent_setup(tmp_path):
         .harness.native("key", "value")
         .build()
     )
-    config.useModel(ModelConfig("source", "model"))
+    config = selectModel(config, ModelConfig("source", "model"))
 
     builder = config.toBuilder()
     builder.paths.workspace(tmp_path / "derived")
@@ -264,7 +269,7 @@ def test_to_builder_is_an_independent_setup(tmp_path):
     assert derived.environment == {"ROOT": "derived"}
     assert derived.exec.network is True
     assert derived.harness.name == "opencode"
-    assert derived.model() is None
+    assert derived.model() == ModelConfig("source", "model")
     assert derived.harness.options == {"key": "changed"}
 
     assert config.paths.workspace == (tmp_path / "workspace").resolve()
@@ -278,22 +283,22 @@ def test_to_builder_is_an_independent_setup(tmp_path):
     assert config.revision == 0
 
 
-def test_to_builder_drops_dynamic_model_and_switches_harness_name(tmp_path):
+def test_to_builder_keeps_the_model_and_can_switch_harness_name(tmp_path):
     config = (
         AgentConfigBuilder()
         .harness.name("native")
         .build()
     )
-    config.useModel(ModelConfig("provider", "model"))
+    config = selectModel(config, ModelConfig("provider", "model"))
 
     derived = config.toBuilder().build()
-    assert derived.model() is None
+    assert derived.model() == ModelConfig("provider", "model")
     assert config.model().provider == "provider"
 
     nameBuilder = config.toBuilder().harness.name("opencode")
     switched = nameBuilder.build()
     assert switched.harness.name == "opencode"
-    assert switched.model() is None
+    assert switched.model() == ModelConfig("provider", "model")
     assert config.harness.name == "native"
     assert config.model().name == "model"
 
@@ -306,7 +311,7 @@ def test_builder_values_accept_source_builders(tmp_path):
         .environment.set("KEY", "value")
         .exec.mode("host")
         .harness.name("native")
-        .harness.native("baseUrl", "http://127.0.0.1:8000/v1")
+        .harness.native("requestTimeout", 5.0)
     )
     target = (
         AgentConfigBuilder()
@@ -325,7 +330,7 @@ def test_builder_values_accept_source_builders(tmp_path):
     assert built.exec == source.exec.policy()
     assert built.model() is None
     assert built.harness.options == {
-        "baseUrl": "http://127.0.0.1:8000/v1",
+        "requestTimeout": 5.0,
     }
 
     changedSource = (
@@ -333,7 +338,7 @@ def test_builder_values_accept_source_builders(tmp_path):
         .paths.workspace(tmp_path / "changed")
         .environment.set("KEY", "changed")
         .exec.mode("sandbox")
-        .harness.native("baseUrl", "changed")
+        .harness.native("requestTimeout", 7.0)
     )
     assert changedSource.build().environment == {"KEY": "changed"}
     assert built.paths.workspace == (tmp_path / "workspace").resolve()
@@ -341,7 +346,7 @@ def test_builder_values_accept_source_builders(tmp_path):
     assert built.exec.mode == "host"
     assert built.model() is None
     assert built.harness.options == {
-        "baseUrl": "http://127.0.0.1:8000/v1",
+        "requestTimeout": 5.0,
     }
 
 
@@ -433,10 +438,10 @@ def test_native_options_copy_from_source_builders():
     assert target.build().harness.options == {"key": "value"}
 
 
-def test_builder_has_no_model_entry():
+def test_root_builder_owns_the_model_entry():
     builder = AgentConfigBuilder()
 
-    assert not hasattr(builder, "model")
+    assert builder.model() is None
     assert not hasattr(builder.harness, "model")
     assert not hasattr(builder.harness, "defaultModel")
     with pytest.raises(TypeError):
@@ -466,20 +471,26 @@ def test_model_config_and_dynamic_configuration_state(tmp_path):
     assert hash(model) == hash(same)
     assert len({model, same, reasoning}) == 2
 
-    config = AgentConfigBuilder().paths.workspace(tmp_path).build()
-    assert hasattr(config, "useModel")
+    builder = AgentConfigBuilder().paths.workspace(tmp_path)
+    config = builder.build()
     assert config.model() is None
-    config.useModel(model)
-    assert config.model() is model
-    config.useModel(ModelConfig("provider", "name", "high"))
-    assert config.model().reasoning == "high"
-    config.useModel(None)
-    assert config.model() is None
+    assert not hasattr(config, "useModel")
+    assert not hasattr(config, "availableModels")
+
+    configured = builder.model(model).build()
+    assert configured.model() is model
+    assert configured.model().provider == "provider"
+    assert configured.toDocument().get("model") is None
+    assert "model" not in configured.toDocument()
+    assert configured.toBuilder().build().model() is model
+    assert builder.build().model() is model
+
+    cleared = builder.model(None).build()
+    assert cleared.model() is None
+
     for invalid in ("provider/name", "", 1, object()):
         with pytest.raises(ValueError):
-            config.useModel(invalid)
-    with pytest.raises(TypeError):
-        config.useModel(ModelConfig("provider", "name"), reasoning="high")
+            AgentConfigBuilder().model(invalid)
 
 
 def test_exec_getter_setter_and_policy(tmp_path):
@@ -912,7 +923,7 @@ def test_explain_supports_new_dotted_keys_and_rejects_old(tmp_path):
         .harness.native("key", "value")
     )
     config = builder.build()
-    config.useModel(ModelConfig("provider", "model"))
+    config = selectModel(config, ModelConfig("provider", "model"))
 
     assert config.explain("paths.workspace")["value"] == (
         tmp_path / "workspace"
@@ -959,7 +970,7 @@ def test_version_two_document_uses_single_harness_and_round_trips(tmp_path):
         .harness.native("allowedTools", ["run_command"])
         .build()
     )
-    config.useModel(ModelConfig("provider", "model"))
+    config = selectModel(config, ModelConfig("provider", "model"))
 
     document = config.toDocument()
 
@@ -1059,7 +1070,7 @@ def test_save_and_load_round_trip_every_exec_field(tmp_path):
         .paths.workspace(tmp_path / "workspace")
         .paths.adapter(tmp_path / "adapter")
         .harness.name("native")
-        .harness.native("baseUrl", "http://127.0.0.1:8000/v1")
+        .harness.native("requestTimeout", 5.0)
         .environment.set("NATIVE_API_KEY", "SOME_ENV_NAME")
         .exec.mode("host")
         .exec.temp_root(tmp_path / "tmp")
@@ -1077,7 +1088,7 @@ def test_save_and_load_round_trip_every_exec_field(tmp_path):
     )
 
     config = builder.build()
-    config.useModel(ModelConfig("provider", "model"))
+    config = selectModel(config, ModelConfig("provider", "model"))
     before = config.revision
     target = tmp_path / "adapter" / "config.json"
     assert config.save(target) == target

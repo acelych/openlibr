@@ -7,10 +7,11 @@ import binascii
 import hashlib
 import mimetypes
 import os
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
 import stat
-from threading import Lock
+from threading import Event, Lock
 from typing import Mapping
 from uuid import uuid4
 
@@ -845,11 +846,10 @@ class BodyManager:
                     raise ValueError("Always-on entries must not belong to a turn")
                 if entry.role != "system":
                     raise ValueError("Always-on entries must use role system")
-            if entry.role in {"assistant", "tool"} and entry.turnId is not None:
-                if entry.turnId not in turnIds:
-                    raise ValueError(
-                        f"Entry {entry.id} belongs to an unknown turn: {entry.turnId}"
-                    )
+            if entry.turnId is not None and entry.turnId not in turnIds:
+                raise ValueError(
+                    f"Entry {entry.id} belongs to an unknown turn: {entry.turnId}"
+                )
             if entry.role == "tool":
                 if entry.toolCallId is None:
                     raise ValueError("Tool result entries must name a tool call")
@@ -937,7 +937,7 @@ class BodyManager:
         dropUserRule = cls._selectorFromDocument(
             document.get("dropUserRule"), "dropUserRule",
         )
-        return cls(
+        manager = cls(
             entries,
             turnCount=turnCount,
             alwaysOnMode=alwaysOnMode,
@@ -945,6 +945,8 @@ class BodyManager:
             dropUserRule=dropUserRule,
             eachTurnEntries=eachTurn,
         )
+        manager.validate()
+        return manager
 
 
 class ResourceManager:
@@ -1329,12 +1331,27 @@ class AgentContext:
         self._productSessionID = productSessionID
         self._body = body if body is not None else BodyManager()
         self._resources = resources if resources is not None else ResourceManager()
+        self._environment: dict[str, str] = {}
+        self._cancellation: Event | None = None
+        self._observer: Callable[[str, str], None] | None = None
+        self._requiredCapabilities: tuple[str, ...] = ()
         self._runLock = Lock()
         self._syncReferences()
 
     @property
     def id(self) -> str:
         return self._id
+
+    @staticmethod
+    def validateId(identifier: str) -> str:
+        if (
+            not isinstance(identifier, str)
+            or not identifier
+            or identifier in {".", ".."}
+            or re.fullmatch(r"[A-Za-z0-9._-]+", identifier) is None
+        ):
+            raise ValueError(f"Invalid context id: {identifier!r}")
+        return identifier
 
     @property
     def base(self) -> Path:
@@ -1357,6 +1374,80 @@ class AgentContext:
         if type(value) is not int or value < 0:
             raise ValueError("Context revision must be a nonnegative integer")
         self._revision = value
+
+    def environment(self) -> dict[str, str]:
+        return dict(self._environment)
+
+    def setEnvironment(self, value: Mapping[str, str] | None) -> "AgentContext":
+        if value is None:
+            self._environment = {}
+            return self
+        if not isinstance(value, Mapping):
+            raise TypeError("environment must be a mapping or None")
+        variables: dict[str, str] = {}
+        for name, item in value.items():
+            self._validateEnvironmentName(name)
+            if not isinstance(item, str):
+                raise ValueError("environment values must be strings")
+            variables[name] = item
+        self._environment = variables
+        return self
+
+    def cancellation(self) -> Event | None:
+        return self._cancellation
+
+    def setCancellation(self, value: Event | None) -> "AgentContext":
+        if value is not None and not isinstance(value, Event):
+            raise TypeError("cancellation must be a threading.Event or None")
+        self._cancellation = value
+        return self
+
+    def observer(self) -> Callable[[str, str], None] | None:
+        return self._observer
+
+    def setObserver(
+        self, value: Callable[[str, str], None] | None,
+    ) -> "AgentContext":
+        if value is not None and not callable(value):
+            raise TypeError("observer must be callable or None")
+        self._observer = value
+        return self
+
+    def requiredCapabilities(self) -> tuple[str, ...]:
+        return self._requiredCapabilities
+
+    def setRequiredCapabilities(
+        self, value: tuple[str, ...] | list[str] | None,
+    ) -> "AgentContext":
+        if value is None:
+            self._requiredCapabilities = ()
+            return self
+        if isinstance(value, str):
+            raise ValueError(
+                "requiredCapabilities must be a collection of names"
+            )
+        try:
+            names = tuple(value)
+        except TypeError as error:
+            raise TypeError(
+                "requiredCapabilities must be a collection of names"
+            ) from error
+        if any(not isinstance(name, str) or not name for name in names):
+            raise ValueError(
+                "requiredCapabilities must contain nonempty strings"
+            )
+        self._requiredCapabilities = names
+        return self
+
+    @staticmethod
+    def _validateEnvironmentName(value: object) -> None:
+        if (
+            not isinstance(value, str) or not value
+            or "=" in value or "\x00" in value
+        ):
+            raise ValueError(
+                "environment names must be nonempty and contain no '=' or NUL"
+            )
 
     @staticmethod
     def _newEntryId() -> str:
@@ -1434,6 +1525,9 @@ class AgentContext:
 
     def turns(self) -> "AgentContext.TurnView":
         return AgentContext.TurnView(self, False)
+
+    def turnIds(self) -> tuple[str, ...]:
+        return tuple(self._body._orderedTurnIds())
 
     def onEachTurn(self) -> "AgentContext.TurnRuleBuilder":
         return AgentContext.TurnRuleBuilder(self)
@@ -1637,8 +1731,7 @@ class AgentContext:
         if type(schema) is not int or schema != _SCHEMA_VERSION:
             raise ValueError("Context schemaVersion must be 1")
         id = document.get("id")
-        if not isinstance(id, str) or not id:
-            raise ValueError("Context id must be a nonempty string")
+        cls.validateId(id)
         baseValue = base if base is not None else document.get("base")
         if not isinstance(baseValue, (str, Path)):
             raise ValueError("Context base must be a path")
@@ -1658,7 +1751,9 @@ class AgentContext:
         if not isinstance(bodyDocument, Mapping):
             raise ValueError("Context body must be a mapping")
         body = BodyManager.fromDocument(bodyDocument, resources._resources)
-        return cls(
+        context = cls(
             id, baseValue, revision=revision,
             productSessionID=productSessionID, body=body, resources=resources,
         )
+        context.validate()
+        return context

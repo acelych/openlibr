@@ -27,7 +27,7 @@
 
 Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr；上游执行包通过显式参数和资源声明工作。当前路径、默认 JSON、环境规则与日志生命周期见 DESIGN 8。
 
-顶层业务入口拥有 `RunLog`；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层运行作用域，`ChatInvocation` 只在该作用域内发布阶段、调用 executor 和请求结果收尾；Python 调用方显式建立。一次 runId 可以包含多个 invocationId。Agent 与 Harness 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Harness／exec 内部事件尚未接入日志。
+顶层业务入口拥有 `RunLog`；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层运行作用域，`ChatInvocation` 只在该作用域内发布阶段、调用 executor 和请求结果收尾；Python 调用方显式建立。一次 runId 可以包含多个 runner invocationId。Agent 与 Harness 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Harness／exec 内部事件尚未接入日志。
 
 配置 GET 的 sourceRevision 绑定读取的原始字节。PUT 先检查 binding／请求 revision、验证候选 Config，再进入 `RunLog.maintenance` 的真实 state 锁，拒绝保留 checkpoint；`Config.save(expectedRevision)` 自行取得配置锁并在锁内复核，调用方不重复嵌套配置锁。库初始化／重置在外层配置锁内复核 revision，再取 maintenance 与同一 `.openlibr.lock`。maintenance 不创建运行、日志或 state，只允许建立锁及其父目录；活性采样不能代替真实锁。
 
@@ -36,7 +36,7 @@ Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr�
 | 层面 | 本模块负责 | 本模块不接管 |
 | --- | --- | --- |
 | 业务控制 | controller 持有活动、阶段、任务、队列、已查、范围、权限、回执和完成记录 | 不让模型或 CLI 自行推进，不将业务状态放入上游 Agent |
-| Agent 调用 | runner 按状态选择指导和材料，绑定调用身份、工具入口和运行约束 | 不拼装原生命令，不打开 exec 的沙箱，不实现模型循环 |
+| Agent 调用 | runner 按状态选择指导和材料，绑定 runner 调用身份、工具入口和运行约束 | 不拼装原生命令，不打开 exec 的沙箱，不实现模型循环 |
 | 运行中协作 | channel 将任务、查询和提交交 controller 即时处理 | 不将最后一次任务回执视作业务队列，不等 Agent 返回后才消费 |
 | 持久化与收尾 | 使用 storage 的公开知识接口和应用 checkpoint 设施；整轮成功后核验 Git | 不维护第二份 JSONL 解析，不扩大为跨文件原子事务 |
 | CLI 交互 | 薄客户端和唯一终端出口，由 CliApplication／WorkflowClient／WorkflowInvocation／ChatInvocation 承载 task／seek 等实际业务工具 | 不建立通用 Command 基类／框架、命令注册表、执行框架、QueryChain 执行对象、CLI 任务数据库或平行 schema |
@@ -113,7 +113,7 @@ classDiagram
         <<external>>
         +cfg : AgentConfig
         +newContext() AgentContext
-        +run(context, message, controls) AgentResult
+        +run(context, message) AgentResult
     }
     class AgentContext {
         <<external>>
@@ -136,7 +136,7 @@ classDiagram
     SubmissionResult --> WorkflowTask : 可选 nextTask 快照
 ```
 
-controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供的工具入口交付，Agent 执行任务并返回通用结果；业务工具的控制面、客户端资源、授权和状态都由 OpenLibr 管理。`run` 的 `controls` 表示显式调用参数。
+controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供的工具入口交付，Agent 执行任务并返回通用结果；业务工具的控制面、客户端资源、授权和状态都由 OpenLibr 管理。`run(context, message)` 只接收 context 与 message；单次运行输入由 AgentContext 承载。runner 为通道与日志生成自己的 invocationId；Agent/Harness 执行层不持有运行 id。
 
 ## 2. 应用配置与执行装配
 
@@ -144,22 +144,22 @@ controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供
 
 | 接口 | 用途 | 所有权 |
 | --- | --- | --- |
-| `openlibr.agent.Agent(builder)` | 从 AgentConfigBuilder 构建设置并成为 AgentConfig 唯一所有者，构造所选 Harness；子类校验 residual options，运行资源由 Harness 公共 run 在调用时打开 | 上游执行入口 |
+| `openlibr.agent.Agent(builder)` | 从 AgentConfigBuilder 构建设置并成为 AgentConfig 唯一所有者，构造所选 Harness 并完成模型发现；配置模型必须是发现结果成员；子类校验 residual options，运行资源由 Harness 内部运行入口在调用时打开 | 上游执行入口 |
 | `openlibr.pipeline.createExecutor(...) -> Agent` | 应用 Config 转 AgentConfig、环境与资源声明 | OpenLibr 应用适配；返回上游 Agent |
 | `validateWorkflowResources(config, materialPaths, protectedRoot)` | 在打开 RunLog、读取知识和创建输入临时目录前预检；素材路径可指向普通文件或目录 | OpenLibr 业务装配 |
 | `createWorkflowExecutor(config, workDirectory, materialPaths, taskDirectory, protectedRoot) -> Agent` | 注入业务保护、只读工作区和显式客户端资源，要求 sandbox；业务提示词由下游组合 | OpenLibr 业务装配；调用上游公开入口 |
 
 CLI 的 workflow 预检由 `WorkflowInvocation.prepare()` 在打开 RunLog 前完成，并缓存已解析材料与请求 key；`createWorkflowExecutor` 在创建执行器、挂载材料和临时目录时复核隔离条件。两次检查分别负责入口准备和实际运行资源的验证。通用 Agent 可在 library 为 None 或不可读时运行非知识管理任务；知识库和 controller 由应用装配。workflow executor 要求已配置知识库并使用 sandbox，这些业务条件由应用装配检查。
 
-应用从 Config 解析绝对路径，将 root environment 限定为 common，并把所选产品设置的 environment 写入单一 HarnessConfig.environment，随后叠加本次 overrideEnvironment。下游 Config 可以保存多个产品设置；每次 createExecutor 只选择一个产品并构造单 harness Agent，更换 harness 时重新构造。AgentConfigBuilder 通过 `paths`、`environment`、`exec`、`harness` 四个 scope 构造 utils 中 AgentConfig 的固定字段与单个 harness：executionEnvironment 转入 `cfg.exec`；executable／config_file／gateway／environment 进入 HarnessConfig 固定字段，其余产品设置写入 HarnessConfig.options；模型属于 `AgentConfig` 的动态状态，不进入静态配置。pipeline 在构造 Agent 后以 `agent.useModel(initial)` 设置初始模型，此时 `AgentConfig` 的 catalog 尚未建立；后续需要切换时，必须先经 `listModels()` 建立并刷新已验证的模型 catalog，再切换到集合内值相等的成员。模型 catalog 由 `AgentConfig` 持有，`Agent.listModels()` 只触发 Harness 发现并把结果写回；`Agent.useModel` 只加空闲锁并委托 `AgentConfig.useModel`，由 `AgentConfig` 对集合成员做值校验，集合外抛出 `ValueError`，运行中拒绝；`ModelConfig` 仅作为发现结果与状态值对象，用户入口不解析字符串，后续切换也不构造任意 `ModelConfig`。OpenCode 的固定字段包括 config_file／executable／gateway；Native 将 gateway 的 base_url／api_key_env 映射为 GatewayConfig。解释器、客户端代码与依赖通过显式资源声明形成运行需求。Harness 与 exec 消费同一 AgentConfig；环境策略约束挂载、网络和原生会话，能力要求约束本次调用的执行条件。迁移时旧 AgentConfig v1 的 `harnesses` 与 `activeHarness` 只在加载中取 active 项并折叠为单个 harness；目标 API 不再暴露多组。
+应用从 Config 解析绝对路径，将 root environment 限定为 common，并把所选产品设置的 environment 写入单一 HarnessConfig.environment，随后叠加本次 overrideEnvironment。下游 Config 可以保存多个产品设置；每次 createExecutor 只选择一个产品并构造单 harness Agent，更换 harness 时重新构造。AgentConfigBuilder 通过 `paths`、`environment`、`exec`、`harness` 四个 scope 与根级 `model()` 构造 utils 中 AgentConfig 的固定字段、单个 harness 与构造期模型：executionEnvironment 转入 `cfg.exec`；executable／config_file／gateway／environment 进入 HarnessConfig 固定字段，其余产品设置写入 HarnessConfig.options；模型是构造期固定值，不进入静态 document。pipeline 在构造 `Agent(builder)` 前解析配置模型并写入 builder；`Agent` 构造时完成 Harness 实例化与模型发现，并验证配置模型属于发现结果（未配置模型允许：OpenCode 使用原生默认，Native 运行前仍失败）。`AgentConfig` 只公开 `model()` 读取固定值；不存在 `availableModels()`、`useModel()` 或 `listModels()`；需要不同模型时用另一个已有配置项构造新 Agent。`ModelConfig` 仅作为发现结果与固定值对象，用户入口不提供字符串解析。OpenCode 的固定字段包括 config_file／executable／gateway；Native 将 gateway 的 base_url／api_key_env 映射为 GatewayConfig。解释器、客户端代码与依赖通过显式资源声明形成运行需求。Harness 与 exec 消费同一 AgentConfig；环境策略约束挂载、网络和原生会话，能力要求约束本次调用的执行条件。迁移时旧 AgentConfig v1 的 `harnesses` 与 `activeHarness` 只在加载中取 active 项并折叠为单个 harness；目标 API 不再暴露多组。
 
 ### 2.2 当前优先级与管理面
 
 当前优先级是：本次显式调用覆盖；cfg.harness.environment 覆盖 root common；特殊路径环境变量覆盖对应命名路径。运行时环境按 root common → cfg.harness.environment → 本次 run environment 合并，后者覆盖前者。`OPENCODE_CONFIG`、`OPENCODE_DB` 和 PWD 路径按 Config 目录解析；数据库 `:memory:` 保留原生含义。显式 projectDirectory 高于配置工作目录。单次消息和常驻文本不写全局 JSON。
 
-AgentConfig 验证路径、单 harness 结构、固定 exec 字段、executable／gateway／config_file／environment 的类型与形状，以及 options 字典形状；Builder 只赋值并调用这套静态校验。模型属于 `AgentConfig` 的动态状态：`availableModels()` 读取 catalog，`useModel()` 做成员校验；初始模型在 catalog 未建立时通过 `useModel(...)` 设置；后续切换在 `listModels()` 建立并刷新的 catalog 内进行，只接受与集合成员值相等的模型，静态 document 不保存模型。`Agent.listModels()` 只触发 Harness 发现并把结果写回 `AgentConfig`，`Agent.useModel()` 只加空闲锁并委托 `AgentConfig.useModel()`。`useModel` 传 `None` 清空，集合外抛出 `ValueError`，不解析字符串、不接收 reasoning 参数，后续切换也不接受随手构造的 `ModelConfig`，目录与成员校验归 `AgentConfig`，模型发现归 Harness；新增模型须先刷新 catalog。pipeline 初始模型的设置见 2.1。OpenCode 每次执行和 Native 每次请求都读取 `cfg.model()`；Native 缺少模型时在运行前失败，reasoning 映射为请求的 `reasoning_effort`，是否支持由 provider 响应决定。Native 的 executable 选择 Python transport 解释器：未设置时使用当前进程 `sys.executable` 及其 `sysconfig`；固定自定义解释器时在构造期以 10 秒超时探测目标解释器的 `sysconfig`（stdlib、platstdlib、LIBDIR、LDLIBRARY 等），标准库与动态库资源来自目标解释器，探测失败以 RuntimeError 明确失败。config_file 读取只读 Native options JSON，合并优先级为 config_file < options < gateway。Harness 子类以 configSchema/validateConfig 提供 residual options 声明，构造时动态校验。pipeline 按应用配置的来源与优先级提供值，设置面直接从子类读取产品规则。
+AgentConfig 验证路径、单 harness 结构、固定 exec 字段、executable／gateway／config_file／environment 的类型与形状，以及 options 字典形状；Builder 只赋值并调用这套静态校验。校验分层：build 负责类型、形状、路径归一化与 environment 名称等本地约束；Agent 构造核实 `harness.name` 已注册；Harness 构造校验 executable／config_file／options 的安装语义与存在性；run 校验资源可用性、模型／能力／会话兼容性。模型是构造期固定值：`AgentConfig` 只公开 `model()` 读取；`Agent(builder)` 构造时调用 Harness 模型发现并验证配置模型，静态 document 不保存模型；构造后不存在运行期切换或刷新入口。pipeline 在构造前把配置模型写入 builder，见 2.1。OpenCode 每次执行和 Native 每次请求都读取 `cfg.model()`；Native 缺少模型时在运行前失败，reasoning 映射为请求的 `reasoning_effort`，是否支持由 provider 响应决定。Native 的 executable 选择 Python transport 解释器：未设置时使用当前进程 `sys.executable` 及其 `sysconfig`；固定自定义解释器时在构造期以 10 秒超时探测目标解释器的 `sysconfig`（stdlib、platstdlib、LIBDIR、LDLIBRARY 等），标准库与动态库资源来自目标解释器，探测失败以 RuntimeError 明确失败。config_file 读取只读 Native options JSON 作为 residual options 的底层，options 覆盖同名项；gateway 只从固定字段读取。Harness 子类以 configSchema/validateConfig 提供 residual options 声明，构造时动态校验。pipeline 按应用配置的来源与优先级提供值，设置面直接从子类读取产品规则。
 
-配置界面按所有权分为 Agent 执行系统与 OpenLibr 应用；先选择产品设置，再按单 harness 固定字段与子类 schema 展示设置，不支持项显示不可用和原因。日志、知识库及应用资源检查独立于 harness 选择。模型属于下游产品设置，由 pipeline 在构造 Agent 后通过 `useModel` 设置初始模型；模型集合归 `AgentConfig`，Agent 只触发发现；后续切换先经 `listModels()` 建立并刷新 catalog，再切换到集合内成员。executable 指定程序路径（Native 中为 Python transport 解释器），config_file 指定原生配置文件（Native 中为只读 options JSON），gateway 指定受控 HTTP 端点与可选 api_key_env，agent 指定 replace 模式使用的原生 Agent 配置名称，promptMode 决定提示词交付方式，permissions 定义原生工具权限；产品 residual 选项放在 HarnessConfig.options。应用配置界面见 LibView 设计第 11 节。
+配置界面按所有权分为 Agent 执行系统与 OpenLibr 应用；先选择产品设置，再按单 harness 固定字段与子类 schema 展示设置，不支持项显示不可用和原因。日志、知识库及应用资源检查独立于 harness 选择。模型属于下游产品设置，由 pipeline 在构造 `Agent(builder)` 前解析并写入 builder；`Agent` 构造时验证配置模型属于模型发现结果；`AgentConfig` 只公开 `model()` 读取，构造后固定，切换模型需构造新 Agent。executable 指定程序路径（Native 中为 Python transport 解释器），config_file 指定原生配置文件（Native 中为只读 options JSON），gateway 指定受控 HTTP 端点与可选 api_key_env，agent 指定 replace 模式使用的原生 Agent 配置名称，promptMode 决定提示词交付方式，permissions 定义原生工具权限；产品 residual 选项放在 HarnessConfig.options。应用配置界面见 LibView 设计第 11 节。
 
 settings 的根 writable 判断配置能力及运行锁／checkpoint 保护，library.writable／blockedReason 单独判断库操作能力。未配置或损坏的旧库不阻止无关设置保存；新安全路径可以替换旧坏库指向且旧资源原样。显式清空已有库仍拒绝；未编辑原本 null 的库路径允许保存通用设置。库原文变化时必须校验新路径，不能因 symlink 别名 resolve 相同而跳过。
 
@@ -175,18 +175,18 @@ SQLite 的 WAL／SHM／journal 需要专用 state 父目录；只允许已声明
 
 ### 2.4 Agent 接入
 
-应用装配提供 AgentConfig、本次上下文与执行控制；业务模板由应用按任务需要组合，controller 留在应用侧。
+应用装配提供 AgentConfig 与本次上下文，单次执行控制由 context 承载；业务模板由应用按任务需要组合，controller 留在应用侧。
 
 | 责任 | 接入方式 | 不变量 |
 | --- | --- | --- |
 | pipeline 用 Config 构造 Agent | 转换为单 harness AgentConfig、环境策略与资源声明，再构造 Agent(builder) | 上游处理通用配置、上下文与执行控制；应用管理知识库、日志和业务恢复记录 |
-| runner 准备本状态调用 | 每状态 newContext，设置授权稳定来源；prompts 组合 startup/finish 消息，调用 run(context, message, controls) | 一次业务状态调用内持续处理阶段和工作项 |
+| runner 准备本状态调用 | 每状态 newContext，设置授权稳定来源；通过 context setter 设置 environment／cancellation／requiredCapabilities；prompts 组合 startup/finish 消息，调用 run(context, message) | 一次业务状态调用内持续处理阶段和工作项 |
 | 来源与消息组合 | runner 选择来源；prompts 组合正文；AgentContext 资源记录保存来源与修订 | 业务语义由下游解释，正文来自 prompts 资源 |
-| 建通道前生成 invocationId | 原样传给 run；runner 持有该调用的作用域，并将返回结果关联到同一身份 | channel、执行事件与观测使用同一身份 |
+| 建通道前生成 runner invocationId | 用于 channel 与日志；runner 持有该调用的作用域，并将返回结果关联到同一身份 | channel、执行事件与观测使用同一 runner 业务提交身份；上游 Agent/Harness 不持有运行 id |
 | 每状态一次 Agent 调用，内部多次 task 往返 | 在同一会话内继续 task 交互；复用同一配置不会默认续接上一业务状态的会话历史 | 一个业务状态由一次 Agent 调用承担；当前对象或阶段切换时不重启模型 |
 | workflow 使用本模块的任务消费通道 | 继续使用 `task --get` / `task --set` 与 WorkflowChannel | 业务成功仍要求运行正常、stateComplete 与 stateEndConfirmed，不靠最终文本判断 |
 | runner 构造 WorkflowChannel、CLI 入口与业务环境 | 这些由应用拥有；Agent 接收已声明的入口数据、能力要求与环境 | 上游处理通用配置、上下文与执行控制；action、知识类型与业务授权由应用解释；客户端与解释器由应用显式投影 |
-| 会话与上下文保存 | 业务状态间新建实例；调用方通过 saveContext 显式保存对话，业务进度从 checkpoint 恢复 | 不自动保存、不默认跨状态恢复含旧派生的历史 |
+| 会话与上下文保存 | 业务状态间新建实例；loadContext 只读取已保存实例；调用方通过 saveContext 显式保存对话，业务进度从 checkpoint 恢复 | 不自动保存、不默认跨状态恢复含旧派生的历史；saveContext 与 tokenUsage 在 Agent 运行中拒绝；共享 adapter 的并发保存仍有竞争，调用方须自行串行化 |
 
 上游 API 见 AGENT 2—5。Harness 切换需重新构造 Agent，运行中不切换；业务 action 决定任务和权限。业务活动顺序、taskId 绑定、授权与 checkpoint 以 DESIGN 为准。
 
@@ -213,7 +213,7 @@ controller 决定阶段与授权；过滤覆盖初始上下文、列表、按 id
 
 通用 full／excerpt／reference 规则见 AGENT 4.2。业务来源先按阶段选定，再经严格资源解析。路径和目录索引用于定位，full/excerpt 交付相应正文。经验化处理需要完整的迭代材料；必需内容无法容纳时报告失败并保留已消费工作。
 
-上下文上限涉及原生附加提示、常驻区、任务消息、工具往返及输出预留。tokenUsage 委托 Harness serializer，可靠计数覆盖托管输入，未知返回 None；原生隐式内容的占用由产品决定。常驻来源冲突、重复或解析失败时，错误须定位到具体来源；原生自动加载的项目指令也需纳入接入核验。
+上下文上限涉及原生附加提示、常驻区、任务消息、工具往返及输出预留。tokenUsage 委托 Harness serializer，可靠计数覆盖托管输入，未知返回 None；tokenUsage 在 Agent 运行中拒绝（使用空闲锁）；原生隐式内容的占用由产品决定。常驻来源冲突、重复或解析失败时，错误须定位到具体来源；原生自动加载的项目指令也需纳入接入核验。
 
 ### 3.4 启动提示词与任务说明
 
@@ -244,7 +244,7 @@ WorkflowTask.details／backend 数据：
 
 ### 3.5 装配职责
 
-runner 选择已授权来源、当前阶段与启动数据；prompts 读取 startup/finish 资源并组合正文，runner 通过 AgentContext 的公开接口设置稳定来源，再将已组合消息传给 run。业务组合由下游 prompts 提供，正文与资源的内部存取由 AgentContext 管理。详见 AGENT 4。
+runner 选择已授权来源、当前阶段与启动数据；prompts 读取 startup/finish 资源并组合正文，runner 通过 AgentContext 的公开接口设置稳定来源，再将已组合消息传给 run。Agent 每次 run 直接传入 context，不维护可切换的当前 context，也不提供 Agent 级 eject；loadContext 只读取保存快照，Harness 只在内部运行入口持有引用，不存在公共 load／eject。saveContext 在 Agent 运行中拒绝（使用空闲锁）；同一 adapter 被共享时仍有并发保存竞争，调用方须自行串行化。业务组合由下游 prompts 提供，正文与资源的内部存取由 AgentContext 管理。详见 AGENT 4。
 
 必需来源、UTF-8 普通文件、修订与明确摘录范围在请求前校验，symlink 和非法来源报错。每条显式输入都须有明确的装载结果。finish-only 根据 checkpoint 的状态完成记录创建精简 context，包含 system、完成说明与稳定辅助；业务材料可见范围按当前阶段重新授权。
 
@@ -265,7 +265,7 @@ runner 选择已授权来源、当前阶段与启动数据；prompts 读取 star
 
 经验 id 可省略，工厂按 title 请求 graph 分配；显式 id 原样使用。Agent 不计算 id，controller 不维护分配器，引用 DATA 的 graph／工厂接口。
 
-质疑循环期间，invocationId、AgentContext 与当前 Harness 保持不变；原生会话定位标识保存在 context 中，不用于推进任务。当前经验、计时和已查／待查数随 CLI 响应更新；入队、去重、出队在请求路径即时消费，不能等 executor 返回才处理。每个状态建立 WorkflowChannel。跨状态要求执行状态为 succeeded，并满足 stateComplete 与 stateEndConfirmed；任意中间提交都不足以推进。
+质疑循环期间，runner invocationId、AgentContext 与当前 Harness 保持不变；原生会话定位标识保存在 context 中，不用于推进任务。当前经验、计时和已查／待查数随 CLI 响应更新；入队、去重、出队在请求路径即时消费，不能等 executor 返回才处理。每个状态建立 WorkflowChannel。跨状态要求执行状态为 succeeded，并满足 stateComplete 与 stateEndConfirmed；任意中间提交都不足以推进。
 
 权限可以细化到状态内的阶段。标签重组已消费并应用或确认 noChange 后才开放派生读取；同次运行不重建 Harness 或上下文、不扩大库文件挂载。开放派生后不回到本轮标签重组或质疑。禁读阶段不能恢复含派生的旧会话。
 
@@ -436,11 +436,11 @@ classDiagram
 
 格式错误在当前提交时拒绝，Agent 可当场修正；会话失败或缺少有效成果属于本次调用未完成，不进入下一状态。当前项提交成功可以立即消费，但只有状态工作完成并正常结束才推进。已接受的判断不会因后续会话失败而丢失。
 
-本次成果须关联 invocationId、taskId 和程序持有的回执。结构校验复用 DATA／controller 约束，不追加另一模型做语义审查。来源检查确认可读性，结论的事实依据由经验记录中的观察与引用呈现。
+本次成果须关联 runner invocationId、taskId 和程序持有的回执。结构校验复用 DATA／controller 约束，不追加另一模型做语义审查。来源检查确认可读性，结论的事实依据由经验记录中的观察与引用呈现。
 
 ### 4.3 应用接入时序
 
-WorkflowChannel 由 runner 在 run 前建立。Agent 构造时持有 Harness；runner 在下游完成业务消息组合，Agent 调用 Harness.load(context) 装载并检查上下文，随后由 Harness 公共 run 打开和回收本次 exec 作用域，见 AGENT 5。
+WorkflowChannel 由 runner 在 run 前建立。Agent 构造时持有 Harness 并完成模型发现；runner 在下游完成业务消息组合，Agent 在 run 时把调用方传入的 context 交给 Harness 内部运行入口，由它校验并管理引用，随后打开和回收本次 exec 作用域，见 AGENT 5。
 
 ```mermaid
 sequenceDiagram
@@ -459,10 +459,11 @@ sequenceDiagram
         alt 状态已完成且结束已确认
             R->>C: advanceState；持久化失败则立即退出
         else 需要执行状态工作或未确认的收尾
-        R->>R: 新建独立 context，选择常规或 finish-only 来源，由 prompts 组合消息；生成 invocationId
-        R->>W: 建立本次通道，绑定同一 invocationId 和 controller
-        R->>A: run(context, 已组合消息, invocationId, loopback 要求, 环境, 取消)
-        A->>N: load 与兼容校验，公共 run 打开逐次 exec 环境
+        R->>R: 新建独立 context，选择常规或 finish-only 来源，由 prompts 组合消息；生成 runner invocationId（通道／日志）
+        R->>R: 在 context 上设置 environment、cancellation、requiredCapabilities
+        R->>W: 建立本次通道，绑定同一 runner invocationId 和 controller
+        R->>A: run(context, 已组合消息)
+        A->>N: 原子装载与兼容校验，内部运行入口打开逐次 exec 环境
         loop 同一业务状态的工具往返
             N->>T: task 请求或只读查询链
             T->>W: 本次身份、凭据、答案及 taskId／查询参数
@@ -486,7 +487,7 @@ sequenceDiagram
             T-->>N: 唯一终端出口输出，原会话继续
         end
         N-->>A: 执行结束，运行资源已回收
-        A-->>R: 最小 AgentResult，runner 按已有调用作用域关联身份
+        A-->>R: 最小 AgentResult（含本次新增 turns），runner 按已有调用作用域关联身份
         R->>W: 关闭本次通道，核对 fatalReason
         alt 运行成功且状态工作完成且无通道致命错误
             R->>C: confirmStateEnd，持久化完成确认
@@ -518,7 +519,7 @@ sequenceDiagram
 
 ### 4.4 本次调用的任务通道
 
-workflow 的 WorkflowChannel 由 runner 在调用 Agent 前建立，绑定本次 invocationId 和 controller，提供 `task --get`、`task --set` 和 `seek` / `hist` / `trace` 查询。它复用以下环境变量：
+workflow 的 WorkflowChannel 由 runner 在调用 Agent 前建立，绑定本次 runner invocationId 和 controller，提供 `task --get`、`task --set` 和 `seek` / `hist` / `trace` 查询。它复用以下环境变量：
 
 ```text
 OPENLIBR_SUBMISSION_URL
@@ -644,15 +645,15 @@ from openlibr.pipeline import createExecutor
 
 config = Config.load()
 agent = createExecutor(config, projectDirectory=Path("project"))
-context = agent.newContext()
-result = agent.run(context, "检查项目并报告结果", invocationId="invocation-id")
+context = agent.newContext().setEnvironment({"CI": "1"})
+result = agent.run(context, "检查项目并报告结果")
 ```
 
 CLI 示例为 `python -m openlibr --config FILE chat --help`，examples.opencode_chat 复用该入口。--work-dir／--session 是共同调用输入；产品设置经 Config 或 `--harness-option NAME=JSON`，如 promptMode=replace、permissions=allow。config 初始化应用配置，--config 指定应用配置文件，config_file 指定原生 OpenCode 文件。输出从 AgentResult 值快照获取。
 
-OpenCode 的固定字段为 executable、config_file、gateway；database、permissions、agent、promptMode、alwaysOnFile 来自 HarnessConfig.options 的 residual。模型属于 `AgentConfig` 的动态状态，catalog 由 `AgentConfig` 持有，`Agent.listModels()` 从原生配置触发发现并把结果写回；`Agent.useModel` 只加空闲锁并委托 `AgentConfig.useModel`，在 catalog 未建立时设置初始模型，建立后只切换集合内值相等的成员，运行中拒绝，每次执行读取 `cfg.model()`；`ModelConfig.reasoning` 映射为 OpenCode `--variant`。未设置模型时 OpenCode 从原生配置选择模型。工作目录来自 cfg.paths.workspace，进程环境按 root common → cfg.harness.environment → 本次 run environment 合并；`openCodeNativePaths` 解析路径时会合并 common 与 cfg.harness.environment。config_file 把 JSON／JSONC 交原生加载，不提取 provider 或读 auth.json。固定 executable／config_file 优先于旧 options 同名键。options.agent 默认 build；OpenLibr 的默认配置可选择 openlibr，这是下游产品设置。当前 paths.opencodeAlwaysOn 映射为运行 state，否则 AGENTS.md 写在 context。写入用同目录临时替换，不修改用户原生文件。
+OpenCode 的固定字段为 executable、config_file、gateway；database、permissions、agent、promptMode、alwaysOnFile 来自 HarnessConfig.options 的 residual。模型是构造期固定值：`AgentConfig` 只公开 `model()` 读取；`Agent(builder)` 构造时由 `listModels()` 发现并验证配置模型，构造后不存在运行期切换或刷新入口，每次执行读取 `cfg.model()`；`ModelConfig.reasoning` 映射为 OpenCode `--variant`。未设置模型时 OpenCode 从原生配置选择模型。工作目录来自 cfg.paths.workspace，进程环境按 root common → cfg.harness.environment → 本次 run environment 合并；`openCodeNativePaths` 解析路径时会合并 common 与 cfg.harness.environment。config_file 把 JSON／JSONC 交原生加载，不提取 provider 或读 auth.json。固定 executable／config_file 只从 HarnessConfig 固定字段读取，不接受旧 options 同名键。options.agent 默认 build；OpenLibr 的默认配置可选择 openlibr，这是下游产品设置。当前 paths.opencodeAlwaysOn 映射为运行 state，否则 AGENTS.md 写在 context。写入用同目录临时替换，不修改用户原生文件。
 
-gateway 固定字段把 provider.<provider>.options.base_url／apiKey 注入本次 OPENCODE_CONFIG_CONTENT overlay，保留已有 provider 和其他选项；运行时从 `cfg.model()` 取得已选定的 provider 与模型名（catalog 由 `AgentConfig` 持有，`Agent.listModels()` 触发发现并写回，`Agent.useModel` 委托 `AgentConfig.useModel` 做成员校验；catalog 未建立时设置初始模型，建立后只切换集合内值相等的成员），模型缺失时明确失败，api_key_env 从合并环境读取后移除该变量。gateway 不改写原生 config file，也不读取 auth/session；未设置时完全交给 OpenCode 原生配置。pipeline 把 Config 中的 gateway（对象或 URL 字符串）映射为 GatewayConfig。
+gateway 固定字段把 provider.<provider>.options.base_url／apiKey 注入本次 OPENCODE_CONFIG_CONTENT overlay，保留已有 provider 和其他选项；运行时从 `cfg.model()` 取得构造期固定的 provider 与模型名（`AgentConfig` 只公开 `model()` 读取；不存在运行期切换或刷新入口），模型缺失时明确失败，api_key_env 从合并环境读取后移除该变量。gateway 不改写原生 config file，也不读取 auth/session；未设置时完全交给 OpenCode 原生配置。pipeline 把 Config 中的 gateway（对象或 URL 字符串）映射为 GatewayConfig。gateway 是 provider 级 overlay：`listModels()` 在已有配置模型时应用同一 overlay，未配置模型时只能按原生配置发现模型，不读取 gateway 凭据；因此配置模型必须出现在构造期发现结果中，否则构造失败。该限制是构造期发现语义，不静默跳过，运行时仍要求模型并应用 overlay。
 
 append 保留已有 instructions 并追加本次文件，不创建自定义 agent；replace 经 `OPENCODE_CONFIG_CONTENT` 更新选中 agents.<agent>.mode/system，保留其他内联配置及显式权限。两者不能清除原会话历史；每轮需重投完整常驻指导，若需彻底移除历史指导，应新建会话。
 

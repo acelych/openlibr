@@ -38,7 +38,11 @@ def config(
 ):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
-    result = AgentConfig(
+    selected = (
+        ModelConfig("native", model) if name == "native" and model is not None
+        else modelConfig(model, name)
+    )
+    return AgentConfig(
         PathConfig(work, tmp_path / "adapter"),
         {},
         execution or policy(tmp_path),
@@ -46,9 +50,8 @@ def config(
             name, options or {},
             executable=executable, gateway=gateway, config_file=config_file,
         ),
+        model=selected,
     )
-    result.useModel(modelConfig(model, name))
-    return result
 
 
 def opencode(
@@ -110,12 +113,10 @@ def test_context_stages_gate_after_turn_rules_by_harness(tmp_path):
     before = [entry.toDocument() for entry in context._body.entries()]
 
     with pytest.raises(ValueError, match="afterTurn"):
-        OpenCodeHarness(opencode(tmp_path)).load(context)
+        OpenCodeHarness(opencode(tmp_path))._validateContext(context)
     assert [entry.toDocument() for entry in context._body.entries()] == before
 
-    harness = NativeHarness(native(tmp_path))
-    harness.load(context)
-    assert harness._context is context
+    NativeHarness(native(tmp_path))._validateContext(context)
 
 
 def test_opencode_paths_and_agent_requirements(tmp_path):
@@ -162,32 +163,29 @@ def test_native_accepts_only_declared_options(tmp_path):
         allowedTools=["run_command"],
     ))
     assert harness.status == "created"
-    assert harness.configSchema() == (
-        "baseUrl", "apiKeyEnv", "requestTimeout", "allowedTools",
-    )
+    assert harness.configSchema() == ("requestTimeout", "allowedTools")
     with pytest.raises(ValueError, match="Unknown native option"):
         NativeHarness(native(tmp_path, timeout=10))
 
 
-def test_native_accepts_legacy_base_url_options(tmp_path):
-    harness = NativeHarness(config(
-        tmp_path, "native", model="test/model",
-        options={
-            "baseUrl": "http://127.0.0.1:1/v1",
-            "apiKeyEnv": "NATIVE_TEST_KEY",
-            "requestTimeout": 1.5,
-        },
-    ))
-    assert harness.status == "created"
-    assert harness._baseUrl == "http://127.0.0.1:1/v1"
-    assert harness._apiKeyEnv == "NATIVE_TEST_KEY"
+def test_native_rejects_legacy_gateway_options(tmp_path):
+    for name, value in (
+        ("baseUrl", "http://127.0.0.1:1/v1"),
+        ("apiKeyEnv", "NATIVE_TEST_KEY"),
+    ):
+        with pytest.raises(ValueError, match="Unknown native option"):
+            NativeHarness(config(
+                tmp_path, "native", model="test/model",
+                options={name: value},
+                gateway=GatewayConfig("http://127.0.0.1:1/v1"),
+            ))
 
 
 @pytest.mark.parametrize(
     "value,message",
     [
         ("", "nonempty HTTP or HTTPS URL"),
-        (None, "nonempty HTTP or HTTPS URL"),
+        (None, "requires a gateway"),
         ("ftp://example.test/v1", "absolute HTTP or HTTPS"),
         ("http://user:pass@example.test/v1", "user information"),
         ("http://example.test/v1?token=secret", "query or fragment"),
@@ -256,7 +254,7 @@ def test_native_model_is_required_at_execution_and_uses_model_identity(tmp_path)
     harness = NativeHarness(native(tmp_path, model="test/model"))
     assert harness._modelIdentifier() == "test/model"
 
-    harness._cfg.useModel(ModelConfig("native", "local"))
+    harness = NativeHarness(native(tmp_path, model="local"))
     assert harness._modelIdentifier() == "local"
 
 

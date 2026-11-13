@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from uuid import uuid4
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
@@ -17,14 +16,14 @@ class OpenCodeHarness(Harness):
     """OpenCode 1.19.4 CLI with native configuration and session state."""
 
     name = "opencode"
+    supportedVersion = "1.19.4"
     contextStages = ("beforeRequest",)
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment",
     )
     _options = (
-        "executable", "configFile", "database", "permissions", "agent",
-        "promptMode", "alwaysOnFile",
+        "database", "permissions", "agent", "promptMode", "alwaysOnFile",
     )
     _actions = frozenset({"allow", "deny", "ask"})
 
@@ -38,9 +37,6 @@ class OpenCodeHarness(Harness):
         unknown = set(options) - set(cls._options)
         if unknown:
             raise ValueError(f"Unknown opencode option: {sorted(unknown)[0]}")
-        executable = options.get("executable", "opencode")
-        if not isinstance(executable, str) or not executable:
-            raise ValueError("executable must be a nonempty string")
         promptMode = options.get("promptMode", "append")
         if promptMode not in {"append", "replace"}:
             raise ValueError("promptMode must be 'append' or 'replace'")
@@ -51,7 +47,7 @@ class OpenCodeHarness(Harness):
             raise ValueError("agent must be a nonempty string or null")
         if promptMode == "replace" and agent is None:
             raise ValueError("replace requires an explicit native agent name")
-        for name in ("configFile", "database", "alwaysOnFile"):
+        for name in ("database", "alwaysOnFile"):
             cls._pathValue(options.get(name), name)
         permissions = options.get("permissions")
         if permissions is not None:
@@ -121,12 +117,8 @@ class OpenCodeHarness(Harness):
         super().__init__(config)
         options = config.harness.options
         group = config.harness
-        self._executable = group.executable or options.get(
-            "executable", "opencode",
-        )
-        self._configFile = group.config_file or self._pathValue(
-            options.get("configFile"), "configFile",
-        )
+        self._executable = group.executable or "opencode"
+        self._configFile = group.config_file
         self._gateway = group.gateway
         self._permissions = options.get("permissions")
         self._agent = options.get("agent", "build")
@@ -137,10 +129,8 @@ class OpenCodeHarness(Harness):
     def _requirements(self) -> EnvironmentRequirements:
         options = self._cfg.harness.options
         group = self._cfg.harness
-        executable = group.executable or options.get("executable", "opencode")
-        configFile = group.config_file or self._pathValue(
-            options.get("configFile"), "configFile",
-        )
+        executable = group.executable or "opencode"
+        configFile = group.config_file
         database = self._pathValue(options.get("database"), "database")
         alwaysOnFile = self._pathValue(
             options.get("alwaysOnFile"), "alwaysOnFile",
@@ -162,11 +152,73 @@ class OpenCodeHarness(Harness):
         )
 
     def listModels(self) -> list[ModelConfig]:
-        with self._execution.open(uuid4().hex) as scope:
+        if not self._runLock.acquire(blocking=False):
+            raise RuntimeError("Cannot list models while the harness is running")
+        try:
+            return self._listModels()
+        finally:
+            self._runLock.release()
+
+    def _applyGatewayOverlay(
+        self, overlay: dict, environment: dict, model: ModelConfig | None,
+    ) -> None:
+        if self._gateway is None:
+            return
+        if model is None:
+            raise ValueError(
+                "OpenCode gateway requires a model with provider/name"
+            )
+        provider = model.provider
+        providers = overlay.get("provider")
+        if providers is None:
+            providers = {}
+            overlay["provider"] = providers
+        if not isinstance(providers, dict):
+            raise ValueError("provider must be a native config object")
+        providerConfig = providers.get(provider)
+        if providerConfig is None:
+            providerConfig = {}
+            providers[provider] = providerConfig
+        if not isinstance(providerConfig, dict):
+            raise ValueError(
+                f"provider.{provider} must be a native config object"
+            )
+        providerOptions = providerConfig.get("options")
+        if providerOptions is None:
+            providerOptions = {}
+            providerConfig["options"] = providerOptions
+        if not isinstance(providerOptions, dict):
+            raise ValueError(
+                f"provider.{provider}.options must be a native config object"
+            )
+        providerOptions["baseURL"] = self._gateway.base_url
+        if self._gateway.api_key_env is not None:
+            apiKey = environment.get(self._gateway.api_key_env)
+            if not apiKey:
+                raise RuntimeError(
+                    "Missing API key environment variable: "
+                    f"{self._gateway.api_key_env}"
+                )
+            providerOptions["apiKey"] = apiKey
+            environment.pop(self._gateway.api_key_env, None)
+
+    def _listModels(self) -> list[ModelConfig]:
+        with self._execution.open() as scope:
             environment = scope.environment(self._environment())
             environment["PWD"] = str(scope.workDirectory)
             if self._configFile is not None:
                 environment["OPENCODE_CONFIG"] = str(self._configFile)
+            model = self._cfg.model()
+            if self._gateway is not None and model is not None:
+                overlay = json.loads(
+                    environment.get("OPENCODE_CONFIG_CONTENT") or "{}"
+                )
+                if not isinstance(overlay, dict):
+                    raise ValueError(
+                        "OPENCODE_CONFIG_CONTENT must be a native config object"
+                    )
+                self._applyGatewayOverlay(overlay, environment, model)
+                environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
             process = self._runner.run(
                 [self._executable, "models"],
                 cwd=scope.workDirectory,
@@ -200,12 +252,18 @@ class OpenCodeHarness(Harness):
         seen: set[tuple[str, str]] = set()
         for line in process.stdout.splitlines():
             value = line.strip()
-            if not value or "/" not in value:
+            if not value:
                 continue
+            if "/" not in value:
+                raise RuntimeError(
+                    "OpenCode model listing returned a malformed entry"
+                )
             provider, name = value.split("/", 1)
             provider, name = provider.strip(), name.strip()
             if not provider or not name:
-                continue
+                raise RuntimeError(
+                    "OpenCode model listing returned a malformed entry"
+                )
             identity = (provider, name)
             if identity in seen:
                 continue
@@ -247,40 +305,7 @@ class OpenCodeHarness(Harness):
             raise ValueError(
                 "OPENCODE_CONFIG_CONTENT must be a native config object"
             )
-        if self._gateway is not None:
-            provider = model.provider
-            providers = overlay.get("provider")
-            if providers is None:
-                providers = {}
-                overlay["provider"] = providers
-            if not isinstance(providers, dict):
-                raise ValueError("provider must be a native config object")
-            providerConfig = providers.get(provider)
-            if providerConfig is None:
-                providerConfig = {}
-                providers[provider] = providerConfig
-            if not isinstance(providerConfig, dict):
-                raise ValueError(
-                    f"provider.{provider} must be a native config object"
-                )
-            providerOptions = providerConfig.get("options")
-            if providerOptions is None:
-                providerOptions = {}
-                providerConfig["options"] = providerOptions
-            if not isinstance(providerOptions, dict):
-                raise ValueError(
-                    f"provider.{provider}.options must be a native config object"
-                )
-            providerOptions["baseURL"] = self._gateway.base_url
-            if self._gateway.api_key_env is not None:
-                apiKey = environment.get(self._gateway.api_key_env)
-                if not apiKey:
-                    raise RuntimeError(
-                        "Missing API key environment variable: "
-                        f"{self._gateway.api_key_env}"
-                    )
-                providerOptions["apiKey"] = apiKey
-                environment.pop(self._gateway.api_key_env, None)
+        self._applyGatewayOverlay(overlay, environment, model)
         serialized = self._serializer.serialize(context)
         if self._promptMode == "append":
             alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(
@@ -337,20 +362,22 @@ class OpenCodeHarness(Harness):
             cancellation=self._cancelled,
             runEnvironment=scope,
         )
-        if version.status != "exited" or version.returncode != 0:
+        if (
+            version.status != "exited"
+            or version.returncode != 0
+        ):
             self._status = (
                 "cancelled" if version.status == "cancelled" else "failed"
             )
-            self._returncode, self._stderr = version.returncode, version.stderr
             self._error = (
                 "OpenCode version probe timed out after 10 seconds"
                 if version.status == "timed_out"
                 else version.error or "OpenCode version probe failed"
             )
             return
-        if version.stdout.strip() != "1.19.4":
+        if version.stdout.strip() != self.supportedVersion:
             raise ValueError(
-                "Only the verified OpenCode 1.19.4 CLI is supported"
+                f"Only the verified OpenCode {self.supportedVersion} CLI is supported"
             )
         event_count, event_error = 0, None
         text: list[str] = []
@@ -388,7 +415,6 @@ class OpenCodeHarness(Harness):
             and event_count and event_error is None
         ):
             self._status = "succeeded"
-        self._returncode, self._stderr = process.returncode, process.stderr
         self._error = process.error or event_error or (
             "No OpenCode events received" if not event_count else None
         )

@@ -32,16 +32,17 @@ def configForPolicy(policy, workspace=None, harness="opencode", model=None, opti
     """Build the AgentConfig an ExecutionEnvironment needs around a policy."""
     base = Path(policy.temp_root).parent
     work = Path(workspace) if workspace is not None else base
-    config = AgentConfig(
+    selected = None
+    if model is not None:
+        provider, name = model.split("/", 1) if "/" in model else (harness, model)
+        selected = ModelConfig(provider, name)
+    return AgentConfig(
         PathConfig(work, base / "adapter"),
         {},
         policy,
         HarnessConfig(harness, options),
+        model=selected,
     )
-    if model is not None:
-        provider, name = model.split("/", 1) if "/" in model else (harness, model)
-        config.useModel(ModelConfig(provider, name))
-    return config
 
 
 class CliDrivingExecutor:
@@ -60,30 +61,23 @@ class CliDrivingExecutor:
     def newContext(self):
         return AgentContext(f"cli-context-{self.calls}", self.base)
 
-    def _begin(
-        self, context, message, *, invocationId, requiredCapabilities,
-        environment, cancellation,
-    ):
+    def _begin(self, context, message):
+        environment = context.environment()
+        cancellation = context.cancellation()
+        requiredCapabilities = context.requiredCapabilities()
         self.calls += 1
         self.invocations.append(SimpleNamespace(
-            context=context, message=message, invocationId=invocationId,
+            context=context, message=message, environment=dict(environment),
             requiredCapabilities=set(requiredCapabilities),
-            environment=dict(environment), cancellation=cancellation,
+            cancellation=cancellation,
         ))
         self.messages.append(message)
         self.contexts.append(context)
         assert "loopback" in requiredCapabilities
         return {**os.environ, **environment, "PYTHONPATH": str(ROOT)}
 
-    def run(
-        self, context, message, *, invocationId, requiredCapabilities,
-        environment, cancellation, onEvent=None,
-    ):
-        environment = self._begin(
-            context, message, invocationId=invocationId,
-            requiredCapabilities=requiredCapabilities,
-            environment=environment, cancellation=cancellation,
-        )
+    def run(self, context, message):
+        environment = self._begin(context, message)
         while True:
             fetched = subprocess.run(
                 [sys.executable, "-m", "openlibr", "task", "--get"],
@@ -198,10 +192,7 @@ def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
         def newContext(self):
             return AgentContext("early-exit", tmp_path / "work")
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation, onEvent=None,
-        ):
+        def run(self, context, message):
             first = controller.task()
             controller.submit({"facts": [{
                 "title": "T", "cue": "C", "conclusion": "X",
@@ -337,10 +328,7 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
         def newContext(self):
             return AgentContext("stopped", tmp_path / "work")
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation, onEvent=None,
-        ):
+        def run(self, context, message):
             return AgentResult("failed")
 
     monkeypatch.setattr(
@@ -426,11 +414,9 @@ def test_runner_uses_a_private_task_file_and_declares_loopback(tmp_path):
         def newContext(self):
             return AgentContext("task-file", tmp_path / "work")
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation, onEvent=None,
-        ):
-            captured["capabilities"] = requiredCapabilities
+        def run(self, context, message):
+            environment = context.environment()
+            captured["capabilities"] = context.requiredCapabilities()
             taskFile = Path(environment["OPENLIBR_TASK_FILE"])
             captured["taskFile"] = taskFile
             taskFile.write_text("task metadata", encoding="utf-8")
@@ -461,10 +447,7 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
         def newContext(self):
             return AgentContext("status", tmp_path / "work")
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation, onEvent=None,
-        ):
+        def run(self, context, message):
             return AgentResult(runtimeStatus)
 
     result = WorkflowRunner(controller).run(FakeExecutor())
@@ -569,10 +552,9 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         def newContext(self):
             return AgentContext("sandbox-cli", captured["work"])
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation, onEvent=None,
-        ):
+        def run(self, context, message):
+            environment = context.environment()
+            invocationId = environment["OPENLIBR_INVOCATION_ID"]
             config = configForPolicy(captured["policy"], workspace=captured["work"])
             try:
                 manager = ExecutionEnvironment(config, EnvironmentRequirements(
@@ -582,7 +564,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                 pytest.skip(str(error))
             process = ProcessRunner()
 
-            with manager.open(invocationId) as scope:
+            with manager.open() as scope:
                 def cli(*args):
                     execution = process.run(
                         [sys.executable, "-m", "openlibr", *args],
@@ -654,10 +636,7 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
         def newContext(self):
             return AgentContext("failed", tmp_path / "work")
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation, onEvent=None,
-        ):
+        def run(self, context, message):
             return AgentResult("failed")
 
     def fakeCreateExecutor(configArg, *args, projectDirectory=None, environmentPolicy=None, **kwargs):
@@ -682,8 +661,7 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
     from dataclasses import replace
 
     from openlibr.agent import EnvironmentUnavailable
-    from openlibr.agent.harness.entry import OpenCodeHarness
-    from openlibr.pipeline import createExecutor
+    from openlibr.pipeline import _harnessConfig, createExecutor
 
     config = Config.load(tmp_path / "config.json")
     config.update({
@@ -714,32 +692,25 @@ def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path
         expected = {"executable": str(executable)}
     work = tmp_path / "work"
     work.mkdir()
-    policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
-    try:
-        agent = createExecutor(
-            config, projectDirectory=work, overrides={"model": "fake/model"},
-            environmentPolicy=policy,
-        )
-        options = agent.cfg.harness.options
-        group = agent.cfg.harness
-        harness = OpenCodeHarness(agent.cfg)
-    except EnvironmentUnavailable as error:
-        pytest.skip(str(error))
-    assert agent.cfg.paths.workspace == work.resolve()
-    assert agent.cfg.exec.protected_roots == (library.resolve(),)
+    harness, _model = _harnessConfig(
+        config, "opencode", {"model": "fake/model"}, {},
+    )
     for name, value in expected.items():
         if name == "config_file":
-            assert group.config_file == Path(value)
+            assert harness.config_file == Path(value)
         elif name == "executable":
-            assert group.executable == value
+            assert harness.executable == value
         else:
-            assert options[name] == value
-    context = AgentContext("protected-opencode", work)
-    harness.load(context)
-    context.appendUser("message")
-    harness.run(invocationId="invocation")
-    assert harness.status == "failed"
-    assert "protected root" in (harness.error or "")
+            assert harness.options[name] == value
+    policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
+    try:
+        with pytest.raises(ValueError, match="protected root"):
+            createExecutor(
+                config, projectDirectory=work, overrides={"model": "fake/model"},
+                environmentPolicy=policy,
+            )
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
 
 
 def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
@@ -762,12 +733,12 @@ def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with pytest.raises(ValueError, match="protected root"):
-        with manager.open("runtime"):
+        with manager.open():
             pass
     policy = replace(policy, runtime_paths=(), read_only_paths=(library,))
     manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     with pytest.raises(ValueError, match="protected root"):
-        with manager.open("requirement"):
+        with manager.open():
             pass
 
 
@@ -806,7 +777,7 @@ def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with pytest.raises(ValueError, match="protected root"):
-        with manager.open("preflight"):
+        with manager.open():
             pass
     if library_exists:
         assert {path.relative_to(library) for path in library.rglob("*")} == before
@@ -874,7 +845,7 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
-    with manager.open("default-paths"):
+    with manager.open():
         pass
 
 
@@ -950,7 +921,7 @@ for path in inputs:
 print(json.dumps({{"libraryExists": library.exists(), "contents": contents,
                   "readOnly": readOnly, "siblingExists": pathlib.Path({str(sibling)!r}).exists()}}))
 '''
-    with manager.open("sandbox-test") as scope:
+    with manager.open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", code], cwd=scope.workDirectory,
             environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
@@ -1312,15 +1283,8 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
 
 
 class NoChangeMergeExecutor(CliDrivingExecutor):
-    def run(
-        self, context, message, *, invocationId, requiredCapabilities,
-        environment, cancellation, onEvent=None,
-    ):
-        environment = self._begin(
-            context, message, invocationId=invocationId,
-            requiredCapabilities=requiredCapabilities,
-            environment=environment, cancellation=cancellation,
-        )
+    def run(self, context, message):
+        environment = self._begin(context, message)
         while True:
             fetched = subprocess.run(
                 [sys.executable, "-m", "openlibr", "task", "--get"],
@@ -1483,7 +1447,7 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
-    with manager.open("native-session"):
+    with manager.open():
         pass
 
 
@@ -1533,7 +1497,7 @@ paths = {{
 }}
 print(json.dumps({{name: pathlib.Path(path).exists() for name, path in paths.items()}}))
 '''
-    with manager.open("protected-host") as scope:
+    with manager.open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", code], cwd=scope.workDirectory,
             environment=scope.environment(), input="", timeout=10,
@@ -1592,7 +1556,7 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
-    with manager.open("native-config"):
+    with manager.open():
         pass
 
     parentManager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
@@ -1601,5 +1565,5 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
         statePaths={"database": config.getPath("opencodeDatabase")},
     ))
     with pytest.raises(ValueError, match="Declared resource"):
-        with parentManager.open("native-config-parent"):
+        with parentManager.open():
             pass

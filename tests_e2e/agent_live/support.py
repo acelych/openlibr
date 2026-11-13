@@ -227,15 +227,14 @@ def runRound(agent, context, message: str):
     watchdog.daemon = True
     watchdog.start()
     events: list[tuple[str, str]] = []
+    context.setCancellation(cancellation)
+    context.setObserver(lambda kind, content: events.append((kind, content)))
     try:
-        result = agent.run(
-            context,
-            message,
-            cancellation=cancellation,
-            onEvent=lambda kind, content: events.append((kind, content)),
-        )
+        result = agent.run(context, message)
     finally:
         watchdog.cancel()
+        context.setCancellation(None)
+        context.setObserver(None)
     if cancellation.is_set() and result.status != "succeeded":
         raise AssertionError(
             f"live round exceeded the {ROUND_TIMEOUT}s test watchdog; "

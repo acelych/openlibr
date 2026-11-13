@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+from threading import Event, Thread
 
 import pytest
 
@@ -72,7 +73,7 @@ def config(tmp_path, *, persistent=True, environment=None, **options):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
     executable = options.pop("executable", sys.executable)
-    config_file = options.pop("configFile", None)
+    config_file = options.pop("config_file", None)
     return AgentConfig(
         PathConfig(work, tmp_path / "adapter"),
         environment or {},
@@ -88,18 +89,16 @@ def groupConfig(tmp_path, *, model=None, options=None, **settings):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
     settings = dict(settings)
-    if "configFile" in settings:
-        settings["config_file"] = settings.pop("configFile")
     if "executable" not in settings:
         settings["executable"] = sys.executable
-    result = AgentConfig(
+    selected = modelConfig(model)
+    return AgentConfig(
         PathConfig(work, tmp_path / "adapter"),
         {},
         executionPolicy(tmp_path),
         HarnessConfig("opencode", options or {}, **settings),
+        model=selected,
     )
-    result.useModel(modelConfig(model))
-    return result
 
 
 def assembledOpenCodeConfig(tmp_path, monkeypatch, *, environment=None):
@@ -216,19 +215,13 @@ def test_assemble_config_keeps_an_explicit_config_file(tmp_path, monkeypatch):
     assert builder.harness.config_file() == explicit.resolve()
 
 
-def test_fixed_executable_and_config_file_win_over_legacy_options(tmp_path):
+def test_fixed_executable_and_config_file_drive_the_process(tmp_path):
     fixedFile = tmp_path / "fixed.jsonc"
     fixedFile.write_text("{}", encoding="utf-8")
-    legacyFile = tmp_path / "legacy.json"
-    legacyFile.write_text("{}", encoding="utf-8")
     instance = OpenCodeHarness(groupConfig(
         tmp_path,
-        options={
-            "executable": "/legacy/opencode",
-            "configFile": str(legacyFile),
-        },
         executable=sys.executable,
-        configFile=str(fixedFile),
+        config_file=str(fixedFile),
     ))
     runner = FakeRunner()
     runner.events = [{"type": "text", "part": {"text": "reply"}}]
@@ -240,6 +233,17 @@ def test_fixed_executable_and_config_file_win_over_legacy_options(tmp_path):
     main = runner.mainCalls[0]
     assert main["command"][0] == sys.executable
     assert main["environment"]["OPENCODE_CONFIG"] == str(fixedFile.resolve())
+
+
+def test_legacy_executable_and_config_file_options_are_rejected(tmp_path):
+    legacyFile = tmp_path / "legacy.json"
+    legacyFile.write_text("{}", encoding="utf-8")
+    for options in (
+        {"executable": "/legacy/opencode"},
+        {"configFile": str(legacyFile)},
+    ):
+        with pytest.raises(ValueError, match="Unknown opencode option"):
+            OpenCodeHarness(groupConfig(tmp_path, options=options))
 
 
 def test_gateway_overlay_injects_provider_and_removes_the_api_key(tmp_path):
@@ -264,6 +268,66 @@ def test_gateway_overlay_injects_provider_and_removes_the_api_key(tmp_path):
         "apiKey": "secret",
     }
     assert "TEST_API_KEY" not in environment
+
+
+def test_list_models_gateway_without_a_model_uses_the_native_catalog(tmp_path):
+    instance = OpenCodeHarness(groupConfig(
+        tmp_path,
+        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+    ))
+    runner = FakeRunner()
+    runner.mainResponse = ProcessExecution(
+        "exited", 0, stdout="vendor/model\n",
+    )
+    instance._runner = runner
+
+    models = instance.listModels()
+
+    assert [(model.provider, model.name) for model in models] == [
+        ("vendor", "model"),
+    ]
+    environment = runner.calls[0]["environment"]
+    assert "OPENCODE_CONFIG" not in environment
+    assert "OPENCODE_CONFIG_CONTENT" not in environment
+
+
+def test_list_models_gateway_with_a_model_applies_the_provider_overlay(tmp_path):
+    instance = OpenCodeHarness(groupConfig(
+        tmp_path,
+        model="vendor/model",
+        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+        environment={"TEST_API_KEY": "secret"},
+    ))
+    runner = FakeRunner()
+    runner.mainResponse = ProcessExecution(
+        "exited", 0, stdout="vendor/model\n",
+    )
+    instance._runner = runner
+
+    models = instance.listModels()
+
+    assert [(model.provider, model.name) for model in models] == [
+        ("vendor", "model"),
+    ]
+    environment = runner.calls[0]["environment"]
+    overlay = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
+    assert overlay["provider"]["vendor"]["options"] == {
+        "baseURL": "http://127.0.0.1:9/v1",
+        "apiKey": "secret",
+    }
+    assert "TEST_API_KEY" not in environment
+
+
+def test_list_models_gateway_with_a_model_requires_the_api_key(tmp_path):
+    instance = OpenCodeHarness(groupConfig(
+        tmp_path,
+        model="vendor/model",
+        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+    ))
+    instance._runner = FakeRunner()
+
+    with pytest.raises(RuntimeError, match="Missing API key"):
+        instance.listModels()
 
 
 def test_gateway_without_a_model_is_rejected(tmp_path):
@@ -302,9 +366,8 @@ def loadedContext(tmp_path, text="Context", session=None):
 
 
 def run(harness, context, message="message", **options):
-    harness.load(context)
     context.appendUser(message)
-    harness.run(invocationId="current", **options)
+    harness._runInContext(context, **options)
     return harness
 
 
@@ -321,7 +384,7 @@ def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
     file.write_text(content)
     database = tmp_path / "state" / "native.db"
     instance = OpenCodeHarness(config(
-        tmp_path, configFile=str(file), database=str(database),
+        tmp_path, config_file=str(file), database=str(database),
     ))
     runner = FakeRunner()
     instance._runner = runner
@@ -473,13 +536,12 @@ def test_permissions_use_the_engine_supported_v1_key(tmp_path, mode):
 def test_list_models_runs_a_bounded_scoped_models_command(tmp_path):
     configFile = tmp_path / "opencode.json"
     configFile.write_text("{}", encoding="utf-8")
-    instance = OpenCodeHarness(config(tmp_path, configFile=str(configFile)))
+    instance = OpenCodeHarness(config(tmp_path, config_file=str(configFile)))
     runner = FakeRunner()
     runner.mainResponse = ProcessExecution(
         "exited", 0,
         stdout=(
-            "vendor/model\nvendor2/name2\nvendor/model\nnot-a-model\n\n"
-            " /empty\nempty/\nvendor/model\n"
+            "vendor/model\nvendor2/name2\nvendor/model\n\n   \n"
         ),
     )
     instance._runner = runner
@@ -497,6 +559,54 @@ def test_list_models_runs_a_bounded_scoped_models_command(tmp_path):
     assert call["environment"]["OPENCODE_CONFIG"] == str(configFile.resolve())
     assert call["timeout"] == 10
     assert call["input"] == ""
+
+
+@pytest.mark.parametrize("line", ["not-a-model", " /empty", "empty/"])
+def test_list_models_rejects_malformed_entries(tmp_path, line):
+    instance = OpenCodeHarness(config(tmp_path))
+    runner = FakeRunner()
+    runner.mainResponse = ProcessExecution(
+        "exited", 0, stdout=f"vendor/model\n{line}\n",
+    )
+    instance._runner = runner
+
+    with pytest.raises(RuntimeError, match="malformed entry"):
+        instance.listModels()
+
+
+def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
+    instance = OpenCodeHarness(config(tmp_path))
+    runner = FakeRunner()
+    instance._runner = runner
+    started, release = Event(), Event()
+
+    def onMain(options):
+        started.set()
+        assert release.wait(5)
+
+    runner.onMain = onMain
+    errors = []
+
+    def execute():
+        try:
+            run(instance, loadedContext(tmp_path))
+        except BaseException as error:
+            errors.append(error)
+
+    thread = Thread(target=execute)
+    thread.start()
+    try:
+        assert started.wait(5)
+        with pytest.raises(
+            RuntimeError,
+            match="Cannot list models while the harness is running",
+        ):
+            instance.listModels()
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert errors == []
 
 
 @pytest.mark.parametrize(

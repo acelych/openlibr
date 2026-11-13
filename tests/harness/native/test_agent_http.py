@@ -4,16 +4,18 @@ import sys
 
 import pytest
 
+from openlibr.agent.utils import GatewayConfig
+
 from .support import completion, hostPolicy, nativeAgent, toolCall
 
 
 pytestmark = pytest.mark.integration
 
 
-def agentFor(tmp_path, server, **options):
+def agentFor(tmp_path, server, gateway=None, **options):
     return nativeAgent(
         tmp_path,
-        baseUrl=server.url,
+        gateway=gateway or GatewayConfig(server.url),
         policy=hostPolicy(tmp_path),
         **options,
     )
@@ -110,7 +112,9 @@ def test_observer_failure_keeps_real_text_and_stops_the_run(
     def fail(kind, content):
         raise ValueError("observer failed")
 
-    result = agent.run(agent.newContext(), "task", onEvent=fail)
+    context = agent.newContext()
+    context.setObserver(fail)
+    result = agent.run(context, "task")
     assert result.status == "failed"
     assert result.text == "real answer"
     assert "observer failed" in result.error
@@ -124,9 +128,8 @@ def test_http_error_body_and_authorization_do_not_leak(tmp_path, modelServer):
     server = modelServer(respond)
     agent = nativeAgent(
         tmp_path,
-        baseUrl=server.url,
+        gateway=GatewayConfig(server.url, "NATIVE_TEST_KEY"),
         policy=hostPolicy(tmp_path),
-        apiKeyEnv="NATIVE_TEST_KEY",
         environment={"NATIVE_TEST_KEY": "sk-super-secret"},
         requestTimeout=10,
     )

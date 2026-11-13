@@ -2,26 +2,36 @@
 
 from pathlib import Path
 import shutil
-import sys
 
 import pytest
 
-from openlibr.agent import Agent, EnvironmentPolicy, PathBinding
+from openlibr.agent import Agent, EnvironmentPolicy, ModelConfig, PathBinding
+from openlibr.agent.harness.native import NativeHarness
 from openlibr import Config
 from openlibr.pipeline import (
     _protectedResources, createExecutor, createWorkflowExecutor,
-    environmentPolicyFromConfig, openCodeNativePaths,
+    environmentPolicyFromConfig, listHarnessModels, openCodeNativePaths,
 )
 
 
 pytestmark = pytest.mark.integration
 
 
+def fakeOpenCode(tmp_path, models=("vendor/model", "override/model")):
+    script = tmp_path / "fake-opencode"
+    script.write_text(
+        "#!/bin/sh\nprintf '%s\\n' " + " ".join(models) + "\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
 def hostConfig(tmp_path):
     config = Config.load(tmp_path / "config.json")
     config.update({
         "executionEnvironment": {"mode": "host"},
-        "harnesses": {"opencode": {"executable": sys.executable}},
+        "harnesses": {"opencode": {"executable": str(fakeOpenCode(tmp_path))}},
     })
     return config
 
@@ -64,7 +74,7 @@ def test_create_executor_returns_the_configured_agent(tmp_path):
     }
     assert (cfg.model().provider, cfg.model().name) == ("vendor", "model")
     assert agent.model() == cfg.model()
-    assert cfg.harness.executable == sys.executable
+    assert cfg.harness.executable == str(tmp_path / "fake-opencode")
     assert cfg.harness.config_file is None
     options = cfg.harness.options
     assert options["database"] == str(
@@ -72,6 +82,50 @@ def test_create_executor_returns_the_configured_agent(tmp_path):
     )
     assert options["alwaysOnFile"] is None
     assert options["promptMode"] == "append"
+
+
+def test_opencode_gateway_construction_discovers_the_native_catalog(tmp_path):
+    config = hostConfig(tmp_path)
+    config.update({
+        "harnesses": {"opencode": {
+            "executable": str(fakeOpenCode(tmp_path)),
+            "gateway": {"base_url": "http://127.0.0.1:9/v1"},
+            "model": "vendor/model",
+        }},
+    })
+
+    agent = createExecutor(config)
+
+    assert agent.cfg.harness.gateway.base_url == "http://127.0.0.1:9/v1"
+    assert agent.cfg.harness.config_file is None
+    assert agent.model() == ModelConfig("vendor", "model")
+
+
+def test_opencode_gateway_model_must_be_in_the_construction_catalog(tmp_path):
+    config = hostConfig(tmp_path)
+    config.update({
+        "harnesses": {"opencode": {
+            "executable": str(fakeOpenCode(tmp_path)),
+            "gateway": {"base_url": "http://127.0.0.1:9/v1"},
+            "model": "missing/model",
+        }},
+    })
+
+    with pytest.raises(ValueError, match="discovered"):
+        createExecutor(config)
+
+
+def test_model_without_provider_does_not_fall_back_by_name(tmp_path):
+    config = hostConfig(tmp_path)
+    config.update({
+        "harnesses": {"opencode": {
+            "executable": str(fakeOpenCode(tmp_path)),
+            "model": "model",
+        }},
+    })
+
+    with pytest.raises(ValueError, match="provider/name"):
+        createExecutor(config)
 
 
 def test_workspace_priority_project_override_config_and_cwd(tmp_path, monkeypatch):
@@ -114,7 +168,7 @@ def test_opencode_paths_executable_and_model_reach_the_harness_group(tmp_path):
             "opencodeAlwaysOn": "context/AGENTS.md",
         },
         "harnesses": {"opencode": {
-            "executable": sys.executable,
+            "executable": str(fakeOpenCode(tmp_path)),
             "model": "vendor/model",
         }},
     })
@@ -123,7 +177,7 @@ def test_opencode_paths_executable_and_model_reach_the_harness_group(tmp_path):
     options = cfg.harness.options
 
     assert cfg.harness.config_file == native.resolve()
-    assert cfg.harness.executable == sys.executable
+    assert cfg.harness.executable == str(tmp_path / "fake-opencode")
     assert (cfg.model().provider, cfg.model().name) == ("vendor", "model")
     assert options["database"] == str((tmp_path / "state" / "native.db").resolve())
     assert options["alwaysOnFile"] == str(
@@ -144,7 +198,7 @@ def test_only_the_selected_product_reaches_the_agent(tmp_path):
             "opencode": {"model": "opencode/original"},
             "native": {
                 "model": "native/original",
-                "baseUrl": "http://127.0.0.1:9/v1",
+                "gateway": {"base_url": "http://127.0.0.1:9/v1"},
                 "allowedTools": [],
             },
         },
@@ -165,13 +219,19 @@ def test_only_the_selected_product_reaches_the_agent(tmp_path):
     assert config.getHarnessSettings("opencode")["model"] == "opencode/original"
 
 
-def test_native_harness_can_be_selected_as_the_single_product(tmp_path):
+def test_native_harness_can_be_selected_as_the_single_product(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(
+        NativeHarness, "listModels",
+        lambda self: [ModelConfig("native", "model")],
+    )
     config = hostConfig(tmp_path)
     config.update({
         "defaultHarness": "native",
         "harnesses": {"native": {
-            "model": "native/model",
-            "baseUrl": "http://127.0.0.1:9/v1",
+            "model": "model",
+            "gateway": {"base_url": "http://127.0.0.1:9/v1"},
         }},
     })
 
@@ -180,8 +240,67 @@ def test_native_harness_can_be_selected_as_the_single_product(tmp_path):
     assert cfg.harness.name == "native"
     assert (cfg.model().provider, cfg.model().name) == ("native", "model")
     assert cfg.harness.gateway.base_url == "http://127.0.0.1:9/v1"
-    assert "baseUrl" not in cfg.harness.options
+    assert "gateway" not in cfg.harness.options
     assert "opencode" not in str(cfg.toDocument())
+
+
+def test_native_legacy_base_url_is_not_a_gateway(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        NativeHarness, "listModels",
+        lambda self: [ModelConfig("native", "model")],
+    )
+    config = hostConfig(tmp_path)
+    config.update({
+        "defaultHarness": "native",
+        "harnesses": {"native": {
+            "model": "model",
+            "baseUrl": "http://127.0.0.1:9/v1",
+        }},
+    })
+
+    with pytest.raises(ValueError, match="Unknown native option"):
+        createExecutor(config)
+
+
+def test_list_harness_models_uses_the_harness_catalog(tmp_path):
+    config = hostConfig(tmp_path)
+
+    models = listHarnessModels(config, "opencode")
+
+    assert [(model.provider, model.name) for model in models] == [
+        ("vendor", "model"), ("override", "model"),
+    ]
+
+
+def test_list_harness_models_fails_closed_on_malformed_output(tmp_path):
+    config = hostConfig(tmp_path)
+    config.update({
+        "harnesses": {"opencode": {
+            "executable": str(fakeOpenCode(tmp_path, ("not-a-model",))),
+        }},
+    })
+
+    with pytest.raises(RuntimeError, match="malformed entry"):
+        listHarnessModels(config, "opencode")
+
+
+def test_list_harness_models_uses_the_configured_native_catalog(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        NativeHarness, "listModels",
+        lambda self: [ModelConfig("native", "local/model")],
+    )
+    config = hostConfig(tmp_path)
+    config.update({
+        "defaultHarness": "native",
+        "harnesses": {"native": {
+            "model": "local/model",
+            "gateway": {"base_url": "http://127.0.0.1:9/v1"},
+        }},
+    })
+
+    assert listHarnessModels(config, "native") == [
+        ModelConfig("native", "local/model"),
+    ]
 
 
 def test_unknown_option_is_rejected_by_harness_construction(tmp_path):
@@ -326,7 +445,7 @@ def test_workflow_executor_protects_the_adapter_with_a_read_only_policy(tmp_path
     config = Config.load(tmp_path / "config.json")
     config.update({
         "harnesses": {"opencode": {
-            "executable": sys.executable,
+            "executable": str(fakeOpenCode(tmp_path)),
             "model": "vendor/model",
         }},
     })
@@ -361,3 +480,12 @@ def test_workflow_materials_cannot_overlap_the_artifact_directory(tmp_path):
         createWorkflowExecutor(
             config, tmp_path / "work", materialPaths=(tmp_path,),
         )
+
+
+def test_gateway_objects_reject_camel_case_legacy_keys():
+    from openlibr.pipeline import gatewayValue
+
+    with pytest.raises(ValueError, match="Unknown gateway keys"):
+        gatewayValue({"base_url": "http://example.test/v1", "baseUrl": "http://old.test/v1"})
+    with pytest.raises(ValueError, match="Unknown gateway keys"):
+        gatewayValue({"base_url": "http://example.test/v1", "apiKeyEnv": "KEY"})

@@ -12,6 +12,7 @@ from openlibr.agent import (
     AgentContext,
     AgentResult,
     Harness,
+    ModelConfig,
 )
 from openlibr.agent.exec.environment import EnvironmentRequirements
 from openlibr.agent.utils.context import ResourceRef
@@ -39,9 +40,12 @@ class ExecEchoHarness(Harness):
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
-    def supports(self, feature: str) -> bool:
+    def listModels(self):
+        return [ModelConfig("exec", "echo")]
+
+    def _supports(self, feature: str) -> bool:
         self.seenFeatures.append(feature)
-        return super().supports(feature)
+        return super()._supports(feature)
 
     def _executeNative(self) -> None:
         serialized = self._serializer.serialize(self._context)
@@ -71,6 +75,9 @@ class ExecBlockHarness(Harness):
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
+    def listModels(self):
+        return [ModelConfig("exec", "block")]
+
     def _executeNative(self) -> None:
         serialized = self._serializer.serialize(self._context)
         ExecBlockHarness.observations.append({"message": serialized.message})
@@ -91,6 +98,9 @@ class ExecBrokenHarness(Harness):
     def __init__(self, config: AgentConfig) -> None:
         super().__init__(config)
         raise RuntimeError("candidate harness unavailable")
+
+    def listModels(self):
+        raise NotImplementedError("candidate harness unavailable")
 
     def _executeNative(self) -> None:
         raise RuntimeError("candidate harness unavailable")
@@ -126,13 +136,9 @@ def test_run_returns_a_minimal_result_and_observes_the_request(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     context = agent.newContext()
 
-    result = agent.run(
-        context,
-        "hello",
-        invocationId="inv-1",
-        requiredCapabilities=["nativeTools"],
-        environment={"EXEC_TOKEN": "secret"},
-    )
+    context.setRequiredCapabilities(["nativeTools"])
+    context.setEnvironment({"EXEC_TOKEN": "secret"})
+    result = agent.run(context, "hello")
 
     assert isinstance(result, AgentResult)
     assert result.status == "succeeded"
@@ -140,7 +146,7 @@ def test_run_returns_a_minimal_result_and_observes_the_request(tmp_path):
     assert result.error is None
     assert result.artifacts == {}
     assert result.complete is True
-    assert not hasattr(result, "invocationId")
+    assert result.turns == 1
 
     observation = ExecEchoHarness.observations[-1]
     assert observation["context"] is context
@@ -152,6 +158,10 @@ def test_run_returns_a_minimal_result_and_observes_the_request(tmp_path):
     assert len(entries) == 1
     assert entries[0]["role"] == "user"
     assert entries[0]["content"] == {"type": "text", "text": "hello"}
+    serialized = str(context.toDocument())
+    assert "EXEC_TOKEN" not in serialized
+    assert "secret" not in serialized
+    assert "nativeTools" not in serialized
 
 
 def test_each_run_appends_a_new_user_turn(tmp_path):
@@ -221,12 +231,10 @@ def test_invalid_inputs_fail_before_the_harness_or_context_changes(tmp_path):
 
     with pytest.raises(ValueError, match="nonempty message"):
         agent.run(context, "   ")
-    with pytest.raises(ValueError, match="invocationId"):
-        agent.run(context, "hello", invocationId="")
     with pytest.raises(ValueError, match="requiredCapabilities"):
-        agent.run(context, "hello", requiredCapabilities=[""])
+        context.setRequiredCapabilities([""])
     with pytest.raises(TypeError, match="environment"):
-        agent.run(context, "hello", environment="EXEC=1")
+        context.setEnvironment("EXEC=1")
 
     assert ExecEchoHarness.observations == []
     assert context.toDocument()["body"]["entries"] == []
@@ -318,7 +326,7 @@ def test_derived_builder_switches_harness_and_keeps_context_usable(tmp_path):
     assert other.cfg is not oldCfg
     assert oldCfg.harness.name == "exec-echo"
     assert other.cfg.harness.name == "exec-block"
-    assert agent.cfg is oldCfg
+    assert agent.cfg.harness.name == oldCfg.harness.name
     assert agent._harness is firstHarness
     assert other.run(context, "second").text == "second"
     assert other._harness.name == "exec-block"
@@ -346,7 +354,7 @@ def test_failed_new_agent_construction_leaves_the_old_agent_usable(tmp_path):
     with pytest.raises(RuntimeError, match="candidate harness unavailable"):
         Agent(AgentConfigBuilder(makeConfig(tmp_path, "exec-broken")))
 
-    assert agent.cfg is oldCfg
+    assert agent.cfg.harness.name == oldCfg.harness.name
     assert agent.cfg.harness.name == "exec-echo"
     assert agent._harness is oldHarness
     assert agent.run(context, "after").text == "after"

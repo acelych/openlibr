@@ -9,7 +9,7 @@ import pytest
 
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, ModelConfig
+from openlibr.agent.utils import AgentContext, GatewayConfig, ModelConfig
 
 from .support import nativeConfig
 
@@ -38,20 +38,19 @@ pytestmark = pytest.mark.unit
 
 def test_config_schema_is_the_closed_native_option_set():
     assert NativeHarness.configSchema() == (
-        "baseUrl", "apiKeyEnv", "requestTimeout", "allowedTools",
+        "requestTimeout", "allowedTools",
     )
 
 
-def test_base_url_is_required_but_a_missing_model_fails_the_run(tmp_path):
+def test_gateway_is_required_but_a_missing_model_fails_the_run(tmp_path):
     harness = NativeHarness(nativeConfig(tmp_path, model=None))
     context = AgentContext("no-model", tmp_path / "work")
-    harness.load(context)
     context.appendUser("task")
-    harness.run(invocationId="no-model")
+    harness._runInContext(context)
     assert harness.status == "failed"
     assert "Native harness requires a model" in harness.error
-    with pytest.raises(ValueError, match="baseUrl"):
-        NativeHarness(nativeConfig(tmp_path, baseUrl=None))
+    with pytest.raises(ValueError, match="requires a gateway"):
+        NativeHarness(nativeConfig(tmp_path, defaults=False))
 
 
 @pytest.mark.parametrize("reasoning", ["", "   ", 5, ["high"]])
@@ -66,7 +65,9 @@ def test_endpoint_appends_one_completion_path(tmp_path):
         "http://127.0.0.1:1/",
         "http://127.0.0.1:1/v1/",
     ):
-        harness = NativeHarness(nativeConfig(tmp_path, baseUrl=base))
+        harness = NativeHarness(nativeConfig(
+            tmp_path, gateway=GatewayConfig(base),
+        ))
         assert harness._endpoint.endswith("/chat/completions")
         assert "/v1/v1" not in harness._endpoint
 
@@ -107,21 +108,40 @@ def test_non_executable_custom_interpreter_is_reported(tmp_path):
         NativeHarness(nativeConfig(tmp_path, executable=str(executable)))
 
 
-def test_config_file_merges_options_and_explicit_values_take_precedence(
+def test_public_executable_validation_matches_construction(tmp_path):
+    missing = tmp_path / "missing-python"
+    with pytest.raises(FileNotFoundError):
+        NativeHarness.resolveExecutable(str(missing))
+
+    nonExecutable = executableFile(tmp_path, executable=False)
+    with pytest.raises(PermissionError):
+        NativeHarness.validateExecutable(str(nonExecutable))
+
+    broken = tmp_path / "broken-python"
+    broken.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    broken.chmod(0o755)
+    with pytest.raises(RuntimeError, match="exited with code"):
+        NativeHarness.validateExecutable(str(broken))
+
+
+def test_config_file_merges_residual_options_and_explicit_values_win(
     tmp_path,
 ):
     path = configFile(tmp_path, {
-        "baseUrl": "http://config.example/v1",
-        "apiKeyEnv": "CONFIG_KEY",
         "requestTimeout": 9,
         "allowedTools": ["run_command"],
     })
 
     configured = NativeHarness(nativeConfig(
-        tmp_path, config_file=path, defaults=False,
+        tmp_path,
+        config_file=path,
+        defaults=False,
+        gateway=GatewayConfig(
+            "http://gateway.example/v1", "GATEWAY_KEY",
+        ),
     ))
-    assert configured._baseUrl == "http://config.example/v1"
-    assert configured._apiKeyEnv == "CONFIG_KEY"
+    assert configured._baseUrl == "http://gateway.example/v1"
+    assert configured._apiKeyEnv == "GATEWAY_KEY"
     assert configured._requestTimeout == 9.0
     assert configured._allowedTools == ("run_command",)
 
@@ -129,8 +149,9 @@ def test_config_file_merges_options_and_explicit_values_take_precedence(
         tmp_path,
         config_file=path,
         defaults=False,
-        baseUrl="http://gateway.example/v1",
-        apiKeyEnv="GATEWAY_KEY",
+        gateway=GatewayConfig(
+            "http://gateway.example/v1", "GATEWAY_KEY",
+        ),
         requestTimeout=7,
         allowedTools=[],
     ))
@@ -140,10 +161,21 @@ def test_config_file_merges_options_and_explicit_values_take_precedence(
     assert overridden._allowedTools == ()
 
 
+def test_config_file_rejects_legacy_gateway_options(tmp_path):
+    for name in ("baseUrl", "apiKeyEnv"):
+        path = configFile(tmp_path, {name: "legacy"})
+        with pytest.raises(ValueError, match="Unknown native option"):
+            NativeHarness(nativeConfig(
+                tmp_path, config_file=path, defaults=False,
+                gateway=GatewayConfig("http://gateway.example/v1"),
+            ))
+
+
 def test_config_file_is_a_declared_read_only_resource(tmp_path):
-    path = configFile(tmp_path, {"baseUrl": "http://config.example/v1"})
+    path = configFile(tmp_path, {"requestTimeout": 3})
     harness = NativeHarness(nativeConfig(
         tmp_path, config_file=path, defaults=False,
+        gateway=GatewayConfig("http://gateway.example/v1"),
     ))
     declared = set(harness._requirements().readOnlyPaths)
     assert path in declared
@@ -177,6 +209,17 @@ def test_config_file_rejects_unknown_native_options(tmp_path):
         NativeHarness(nativeConfig(tmp_path, config_file=path))
 
 
+def test_public_config_file_validation_matches_construction(tmp_path):
+    invalid = configFile(tmp_path, {"requestTimeout": -1})
+    with pytest.raises(ValueError, match="requestTimeout"):
+        NativeHarness.validateConfigFile(invalid, {})
+
+    valid = configFile(tmp_path, {"requestTimeout": 9})
+    NativeHarness.validateConfigFile(valid, {"requestTimeout": 7})
+    with pytest.raises(ValueError, match="Unknown native option"):
+        NativeHarness.validateConfigFile(valid, {"unknownOption": True})
+
+
 def test_only_the_expected_native_python_resources_are_declared(tmp_path):
     harness = NativeHarness(nativeConfig(tmp_path))
     declared = set(harness._requirements().readOnlyPaths)
@@ -184,7 +227,7 @@ def test_only_the_expected_native_python_resources_are_declared(tmp_path):
     assert Path(sys.executable).resolve() in declared
     assert Path(sysconfig.get_path("stdlib")) in declared
     assert Path(sys.prefix) / "lib" not in declared
-    assert NativeHarness._transport.resolve() in {
+    assert NativeHarness.transportPath().resolve() in {
         path.resolve() for path in declared
     }
 
@@ -193,7 +236,9 @@ def test_missing_transport_resource_is_reported_at_construction(
     tmp_path, monkeypatch,
 ):
     missing = tmp_path / "missing-transport.py"
-    monkeypatch.setattr(NativeHarness, "_transport", missing)
+    monkeypatch.setattr(
+        NativeHarness, "transportPath", classmethod(lambda cls: missing),
+    )
     with pytest.raises(FileNotFoundError, match="transport resource is missing"):
         NativeHarness(nativeConfig(tmp_path))
 

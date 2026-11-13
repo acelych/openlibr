@@ -5,7 +5,7 @@ from threading import Thread
 import pytest
 
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext
+from openlibr.agent.utils import AgentContext, GatewayConfig
 
 from .support import completion, nativeConfig
 
@@ -40,20 +40,18 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, baseUrl=server.url + "/v1",
+        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
     ))
     context = AgentContext("context", tmp_path / "work")
     context.setAlwaysOnText("old system")
 
-    harness.load(context)
     context.appendUser("first question")
-    harness.run(invocationId="first")
+    harness._runInContext(context)
     assert harness.succeeded and harness.text == "first answer"
 
     context.setAlwaysOnText("new system")
-    harness.load(context)
     context.appendUser("second question")
-    harness.run(invocationId="second")
+    harness._runInContext(context)
     assert harness.succeeded and harness.text == "second answer"
     assert server.requests[1]["body"]["messages"] == [
         {"role": "system", "content": "new system"},
@@ -64,9 +62,8 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
 
     other = AgentContext("other", tmp_path / "work")
     other.setAlwaysOnText("other system")
-    harness.load(other)
     other.appendUser("third question")
-    harness.run(invocationId="third")
+    harness._runInContext(other)
     assert harness.succeeded and harness.text == "third answer"
     assert server.requests[2]["body"]["messages"] == [
         {"role": "system", "content": "other system"},
@@ -82,16 +79,15 @@ def test_after_turn_rules_apply_after_a_successful_native_run(
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, baseUrl=server.url + "/v1",
+        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
     ))
     context = AgentContext("context", tmp_path / "work")
     context.appendUser("old question")
     context.appendAssistant("old answer")
     context.onEachTurn().turns().last(1).keep()
 
-    harness.load(context)
     context.appendUser("new question")
-    harness.run(invocationId="retain")
+    harness._runInContext(context)
 
     assert harness.succeeded and harness.text == "answer"
     assert len(context.turns()) == 1
@@ -107,16 +103,15 @@ def test_a_context_cannot_be_run_twice_concurrently(tmp_path, modelServer):
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, baseUrl=server.url + "/v1",
+        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
     ))
     context = AgentContext("context", tmp_path / "work")
-    harness.load(context)
     context.appendUser("first")
     errors = []
 
     def run():
         try:
-            harness.run(invocationId="first")
+            harness._runInContext(context)
         except BaseException as error:
             errors.append(error)
 
@@ -125,7 +120,7 @@ def test_a_context_cannot_be_run_twice_concurrently(tmp_path, modelServer):
     try:
         assert server.received.wait(5)
         with pytest.raises(RuntimeError, match="already running"):
-            harness.run(invocationId="second")
+            harness._runInContext(context)
     finally:
         server.release.set()
         thread.join(5)

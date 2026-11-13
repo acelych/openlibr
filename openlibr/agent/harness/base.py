@@ -6,7 +6,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from threading import Event, Lock
-from typing import final
 
 from ..exec.environment import (
     EnvironmentRequirements,
@@ -24,13 +23,14 @@ from .serializer import ContextSerializer
 
 
 class Harness(ABC):
-    """Configuration, context loading and one serial run at a time."""
+    """Configuration, context holding and one serial run at a time."""
 
     name: str = ""
     features: tuple[str, ...] = ()
     contextStages: tuple[str, ...] = ("beforeRequest",)
     _registry: dict[str, type["Harness"]] = {}
     _entryLoaded = False
+    _entryError: BaseException | None = None
     _knownFeatures = frozenset({
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment", "loopback",
@@ -38,7 +38,9 @@ class Harness(ABC):
     _terminalStates = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
 
     _lifecycleMethods = (
-        "run", "load", "eject", "_executeWithScope", "tokenUsage",
+        "_runInContext", "_runLocked", "_startRun",
+        "_validateContext", "_validateRunArguments", "_executeWithScope",
+        "tokenUsage",
     )
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -58,10 +60,21 @@ class Harness(ABC):
         Harness._registry[name] = cls
 
     @classmethod
-    def resolve(cls, name: str) -> type["Harness"]:
-        if not cls._entryLoaded:
-            cls._entryLoaded = True
+    def _loadEntry(cls) -> None:
+        if cls._entryLoaded:
+            return
+        if cls._entryError is not None:
+            raise cls._entryError
+        try:
             from . import entry  # noqa: F401
+        except BaseException as error:
+            cls._entryError = error
+            raise
+        cls._entryLoaded = True
+
+    @classmethod
+    def resolve(cls, name: str) -> type["Harness"]:
+        cls._loadEntry()
         try:
             return cls._registry[name]
         except KeyError as error:
@@ -69,6 +82,7 @@ class Harness(ABC):
 
     @classmethod
     def names(cls) -> tuple[str, ...]:
+        cls._loadEntry()
         return tuple(cls._registry)
 
     @classmethod
@@ -96,28 +110,19 @@ class Harness(ABC):
         self._execution = ExecutionEnvironment(config, requirements)
         self._serializer = self._createSerializer()
         self._runLock = Lock()
-        self._running = False
-        self._cancelSignal = Event()
         self._externalCancellation = None
         self._onEvent = None
         self._variables: dict[str, str] = {}
         self._runEnvironment = None
         self._context: AgentContext | None = None
-        self._invocationId = ""
         self._status = "created"
         self._text = ""
         self._error: str | None = None
-        self._stderr = ""
-        self._returncode: int | None = None
         self._artifacts: dict[str, Path] = {}
 
     @property
     def cfg(self) -> AgentConfig:
         return self._cfg
-
-    @property
-    def group(self) -> HarnessConfig:
-        return self._cfg.harness
 
     def _environment(self) -> dict[str, str]:
         return {**self._cfg.environment, **self._cfg.harness.environment}
@@ -125,10 +130,6 @@ class Harness(ABC):
     @property
     def status(self) -> str:
         return self._status
-
-    @property
-    def invocationId(self) -> str:
-        return self._invocationId
 
     @property
     def succeeded(self) -> bool:
@@ -143,18 +144,10 @@ class Harness(ABC):
         return self._error
 
     @property
-    def stderr(self) -> str:
-        return self._stderr
-
-    @property
-    def returncode(self) -> int | None:
-        return self._returncode
-
-    @property
     def artifacts(self) -> dict[str, Path]:
         return dict(self._artifacts)
 
-    def supports(self, feature: str) -> bool:
+    def _supports(self, feature: str) -> bool:
         if feature not in self._knownFeatures:
             raise ValueError(f"Unknown harness feature: {feature}")
         policy = self._cfg.exec
@@ -164,49 +157,27 @@ class Harness(ABC):
             return False
         return feature in self.features
 
-    def cancel(self) -> None:
-        self._cancelSignal.set()
+    def _validateContext(self, context: AgentContext) -> None:
+        if not isinstance(context, AgentContext):
+            raise TypeError("Harness context must be an AgentContext")
+        context.validate()
+        unsupported = [
+            stage for stage in context.requiredStages()
+            if stage not in self.contextStages
+        ]
+        if unsupported:
+            raise ValueError(
+                f"Harness {self.name} does not support context stage: "
+                f"{unsupported[0]}"
+            )
 
-    def load(self, context: AgentContext) -> None:
-        if not self._runLock.acquire(blocking=False):
-            raise RuntimeError("Cannot load a context while the harness is running")
-        try:
-            if not isinstance(context, AgentContext):
-                raise TypeError("Harness context must be an AgentContext")
-            context.validate()
-            unsupported = [
-                stage for stage in context.requiredStages()
-                if stage not in self.contextStages
-            ]
-            if unsupported:
-                raise ValueError(
-                    f"Harness {self.name} does not support context stage: "
-                    f"{unsupported[0]}"
-                )
-            self._context = context
-        finally:
-            self._runLock.release()
-
-    def eject(self) -> None:
-        if not self._runLock.acquire(blocking=False):
-            raise RuntimeError("Cannot eject a context while the harness is running")
-        try:
-            self._context = None
-        finally:
-            self._runLock.release()
-
-    @final
-    def run(
-        self, *, invocationId: str,
-        cancellation: Event | None = None,
-        environment: Mapping[str, str] | None = None,
-        requiredFeatures: Collection[str] = (),
-        onEvent: Callable[[str, str], None] | None = None,
-    ) -> None:
-        if self._context is None:
-            raise RuntimeError("Harness requires a loaded context before running")
-        if not isinstance(invocationId, str) or not invocationId:
-            raise ValueError("An invocation id is required")
+    def _validateRunArguments(
+        self,
+        cancellation: Event | None,
+        environment: Mapping[str, str] | None,
+        requiredFeatures: Collection[str],
+        onEvent: Callable[[str, str], None] | None,
+    ) -> dict[str, str]:
         if cancellation is not None and not isinstance(cancellation, Event):
             raise TypeError("cancellation must be a threading.Event")
         if isinstance(requiredFeatures, str):
@@ -219,77 +190,120 @@ class Harness(ABC):
             for key, value in variables.items()
         ):
             raise ValueError("Environment must map strings to strings")
+        return variables
+
+    def _failAttempt(self, error: BaseException) -> None:
+        self._status = "failed"
+        self._error = f"{type(error).__name__}: {error}"
+        self._text = ""
+        self._artifacts = {}
+
+    def _runInContext(
+        self, context: AgentContext, *,
+        cancellation: Event | None = None,
+        environment: Mapping[str, str] | None = None,
+        requiredFeatures: Collection[str] = (),
+        onEvent: Callable[[str, str], None] | None = None,
+    ) -> None:
+        try:
+            variables = self._validateRunArguments(
+                cancellation, environment, requiredFeatures, onEvent,
+            )
+        except BaseException as error:
+            self._failAttempt(error)
+            raise
         if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Harness is already running")
-        self._running = True
         try:
-            self._startRun(invocationId, variables, cancellation, onEvent)
-            required = set(requiredFeatures)
-            for feature in required:
-                self.supports(feature)
-            body = self._context._body
-            if (
-                any(
-                    entry.section == "alwaysOn"
-                    for entry in body.entries()
-                )
-                or body.eachTurnEntries()
-            ):
-                required.add("alwaysOn")
-            if self._context.productSessionID is not None:
-                required.add("sessionResume")
-            if cancellation is not None:
-                required.add("cancellation")
-            if onEvent is not None:
-                required.add("streaming")
-            if self._cfg.exec.mode == "sandbox":
-                required.add("scopedEnvironment")
-            if self._cancelled():
-                self._status = "cancelled"
-                return
-            missing = sorted(
-                feature for feature in required if not self.supports(feature)
+            try:
+                self._validateContext(context)
+            except BaseException as error:
+                self._failAttempt(error)
+                raise
+            self._context = context
+            self._runLocked(
+                variables, cancellation, requiredFeatures, onEvent,
             )
-            if missing:
-                self._status = "unsupported"
-                self._error = "Unsupported features: " + ", ".join(missing)
-                return
-            self._executeWithScope()
-            if self.succeeded and "afterTurn" in self.contextStages:
-                try:
-                    self._context.applyAfterTurn()
-                except Exception as error:
-                    self._status = "failed"
-                    prefix = f"{self._error}; " if self._error else ""
-                    self._error = f"{prefix}{type(error).__name__}: {error}"
+        finally:
+            self._runLock.release()
+
+    def _runLocked(
+        self, variables: dict[str, str],
+        cancellation: Event | None,
+        requiredFeatures: Collection[str],
+        onEvent: Callable[[str, str], None] | None,
+    ) -> None:
+        try:
+            try:
+                if self._context is None:
+                    raise RuntimeError(
+                        "Harness requires a loaded context before running"
+                    )
+                self._startRun(variables, cancellation, onEvent)
+                required = set(requiredFeatures)
+                for feature in required:
+                    self._supports(feature)
+                body = self._context._body
+                if (
+                    any(
+                        entry.section == "alwaysOn"
+                        for entry in body.entries()
+                    )
+                    or body.eachTurnEntries()
+                ):
+                    required.add("alwaysOn")
+                if self._context.productSessionID is not None:
+                    required.add("sessionResume")
+                if cancellation is not None:
+                    required.add("cancellation")
+                if onEvent is not None:
+                    required.add("streaming")
+                if self._cfg.exec.mode == "sandbox":
+                    required.add("scopedEnvironment")
+                if self._cancelled():
+                    self._status = "cancelled"
+                    return
+                missing = sorted(
+                    feature for feature in required if not self._supports(feature)
+                )
+                if missing:
+                    self._status = "unsupported"
+                    self._error = "Unsupported features: " + ", ".join(missing)
+                    return
+                self._executeWithScope()
+                if self.succeeded and "afterTurn" in self.contextStages:
+                    try:
+                        self._context.applyAfterTurn()
+                    except Exception as error:
+                        self._status = "failed"
+                        prefix = f"{self._error}; " if self._error else ""
+                        self._error = f"{prefix}{type(error).__name__}: {error}"
+            except BaseException as error:
+                self._status = "failed"
+                self._error = f"{type(error).__name__}: {error}"
+                raise
         finally:
             self._runEnvironment = None
             self._externalCancellation = None
             self._onEvent = None
             self._variables = {}
-            self._running = False
-            self._runLock.release()
 
     def _startRun(
-        self, invocationId: str, variables: dict[str, str],
+        self, variables: dict[str, str],
         cancellation: Event | None,
         onEvent: Callable[[str, str], None] | None,
     ) -> None:
-        self._invocationId = invocationId
         self._variables = variables
         self._externalCancellation = cancellation
         self._onEvent = onEvent
-        self._cancelSignal = Event()
         self._status = "running"
         self._text = ""
         self._error = None
-        self._stderr = ""
-        self._returncode = None
         self._artifacts = {}
 
     def _executeWithScope(self) -> None:
         try:
-            with self._execution.open(self._invocationId) as scope:
+            with self._execution.open() as scope:
                 self._runEnvironment = scope
                 try:
                     if self._executeNative() is not None:
@@ -332,7 +346,14 @@ class Harness(ABC):
     def tokenUsage(self, context: AgentContext, unit: str):
         return self._serializer.countTokens(context, unit)
 
-    def listModels(self):
+    @abstractmethod
+    def listModels(self) -> list[ModelConfig]:
+        """Discover the product model catalog; every harness must implement.
+
+        A harness without model discovery must still implement this method and
+        raise ``NotImplementedError`` explicitly; Agent construction requires
+        this contract.
+        """
         raise NotImplementedError(
             f"Model listing is not supported by {self.name}"
         )
@@ -344,7 +365,7 @@ class Harness(ABC):
         return EnvironmentRequirements()
 
     def _cancelled(self) -> bool:
-        return self._cancelSignal.is_set() or (
+        return (
             self._externalCancellation is not None
             and self._externalCancellation.is_set()
         )

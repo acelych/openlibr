@@ -10,7 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from openlibr.agent import ModelConfig
 from openlibr.agent.exec import EnvironmentPolicy, EnvironmentUnavailable
+from openlibr.agent.utils import GatewayConfig
 from openlibr.agent.harness.native import NativeHarness
 
 from .support import completion, hostPolicy, nativeAgent, toolCall
@@ -65,7 +67,7 @@ class ModelsServer:
 
 def runTransport(payload):
     process = subprocess.run(
-        [sys.executable, "-I", str(NativeHarness._transport)],
+        [sys.executable, "-I", str(NativeHarness.transportPath())],
         input=json.dumps(payload).encode("utf-8"),
         capture_output=True,
     )
@@ -114,7 +116,7 @@ def test_custom_executable_runs_the_real_transport(tmp_path, modelServer):
 
     server = modelServer(respond)
     agent = nativeAgent(
-        tmp_path, baseUrl=server.url + "/v1",
+        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
         policy=hostPolicy(tmp_path), executable=str(executable),
     )
     result = agent.run(agent.newContext(), "task")
@@ -174,7 +176,7 @@ def transportPIDs():
     root = Path("/proc")
     if not root.is_dir():
         return None
-    expected = str(NativeHarness._transport).encode("utf-8")
+    expected = str(NativeHarness.transportPath()).encode("utf-8")
     pids = set()
     for entry in root.iterdir():
         if not entry.name.isdigit():
@@ -208,16 +210,16 @@ def test_cancellation_kills_a_blocked_http_worker_process(tmp_path, modelServer)
 
     server = modelServer(respond)
     agent = nativeAgent(
-        tmp_path, baseUrl=server.url,
+        tmp_path, gateway=GatewayConfig(server.url),
         policy=hostPolicy(tmp_path), requestTimeout=60,
     )
     cancellation = Event()
+    context = agent.newContext()
+    context.setCancellation(cancellation)
     results = []
     before = transportPIDs()
     thread = Thread(
-        target=lambda: results.append(
-            agent.run(agent.newContext(), "task", cancellation=cancellation)
-        ),
+        target=lambda: results.append(agent.run(context, "task")),
     )
     thread.start()
     try:
@@ -242,7 +244,7 @@ def test_request_timeout_is_bounded_http_not_an_agent_deadline(
 
     server = modelServer(respond)
     agent = nativeAgent(
-        tmp_path, baseUrl=server.url,
+        tmp_path, gateway=GatewayConfig(server.url),
         policy=hostPolicy(tmp_path), requestTimeout=0.5,
     )
     started = time.monotonic()
@@ -255,7 +257,7 @@ def test_request_timeout_is_bounded_http_not_an_agent_deadline(
 
 
 def test_sandbox_network_false_never_reaches_the_host_endpoint(
-    tmp_path, modelServer,
+    tmp_path, modelServer, monkeypatch,
 ):
     def respond(body, server):
         return 200, completion("must not arrive")
@@ -268,15 +270,20 @@ def test_sandbox_network_false_never_reaches_the_host_endpoint(
         artifact_directory=tmp_path / "artifacts",
         workspace_access="read-only",
     )
+    monkeypatch.setattr(
+        NativeHarness, "_listModels",
+        lambda self: [ModelConfig("native", "test/model")],
+    )
     try:
         agent = nativeAgent(
-            tmp_path, baseUrl=server.url,
+            tmp_path, gateway=GatewayConfig(server.url),
             policy=policy, requestTimeout=5,
         )
-        result = agent.run(agent.newContext(), "task")
+        result = agent.run(agent.newContext(), "must not arrive")
     except EnvironmentUnavailable as error:
         pytest.skip(f"bwrap unavailable: {error}")
     assert result.status == "failed"
+    assert "Network request failed" in result.error
     assert server.requests == []
 
 
@@ -304,7 +311,7 @@ def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(
     )
     try:
         agent = nativeAgent(
-            tmp_path, baseUrl=server.url, policy=policy,
+            tmp_path, gateway=GatewayConfig(server.url), policy=policy,
             allowedTools=["run_command"], requestTimeout=10,
         )
         result = agent.run(agent.newContext(), "run inside the sandbox")

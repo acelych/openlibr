@@ -2,7 +2,7 @@
 
 Run python -m examples.opencode_chat --help for chat options. An optional
 --config FILE selects the OpenLibr JSON file. Product overrides use the generic
---harness-option NAME=JSON mechanism, such as configFile=/path/opencode.jsonc.
+--harness-option NAME=JSON mechanism, such as agent=build.
 """
 
 import sys

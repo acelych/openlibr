@@ -26,6 +26,9 @@ class EchoHarness(Harness):
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
+    def listModels(self):
+        return []
+
     def _executeNative(self) -> None:
         self._text = self._serializer.serialize(self._context).message
 
@@ -68,28 +71,40 @@ def test_base_assemble_config_is_a_noop():
     assert builder.build().harness.options == before
 
 
-def test_load_run_and_repeat_run(tmp_path):
+def test_harness_exposes_no_public_run_entry():
+    assert not hasattr(Harness, "run")
+    for name in ("cancel", "load", "eject", "supports", "stderr", "returncode"):
+        assert not hasattr(Harness, name)
+    assert callable(Harness._runInContext)
+    assert callable(Harness._supports)
+
+
+def test_run_and_repeat_run(tmp_path):
     config = makeConfig(tmp_path)
     harness = EchoHarness(config)
     context = makeContext(tmp_path)
 
-    harness.load(context)
-    harness.run(invocationId="first")
+    harness._runInContext(context)
     assert harness.succeeded and harness.text == "hello"
 
     context.appendUser("second")
-    harness.run(invocationId="second")
+    harness._runInContext(context)
     assert harness.succeeded and harness.text == "second"
 
-    harness.eject()
-    with pytest.raises(RuntimeError):
-        harness.run(invocationId="third")
 
-
-def test_load_and_eject_are_rejected_while_running(tmp_path):
+def test_run_in_context_is_atomic_and_retains_the_context(tmp_path):
     harness = EchoHarness(makeConfig(tmp_path))
     context = makeContext(tmp_path)
-    harness.load(context)
+
+    harness._runInContext(context)
+
+    assert harness.succeeded and harness.text == "hello"
+    assert harness._context is context
+
+
+def test_run_in_context_rejects_overlapping_runs_while_running(tmp_path):
+    harness = EchoHarness(makeConfig(tmp_path))
+    context = makeContext(tmp_path)
     entered, release = Event(), Event()
 
     def blocking() -> None:
@@ -98,33 +113,30 @@ def test_load_and_eject_are_rejected_while_running(tmp_path):
         EchoHarness._executeNative(harness)
 
     harness._executeNative = blocking
-    thread = Thread(target=lambda: harness.run(invocationId="running"))
+    thread = Thread(
+        target=lambda: harness._runInContext(context)
+    )
     thread.start()
     try:
         assert entered.wait(5)
-        with pytest.raises(RuntimeError):
-            harness.load(context)
-        with pytest.raises(RuntimeError):
-            harness.eject()
+        with pytest.raises(RuntimeError, match="already running"):
+            harness._runInContext(context)
     finally:
         release.set()
         thread.join(5)
     assert harness.succeeded and harness.text == "hello"
 
 
-def test_context_stage_defaults_and_run_invocation_id(tmp_path):
+def test_context_stage_defaults(tmp_path):
     assert Harness.contextStages == ("beforeRequest",)
     harness = EchoHarness(makeConfig(tmp_path))
-    assert harness.invocationId == ""
 
-    harness.load(makeContext(tmp_path))
-    harness.run(invocationId="readable")
+    harness._runInContext(makeContext(tmp_path))
 
-    assert harness.invocationId == "readable"
     assert "afterTurn" in EchoHarness.contextStages
 
 
-def test_load_and_run_accept_dropped_old_user_turns(tmp_path):
+def test_run_accepts_dropped_old_user_turns(tmp_path):
     harness = EchoHarness(makeConfig(tmp_path))
     context = AgentContext("context", tmp_path)
     first = context.appendUser("first")
@@ -137,8 +149,7 @@ def test_load_and_run_accept_dropped_old_user_turns(tmp_path):
         entry.turnId for entry in context._body.entries()
         if entry.role == "user"
     }
-    harness.load(context)
-    harness.run(invocationId="drop")
+    harness._runInContext(context)
 
     assert harness.succeeded and harness.text == "second"
     assert first.turnId not in {
@@ -155,8 +166,7 @@ def test_after_turn_rules_apply_after_a_successful_run(tmp_path):
         context.appendAssistant(f"answer-{index}")
     context.onEachTurn().turns().last(1).keep()
 
-    harness.load(context)
-    harness.run(invocationId="retain")
+    harness._runInContext(context)
 
     assert harness.succeeded
     assert len(context.turns()) == 1
@@ -172,8 +182,7 @@ def test_after_turn_rules_do_not_apply_after_failure(tmp_path):
         raise RuntimeError("native failure")
 
     harness._executeNative = fail
-    harness.load(context)
-    harness.run(invocationId="failure")
+    harness._runInContext(context)
 
     assert harness.status == "failed"
     assert len(context.turns()) == 1
@@ -232,13 +241,13 @@ def test_serializer_uses_none_content_for_tool_call_only_assistant(tmp_path):
     assert serialized.messages[-1]["tool_calls"][0]["id"] == "call-1"
 
 
-def test_default_token_usage_model_listing_and_exec_config(tmp_path):
+def test_token_usage_model_listing_and_exec_config(tmp_path):
     config = makeConfig(tmp_path)
     harness = EchoHarness(config)
 
     assert harness.tokenUsage(makeContext(tmp_path), "tokens") is None
-    with pytest.raises(NotImplementedError, match="not supported by echo-harness-test"):
-        harness.listModels()
+    assert harness.listModels() == []
+    assert Harness.listModels.__isabstractmethod__
     assert harness.cfg is config
     assert harness._execution.cfg is config
     assert harness._execution.cfg.exec is config.exec

@@ -13,7 +13,7 @@
 
 文献证据在 [research/](research/)，背景材料在 [others/](others/README.md)。本文区分已确认规则与待定实现，各设施的当前实现范围按相应章节注明。合并前检查点为 `eaa756f`，旧文档去向见本文末尾。
 
-通用执行由 AgentConfig 配置组、调用方持有的 AgentContext、Agent 持有的 Harness 与逐次 exec 作用域协作，接口见 AGENT。**实现状态：这组公共接口处于设计阶段；业务 controller、提交通道与 checkpoint 已实现。**
+通用执行由 AgentConfig、调用方持有的 AgentContext、Agent 持有的 Harness 与逐次 exec 作用域协作，接口见 AGENT。Agent 是同步执行对象，模型在构造时从已有配置项选定并固定，构造需要 Harness 打开和模型发现；失败、取消或 unsupported 都保留 AgentContext 的真实历史，`AgentResult.turns` 只表示本次运行新增且运行结束后仍保留的轮数。Agent/Harness 执行层不持有运行 invocationId；workflow 的 `OPENLIBR_INVOCATION_ID` 是提交协议身份。**实现状态：AgentConfig、AgentContext、Agent、Harness 公共接口与业务 controller、提交通道、checkpoint 均已实现。**
 
 ## 1. 已确认的设计原则
 
@@ -204,7 +204,7 @@ flowchart TB
 
 每个业务状态启动一个承担该状态的 Agent；同一状态内的阶段切换和对象循环保持在原会话中。程序先非阻塞取得知识库写锁，再重新读取知识并确定基线；锁被占用立即报错，不等待。程序提供任务和对象定位，知识通过 CLI 查询；CLI 负责格式说明与校验，将提交转交业务状态处理，并在响应中返回后续工作。资源不足或记录失败直接停止并保留现场。图中省略重复查询与逐次 checkpoint 写入，不在结束后追加 LLM 自检。
 
-同一 Agent 换阶段时，提交响应返回的新 WorkflowTask.instruction 携带该 action 已授权的完整方法与边界，以及该阶段的任务说明；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变快照保留原文，并由 checkpoint 保存。AgentContext 的 always-on section 只保留 system 与状态内稳定的辅助／工具文本，不重复方法与边界，也不冻结随任务返回的当前权限值。runner 选择已授权来源与启动数据，经下游 prompts 读取 `prompts/startup.md`／`finish.md` 并组合消息；随后通过 AgentContext 的公开接口设置稳定来源，并调用 `run(context, message, controls)` 交付消息。阶段提示随任务交付，不重启模型；会话结束后只核对执行结果与状态完成记录，不追加 LLM 自检或评估。
+同一 Agent 换阶段时，提交响应返回的新 WorkflowTask.instruction 携带该 action 已授权的完整方法与边界，以及该阶段的任务说明；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变快照保留原文，并由 checkpoint 保存。AgentContext 的 always-on section 只保留 system 与状态内稳定的辅助／工具文本，不重复方法与边界，也不冻结随任务返回的当前权限值。runner 选择已授权来源与启动数据，经下游 prompts 读取 `prompts/startup.md`／`finish.md` 并组合消息；随后通过 AgentContext 的公开接口设置稳定来源，并调用 `run(context, message)` 交付消息。阶段提示随任务交付，不重启模型；会话结束后只核对执行结果与状态完成记录，不追加 LLM 自检或评估。
 
 控制面是本次运行的唯一状态持有者，保存当前 activity／action、工作项、队列与已查记录、阶段权限和状态完成记录；知识正文与关联仍由存储层持有。Agent 不保存或自行推进这些状态，只通过 CLI 取任务、读取允许的数据并提交当前结果。控制面在请求处理路径内完成校验、消费和下一步选择，不等待会话退出；职责、命令与回执契约见 3.7。
 

@@ -371,6 +371,7 @@ class AgentConfig:
         exec: EnvironmentPolicy | None = None,
         harness: HarnessConfig | None = None,
         revision: int = 0,
+        model: ModelConfig | None = None,
     ) -> None:
         self._paths = deepcopy(paths)
         self._environment = self._mapping(deepcopy(environment), "environment")
@@ -379,8 +380,9 @@ class AgentConfig:
             deepcopy(harness) if harness is not None else HarnessConfig("opencode")
         )
         self._revision = revision
-        self._model: ModelConfig | None = None
-        self._availableModels: tuple[ModelConfig, ...] | None = None
+        if model is not None and not isinstance(model, ModelConfig):
+            raise ValueError("AgentConfig model must be a ModelConfig or None")
+        self._model = model
         self.validateStatic()
 
     @staticmethod
@@ -403,6 +405,7 @@ class AgentConfig:
             .environment.update(self._environment)
             .exec.policy(deepcopy(self._exec))
             .harness(self._harness)
+            .model(self._model)
         )
 
     @property
@@ -427,29 +430,6 @@ class AgentConfig:
 
     def model(self) -> ModelConfig | None:
         return self._model
-
-    def availableModels(self) -> tuple[ModelConfig, ...] | None:
-        return self._availableModels
-
-    def _setAvailableModels(self, models: tuple[ModelConfig, ...]) -> None:
-        self._availableModels = tuple(models)
-
-    def useModel(self, model: ModelConfig | None) -> None:
-        if model is not None and not isinstance(model, ModelConfig):
-            raise ValueError("AgentConfig model must be a ModelConfig or None")
-        if model is None:
-            self._model = None
-            return
-        if self._availableModels is not None:
-            for candidate in self._availableModels:
-                if candidate == model:
-                    self._model = candidate
-                    return
-            raise ValueError(
-                "Model is not in the discovered catalog: "
-                f"{model.provider}/{model.name}"
-            )
-        self._model = model
 
     def validateStatic(self) -> None:
         if not isinstance(self._paths, PathConfig):
@@ -1407,6 +1387,7 @@ class AgentConfigBuilder:
             self._environment: dict[str, str] = {}
             self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
             self._harness = HarnessConfig("opencode")
+            self._model: ModelConfig | None = None
         else:
             if not isinstance(source, AgentConfigBuilder):
                 raise TypeError("Source must be an AgentConfigBuilder")
@@ -1415,6 +1396,7 @@ class AgentConfigBuilder:
             self._environment = dict(source._environment)
             self._exec = deepcopy(source._exec)
             self._harness = _copyHarness(source._harness)
+            self._model = source._model
         self._pathView = PathConfigBuilder(self)
         self._environmentView = EnvironmentConfigBuilder(
             self,
@@ -1441,6 +1423,16 @@ class AgentConfigBuilder:
     def harness(self) -> HarnessConfigBuilder:
         return self._harnessView
 
+    def model(
+        self, value: ModelConfig | None | object = _UNSET,
+    ) -> ModelConfig | None | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._model
+        if value is not None and not isinstance(value, ModelConfig):
+            raise ValueError("Agent model must be a ModelConfig or None")
+        self._model = value
+        return self
+
     def validate(self) -> None:
         self._compose().validateStatic()
 
@@ -1456,6 +1448,7 @@ class AgentConfigBuilder:
             self._exec,
             self._harness,
             0,
+            self._model,
         )
 
     @staticmethod

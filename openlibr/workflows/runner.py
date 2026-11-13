@@ -119,6 +119,9 @@ class WorkflowRunner:
             try:
                 self._validate(finishOnly=finishOnly)
                 context = executor.newContext()
+                context.setEnvironment(environment)
+                context.setCancellation(cancellation)
+                context.setRequiredCapabilities(("loopback",))
                 context.setAlwaysOn(
                     [
                         sourcePath("system.md"),
@@ -135,13 +138,7 @@ class WorkflowRunner:
                     raise WorkflowError(
                         f"Prompt composition failed: {error}"
                     ) from error
-                result = executor.run(
-                    context, message,
-                    invocationId=invocationId,
-                    requiredCapabilities={"loopback"},
-                    cancellation=cancellation,
-                    environment=environment,
-                )
+                result = executor.run(context, message)
             finally:
                 if taskFile is not None:
                     taskFile.unlink(missing_ok=True)

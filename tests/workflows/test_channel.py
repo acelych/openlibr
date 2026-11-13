@@ -169,8 +169,9 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
         def newContext(self):
             return AgentContext(uuid4().hex, tmp_path)
 
-        def run(self, context, message, *, invocationId, requiredCapabilities,
-                environment, cancellation=None, onEvent=None):
+        def run(self, context, message):
+            environment = context.environment()
+            invocationId = environment["OPENLIBR_INVOCATION_ID"]
             type(self).calls += 1
             if type(self).calls == 1:
                 first = call(environment, "/task")
@@ -226,8 +227,9 @@ def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_pat
         def newContext(self):
             return AgentContext(uuid4().hex, tmp_path)
 
-        def run(self, context, message, *, invocationId, requiredCapabilities,
-                environment, cancellation=None, onEvent=None):
+        def run(self, context, message):
+            environment = context.environment()
+            invocationId = environment["OPENLIBR_INVOCATION_ID"]
             self.calls += 1
             first = call(environment, "/task")
             response = call(environment, "/task", {
@@ -518,8 +520,10 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
         def newContext(self):
             return AgentContext(uuid4().hex, tmp_path)
 
-        def run(self, context, message, *, invocationId, requiredCapabilities,
-                environment, cancellation=None, onEvent=None):
+        def run(self, context, message):
+            environment = context.environment()
+            invocationId = environment["OPENLIBR_INVOCATION_ID"]
+            cancellation = context.cancellation()
             assert isinstance(cancellation, Event)
             task = call(environment, "/task")
             errors = []
@@ -621,8 +625,10 @@ def test_runner_does_not_mask_channel_fatal_with_a_faulted_run_log(tmp_path):
         def newContext(self):
             return AgentContext(uuid4().hex, tmp_path)
 
-        def run(self, context, message, *, invocationId, requiredCapabilities,
-                environment, cancellation=None, onEvent=None):
+        def run(self, context, message):
+            environment = context.environment()
+            invocationId = environment["OPENLIBR_INVOCATION_ID"]
+            cancellation = context.cancellation()
             task = call(environment, "/task")
             errors = []
 

@@ -5,7 +5,9 @@ from threading import Event, Thread
 
 import pytest
 
-from openlibr.agent import Agent, AgentConfig, AgentConfigBuilder, Harness
+from openlibr.agent import (
+    Agent, AgentConfig, AgentConfigBuilder, Harness, ModelConfig,
+)
 from openlibr.agent.exec.environment import EnvironmentRequirements
 from openlibr.agent.utils.context import ToolCall
 from openlibr.storage.library import KnowledgeLibrary
@@ -26,7 +28,6 @@ def _observation(harness, serialized) -> dict:
         "productSessionID": harness._context.productSessionID,
         "environment": dict(harness._variables),
         "features": tuple(harness.seenFeatures),
-        "invocationId": harness._invocationId,
     }
 
 
@@ -50,9 +51,12 @@ class AcceptanceEchoHarness(Harness):
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
-    def supports(self, feature: str) -> bool:
+    def listModels(self):
+        return [ModelConfig("acceptance", "echo")]
+
+    def _supports(self, feature: str) -> bool:
         self.seenFeatures.append(feature)
-        return super().supports(feature)
+        return super()._supports(feature)
 
     def _executeNative(self) -> None:
         serialized = self._serializer.serialize(self._context)
@@ -84,9 +88,12 @@ class AcceptanceGateHarness(Harness):
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
-    def supports(self, feature: str) -> bool:
+    def listModels(self):
+        return [ModelConfig("acceptance", "gate")]
+
+    def _supports(self, feature: str) -> bool:
         self.seenFeatures.append(feature)
-        return super().supports(feature)
+        return super()._supports(feature)
 
     def _executeNative(self) -> None:
         serialized = self._serializer.serialize(self._context)
@@ -98,6 +105,25 @@ class AcceptanceGateHarness(Harness):
         if self.release is not None:
             self.release.wait(5)
         self._text = serialized.message
+
+
+class AcceptanceNoModelHarness(Harness):
+    name = "acceptance-no-model"
+
+    @classmethod
+    def assembleConfig(cls, cfg) -> None:
+        return None
+
+    def _requirements(self) -> EnvironmentRequirements:
+        return EnvironmentRequirements()
+
+    def listModels(self):
+        raise NotImplementedError(
+            f"Model listing is not supported by {self.name}"
+        )
+
+    def _executeNative(self) -> None:
+        pass
 
 
 class AcceptanceInvalidHarness(Harness):
@@ -113,6 +139,9 @@ class AcceptanceInvalidHarness(Harness):
 
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements()
+
+    def listModels(self):
+        raise NotImplementedError("acceptance invalid harness has no models")
 
     def _executeNative(self) -> None:
         raise RuntimeError("acceptance invalid harness must not execute")
@@ -282,7 +311,7 @@ def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
         )
         assert other.cfg is not gateCfg
         assert gateCfg.harness.name == "acceptance-gate"
-        assert agent.cfg is gateCfg
+        assert agent.cfg.harness.name == gateCfg.harness.name
         assert agent.cfg.harness.name == "acceptance-gate"
         assert agent._harness is gate
     finally:
@@ -302,7 +331,7 @@ def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
     echoCfg = other.cfg
     with pytest.raises(ValueError, match="acceptance invalid"):
         Agent(AgentConfigBuilder(makeConfig(tmp_path, name="acceptance-invalid")))
-    assert other.cfg is echoCfg
+    assert other.cfg.harness.name == echoCfg.harness.name
     assert other.cfg.harness.name == "acceptance-echo"
     assert other._harness is echo
     assert other.run(context, "fourth").text == "fourth"
@@ -339,17 +368,18 @@ def test_extreme_context_rules_tools_and_after_turn_validation(tmp_path):
     assert userTexts(context) == ["final question"]
 
 
-def test_missing_tool_result_fails_load_and_run(tmp_path):
+def test_missing_tool_result_fails_run(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     context = agent.newContext()
     context.appendUser("prepare")
     context.appendAssistant("", [ToolCall("call-x", "run_command", "{}")])
 
     with pytest.raises(ValueError, match="Tool calls without results"):
-        agent._harness.load(context)
+        agent._harness._runInContext(context)
     with pytest.raises(ValueError, match="Tool calls without results"):
         agent.run(context, "next")
-    assert len(context.toDocument()["body"]["entries"]) == 2
+    assert len(context.toDocument()["body"]["entries"]) == 3
+    assert context.toDocument()["body"]["entries"][-1]["content"]["text"] == "next"
 
 
 def test_text_resources_enter_body_and_binary_resources_fall_back(tmp_path):
@@ -409,16 +439,19 @@ def test_result_surface_does_not_autosave_and_reports_unsupported(tmp_path):
 
     assert {
         name for name in dir(result) if not name.startswith("_")
-    } == {"artifacts", "complete", "error", "status", "text"}
+    } == {"artifacts", "complete", "error", "status", "text", "turns"}
     assert result.status == "succeeded"
     assert result.text == "hello"
     assert result.error is None
     assert result.artifacts == {}
     assert result.complete is True
+    assert result.turns == 1
     assert agent.listContexts() == []
     assert agent.tokenUsage(context) is None
-    with pytest.raises(NotImplementedError, match="not supported by acceptance-echo"):
-        agent.listModels()
+    with pytest.raises(
+        NotImplementedError, match="not supported by acceptance-no-model",
+    ):
+        Agent(makeConfig(tmp_path, name="acceptance-no-model"))
 
 
 @pytest.mark.integration
@@ -433,18 +466,8 @@ def test_workflow_runner_drives_the_agent_with_workflow_parameters(tmp_path):
         def newContext(self):
             return agent.newContext()
 
-        def run(
-            self, context, message, *, invocationId, requiredCapabilities,
-            environment, cancellation=None, onEvent=None,
-        ):
-            return agent.run(
-                context, message,
-                invocationId=invocationId,
-                requiredCapabilities=requiredCapabilities,
-                environment=environment,
-                cancellation=cancellation,
-                onEvent=onEvent,
-            )
+        def run(self, context, message):
+            return agent.run(context, message)
 
     result = WorkflowRunner(controller).run(AgentExecutor())
 
@@ -455,11 +478,10 @@ def test_workflow_runner_drives_the_agent_with_workflow_parameters(tmp_path):
     assert observation["message"]
     assert "what applies?" in observation["message"]
     assert "loopback" in observation["features"]
-    assert observation["invocationId"]
     environment = observation["environment"]
     assert environment["OPENLIBR_SUBMISSION_URL"]
     assert environment["OPENLIBR_SUBMISSION_TOKEN"]
-    assert environment["OPENLIBR_INVOCATION_ID"] == observation["invocationId"]
+    assert environment["OPENLIBR_INVOCATION_ID"]
     alwaysOn = [
         entry for entry in context._body.entries()
         if entry.section == "alwaysOn"

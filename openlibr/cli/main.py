@@ -289,7 +289,7 @@ class CliParser:
         chat.add_argument("--message", required=True)
         chat.add_argument("--session")
         chat.add_argument("--work-dir", type=Path)
-        chat.add_argument("--harness-option", action="append", default=[], metavar="NAME=JSON", help="Product-specific override, validated by its descriptor")
+        chat.add_argument("--harness-option", action="append", default=[], metavar="NAME=JSON", help="Product-specific override, validated by its Harness config schema")
         self._parser = parser
         return parser
 
@@ -714,7 +714,7 @@ class TerminalOutlet:
             "status": result.status,
             "artifacts": {key: str(value) for key, value in result.artifacts.items()},
             "text": result.text, "error": result.error,
-            "complete": result.complete,
+            "complete": result.complete, "turns": result.turns,
         }
 
 
@@ -748,9 +748,7 @@ class ChatInvocation:
         )
         self.log.logger(__name__, invocationId=call.invocationId).info(
             "Starting agent invocation", extra={"event": "invocation_started"})
-        result = self.executor.run(
-            call.context, call.message, invocationId=call.invocationId,
-        )
+        result = self.executor.run(call.context, call.message)
         self.log.publish("running", activity="chat", action="result_received", current={
             "invocationId": call.invocationId, "runtimeStatus": result.status,
             "complete": result.complete,

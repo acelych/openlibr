@@ -1,4 +1,4 @@
-"""Build-time environment policy and invocation-owned resource lifetimes."""
+"""Build-time environment policy and run-owned resource lifetimes."""
 
 from dataclasses import dataclass, field
 import os
@@ -79,16 +79,15 @@ class ExecutionEnvironment:
             if probe.returncode != 0:
                 raise EnvironmentUnavailable("Sandbox namespaces unavailable: " + probe.stderr.strip())
 
-    def open(self, invocationId: str) -> "RunEnvironment":
-        return RunEnvironment(self, invocationId)
+    def open(self) -> "RunEnvironment":
+        return RunEnvironment(self)
 
 
 class RunEnvironment:
-    def __init__(self, owner: ExecutionEnvironment, invocationId: str):
+    def __init__(self, owner: ExecutionEnvironment):
         self.owner = owner
         self.cfg = owner.cfg
         self.requirements = owner.requirements
-        self.invocationId = invocationId
         self._active = False
         self.root = None
         self.home = None
@@ -281,7 +280,7 @@ class RunEnvironment:
         # These directories belong to this run, rather than the ambient user.
         # A host run may explicitly inherit the ambient user's home and XDG
         # directories; temporary locations and the working directory stay
-        # scoped to the invocation in every mode.
+        # scoped to the run in every mode.
         if self.cfg.exec.mode == "host" and self.cfg.exec.inherit_home:
             home = os.environ.get("HOME") or str(Path.home())
             values.update({
@@ -367,7 +366,7 @@ class RunEnvironment:
             # Diagnostics never include the private HOME: mounted authentication
             # and native caches may be present there. Retain only run-owned work
             # and generated context, which are the materials needed to diagnose
-            # an invocation without exporting credentials.
+            # a run without exporting credentials.
             retained = destination / "environment"
             retained.mkdir(parents=True, exist_ok=True)
             if self.contextDirectory.is_dir():
