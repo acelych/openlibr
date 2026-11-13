@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from libview.admin import _harnessGateway, _harnessOptions, _overlaps, _redact
+from libview.admin.harnesses import HarnessSettings
+from libview.admin.paths import PathSafety
+from libview.admin.settings import Redaction
 
 pytestmark = pytest.mark.unit
 
@@ -18,8 +20,7 @@ def test_redaction_nulls_environment_and_credential_fields():
             "opencode": {"model": "provider/model", "secretKey": "hidden"},
         },
     }
-    fields: list[str] = []
-    redacted = _redact(values, "", fields)
+    redacted, fields = Redaction.apply(values)
     assert redacted["paths"]["library"] == "library"
     assert redacted["environment"]["common"]["API_TOKEN"] is None
     assert redacted["environment"]["common"]["PLAIN"] is None
@@ -55,8 +56,7 @@ def test_redaction_covers_nested_harness_environments_and_credential_lists():
             },
         },
     }
-    fields: list[str] = []
-    redacted = _redact(values, "", fields)
+    redacted, fields = Redaction.apply(values)
     assert redacted["environment"]["native"]["CUSTOM_BEARER"] is None
     assert redacted["harnesses"]["native"]["environment"]["CUSTOM_BEARER"] is None
     assert redacted["harnesses"]["native"]["environment"]["PLAIN_SETTING"] is None
@@ -73,7 +73,7 @@ def test_redaction_covers_nested_harness_environments_and_credential_lists():
 def test_native_harness_options_exclude_gateway_and_fixed_fields():
     from openlibr.agent.harness.native import NativeHarness
 
-    options = _harnessOptions(NativeHarness, {
+    options = HarnessSettings.options(NativeHarness, {
         "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
         "model": "local/model",
         "requestTimeout": 12.0,
@@ -83,14 +83,14 @@ def test_native_harness_options_exclude_gateway_and_fixed_fields():
 
 
 def test_native_gateway_comes_only_from_the_fixed_field():
-    gateway = _harnessGateway({
+    gateway = HarnessSettings.gateway({
         "gateway": "http://127.0.0.1:8080/v1",
     })
     assert gateway is not None
     assert gateway.base_url == "http://127.0.0.1:8080/v1"
     assert gateway.api_key_env is None
 
-    assert _harnessGateway({
+    assert HarnessSettings.gateway({
         "baseUrl": "http://127.0.0.1:8080/v1",
         "apiKeyEnv": "LEGACY_KEY",
     }) is None
@@ -100,7 +100,7 @@ def test_overlap_detects_equal_and_nested_paths(tmp_path):
     first = tmp_path / "library"
     second = tmp_path / "library" / "nested"
     third = tmp_path / "other"
-    assert _overlaps(first, first)
-    assert _overlaps(first, second)
-    assert _overlaps(second, first)
-    assert not _overlaps(first, third)
+    assert PathSafety.overlaps(first, first)
+    assert PathSafety.overlaps(first, second)
+    assert PathSafety.overlaps(second, first)
+    assert not PathSafety.overlaps(first, third)

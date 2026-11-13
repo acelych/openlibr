@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 import pytest
 
-from openlibr.agent import ModelConfig
+from openlibr.agent import Harness, ModelConfig
 from openlibr.config import Config
 from openlibr.logging import RunLog
 
@@ -28,6 +28,124 @@ def isolatedHome(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     return home
+
+
+@pytest.fixture
+def otherHarness():
+    Harness.names()
+
+    class OtherHarness(Harness):
+        """Other adapter"""
+
+        name = "other"
+
+        @classmethod
+        def assembleConfig(cls, cfg, **assembly) -> None:
+            return None
+
+        @classmethod
+        def configSchema(cls):
+            return ("endpoint",)
+
+        @classmethod
+        def validateConfig(cls, options) -> None:
+            super().validateConfig(options)
+            unknown = set(options) - {"endpoint"}
+            if unknown:
+                raise ValueError(f"Unknown other option: {sorted(unknown)[0]}")
+            endpoint = options.get("endpoint")
+            if not isinstance(endpoint, str) or not endpoint:
+                raise ValueError("endpoint must be a nonempty string")
+
+        def listModels(self):
+            return []
+
+        def _executeNative(self) -> None:
+            return None
+
+    try:
+        yield OtherHarness
+    finally:
+        Harness.unregister("other")
+
+
+@pytest.fixture
+def failingHarness():
+    Harness.names()
+
+    class FailingHarness(Harness):
+        """Failing adapter"""
+
+        name = "broken"
+
+        @classmethod
+        def assembleConfig(cls, cfg, **assembly) -> None:
+            raise RuntimeError("assembly exploded")
+
+        def listModels(self):
+            return []
+
+        def _executeNative(self) -> None:
+            return None
+
+    try:
+        yield FailingHarness
+    finally:
+        Harness.unregister("broken")
+
+
+@pytest.fixture
+def brokenProtectionHarness():
+    Harness.names()
+
+    class BrokenProtectionHarness(Harness):
+        """Adapter with a broken protection contract"""
+
+        name = "broken-protection"
+
+        @classmethod
+        def assembleConfig(cls, cfg, **assembly) -> None:
+            return None
+
+        @classmethod
+        def protectedPaths(cls, cfg, *, environment=None):
+            raise RuntimeError("protection exploded")
+
+        def listModels(self):
+            return []
+
+        def _executeNative(self) -> None:
+            return None
+
+    try:
+        yield BrokenProtectionHarness
+    finally:
+        Harness.unregister("broken-protection")
+
+
+@pytest.fixture
+def docVersionHarness():
+    Harness.names()
+
+    class DocVersionHarness(Harness):
+        """Doc version 9.9.9 adapter"""
+
+        name = "doc-version"
+
+        @classmethod
+        def assembleConfig(cls, cfg, **assembly) -> None:
+            return None
+
+        def listModels(self):
+            return []
+
+        def _executeNative(self) -> None:
+            return None
+
+    try:
+        yield DocVersionHarness
+    finally:
+        Harness.unregister("doc-version")
 
 
 def _writeValues(path: Path, values: dict) -> Config:
@@ -379,40 +497,10 @@ def test_models_uses_harness_discovery_without_filtering_malformed_output(tmp_pa
     assert unknown.status_code == 404
 
 
-def test_other_registered_harness_accepts_only_its_own_transport_options(tmp_path, monkeypatch):
-    from openlibr.agent.harness import Harness
-
-    monkeypatch.setattr(Harness, "_registry", dict(Harness._registry))
-
-    class OtherHarness(Harness):
-        """Other adapter"""
-
-        name = "other"
-
-        @classmethod
-        def assembleConfig(cls, cfg) -> None:
-            return None
-
-        @classmethod
-        def configSchema(cls):
-            return ("endpoint",)
-
-        @classmethod
-        def validateConfig(cls, options) -> None:
-            super().validateConfig(options)
-            unknown = set(options) - {"endpoint"}
-            if unknown:
-                raise ValueError(f"Unknown other option: {sorted(unknown)[0]}")
-            endpoint = options.get("endpoint")
-            if not isinstance(endpoint, str) or not endpoint:
-                raise ValueError("endpoint must be a nonempty string")
-
-        def listModels(self):
-            return []
-
-        def _executeNative(self) -> None:
-            return None
-
+def test_other_registered_harness_accepts_only_its_own_transport_options(
+    tmp_path, monkeypatch, otherHarness,
+):
+    OtherHarness = otherHarness
     values = Config.defaults()
     values["paths"]["library"] = str(tmp_path / "library")
     values["harnesses"]["other"] = {"endpoint": "https://example.test"}
@@ -740,6 +828,128 @@ def test_harness_version_requires_the_supported_release(tmp_path):
     assert checks["harness.opencode"]["status"] == "ready"
 
 
+def test_supported_version_comes_from_the_harness_not_the_docstring(
+    tmp_path, docVersionHarness, monkeypatch,
+):
+    script = tmp_path / "fake-version"
+    script.write_text("#!/bin/sh\necho '1.0.0'\n", encoding="utf-8")
+    script.chmod(0o755)
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "doc-version"
+    values["harnesses"]["doc-version"] = {"executable": str(script)}
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+
+    checks = {
+        item["name"]: item
+        for item in client.get("/api/admin/checks").json()["checks"]
+    }
+    assert checks["harness.doc-version"]["status"] == "ready"
+
+    monkeypatch.setattr(docVersionHarness, "supportedVersion", "2.0.0")
+    checks = {
+        item["name"]: item
+        for item in client.get("/api/admin/checks").json()["checks"]
+    }
+    assert checks["harness.doc-version"]["status"] == "unsupported"
+    assert "2.0.0" in checks["harness.doc-version"]["detail"]
+
+
+def test_adapter_assembly_failure_is_a_first_class_check_and_save_error(
+    tmp_path, failingHarness,
+):
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "broken"
+    values["harnesses"]["broken"] = {}
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+
+    response = client.get("/api/admin/checks")
+    assert response.status_code == 200, response.text
+    checks = {item["name"]: item for item in response.json()["checks"]}
+    assert checks["harness.broken"]["status"] == "unavailable"
+    assert "assembly failed" in checks["harness.broken"]["detail"]
+    assert checks["harness.broken.configFile"]["status"] == "unavailable"
+
+    newLibrary = tmp_path / "new-library"
+    saved = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"paths": {"library": str(newLibrary)}},
+    })
+    assert saved.status_code == 422, saved.text
+    assert "assembly failed" in saved.json()["error"]
+    assert not newLibrary.exists()
+    assert _settings(client)["values"]["paths"]["library"] == str(
+        tmp_path / "library",
+    )
+
+
+def test_adapter_protected_paths_failure_is_a_first_class_check_error(
+    tmp_path, brokenProtectionHarness,
+):
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "broken-protection"
+    values["harnesses"]["broken-protection"] = {}
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+
+    response = client.get("/api/admin/checks")
+    assert response.status_code == 200, response.text
+    checks = {item["name"]: item for item in response.json()["checks"]}
+    assert checks["harness.broken-protection"]["status"] == "unavailable"
+    assert "protected paths failed" in checks["harness.broken-protection"]["detail"]
+
+
+def test_native_host_policy_without_network_is_rejected_on_save(tmp_path):
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["defaultHarness"] = "native"
+    values["harnesses"]["native"] = {
+        "model": "local/model",
+        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
+    }
+    config = _writeValues(tmp_path / "config.json", values)
+    original = config.configFile.read_bytes()
+    client = TestClient(create_app(config.configFile))
+
+    response = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"executionEnvironment": {"mode": "host", "network": False}},
+    })
+    assert response.status_code == 422, response.text
+    assert "network=False" in response.json()["error"]
+    assert config.configFile.read_bytes() == original
+
+
+def test_library_cannot_overlap_common_environment_adapter_roots(tmp_path):
+    configHome = tmp_path / "xdg-config"
+    dataHome = tmp_path / "xdg-data"
+    values = Config.defaults()
+    values["paths"]["library"] = str(tmp_path / "library")
+    values["environment"]["common"]["XDG_CONFIG_HOME"] = str(configHome)
+    values["environment"]["common"]["XDG_DATA_HOME"] = str(dataHome)
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    revision = _revision(client)
+
+    for target in (
+        configHome / "opencode" / "auth.json",
+        dataHome / "opencode" / "auth.json",
+    ):
+        response = client.put("/api/admin/settings", json={
+            "revision": revision,
+            "patch": {"paths": {"library": str(target)}},
+        })
+        assert response.status_code == 400, response.text
+        assert "authentication" in response.json()["error"]
+    assert _settings(client)["values"]["paths"]["library"] == str(
+        tmp_path / "library",
+    )
+
+
 def test_native_config_resource_and_model_environment(tmp_path):
     native = tmp_path / "native.json"
     script = tmp_path / "fake-opencode"
@@ -763,12 +973,12 @@ def test_native_config_resource_and_model_environment(tmp_path):
     client = TestClient(create_app(config.configFile))
 
     checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["sandbox.nativeConfig"]["status"] == "missing"
+    assert checks["harness.opencode.configFile"]["status"] == "missing"
     assert checks["sandbox.model"]["status"] == "unavailable"
 
     native.write_text("{}", encoding="utf-8")
     checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["sandbox.nativeConfig"]["status"] == "ready"
+    assert checks["harness.opencode.configFile"]["status"] == "ready"
     assert checks["sandbox.model"]["status"] == "ready"
 
     models = client.get("/api/admin/models", params={"harness": "opencode"}).json()
@@ -778,7 +988,7 @@ def test_native_config_resource_and_model_environment(tmp_path):
     native.unlink()
     native.symlink_to(tmp_path / "elsewhere.json")
     checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["sandbox.nativeConfig"]["status"] == "unavailable"
+    assert checks["harness.opencode.configFile"]["status"] == "unavailable"
 
 
 def test_native_environment_is_not_a_harness_setting(tmp_path):
@@ -988,7 +1198,7 @@ def test_native_legacy_gateway_fields_are_rejected(tmp_path):
 
 
 def test_native_checks_use_native_prerequisites_without_native_binary(tmp_path, monkeypatch):
-    import libview.admin as admin_module
+    import libview.admin.version as admin_version
 
     secret = "SYNTHETIC-NATIVE-SECRET"
     values = Config.defaults()
@@ -1005,7 +1215,7 @@ def test_native_checks_use_native_prerequisites_without_native_binary(tmp_path, 
     config = _writeValues(tmp_path / "config.json", values)
 
     probed: list[str] = []
-    realWhich = admin_module.shutil.which
+    realWhich = admin_version.shutil.which
 
     def fakeWhich(executable, *args, **kwargs):
         probed.append(executable)
@@ -1013,7 +1223,7 @@ def test_native_checks_use_native_prerequisites_without_native_binary(tmp_path, 
             return None
         return realWhich(executable, *args, **kwargs)
 
-    monkeypatch.setattr(admin_module.shutil, "which", fakeWhich)
+    monkeypatch.setattr(admin_version.shutil, "which", fakeWhich)
     client = TestClient(create_app(config.configFile))
     response = client.get("/api/admin/checks")
     assert response.status_code == 200, response.text
@@ -1021,8 +1231,8 @@ def test_native_checks_use_native_prerequisites_without_native_binary(tmp_path, 
     assert checks["harness.native"]["status"] == "ready"
     assert "no model request" in checks["harness.native"]["detail"]
     assert "harness.opencode" not in checks
-    assert "sandbox.nativeConfig" not in checks
-    assert "sandbox.model" not in checks
+    assert checks["harness.native.configFile"]["status"] == "unsupported"
+    assert checks["sandbox.model"]["status"] == "ready"
     assert checks["python"]["status"] == "ready"
     assert "git" in checks
     assert "native" not in probed
@@ -1176,8 +1386,6 @@ def test_native_checks_use_only_whitelisted_inherited_api_key_environment(
 
 
 def test_native_checks_report_missing_worker_resource(tmp_path, monkeypatch):
-    import libview.admin as admin_module
-
     values = Config.defaults()
     values["paths"]["library"] = str(tmp_path / "library")
     values["defaultHarness"] = "native"
@@ -1330,7 +1538,7 @@ def test_native_check_rejects_unusable_executable(tmp_path, kind):
 def test_native_checks_report_unregistered_selected_harness_without_opencode_probe(
     tmp_path, monkeypatch,
 ):
-    import libview.admin as admin_module
+    import libview.admin.version as admin_version
 
     values = Config.defaults()
     values["paths"]["library"] = str(tmp_path / "library")
@@ -1339,13 +1547,13 @@ def test_native_checks_report_unregistered_selected_harness_without_opencode_pro
     config = _writeValues(tmp_path / "config.json", values)
 
     probed: list[str] = []
-    realWhich = admin_module.shutil.which
+    realWhich = admin_version.shutil.which
 
     def fakeWhich(executable, *args, **kwargs):
         probed.append(executable)
         return realWhich(executable, *args, **kwargs)
 
-    monkeypatch.setattr(admin_module.shutil, "which", fakeWhich)
+    monkeypatch.setattr(admin_version.shutil, "which", fakeWhich)
     client = TestClient(create_app(config.configFile))
     checks = {
         item["name"]: item
@@ -1354,7 +1562,7 @@ def test_native_checks_report_unregistered_selected_harness_without_opencode_pro
     assert checks["harness.ghost"]["status"] == "unavailable"
     assert "not registered" in checks["harness.ghost"]["detail"]
     assert "harness.opencode" not in checks
-    assert "sandbox.nativeConfig" not in checks
+    assert "harness.ghost.configFile" not in checks
     assert "sandbox.model" not in checks
     assert "opencode" not in probed
 

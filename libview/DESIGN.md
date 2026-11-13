@@ -123,6 +123,61 @@ classDiagram
         +initializeLibrary(request) LibraryAdminResult
         +resetLibrary(request) LibraryAdminResult
     }
+    class ConfigurationState {
+        +binding() ConfigBinding
+        +readBinding() ConfigBinding
+        +safeConfig(binding) Config
+        +invalidate()
+    }
+    class Redaction {
+        +apply(values) tuple
+        +rejectPlaceholders(environment, prefix)
+    }
+    class RunStateFacts {
+        +observe(binding) StateFacts
+    }
+    class SettingsProjector {
+        +view() SettingsView
+    }
+    class ConfigurationEditor {
+        +update(body)
+        +create(body)
+    }
+    class HarnessSettings {
+        +views()
+        +editablePaths()
+        +validateValues()
+        +assemble()
+        +protectedResources()
+    }
+    class ChecksService {
+        +view() ChecksView
+    }
+    class HarnessCatalog {
+        +view(harness) ModelsView
+    }
+    class LibraryInspector {
+        +view(binding, config)
+    }
+    class LibraryPathPolicy {
+        +assertOverlap(config, path)
+        +validateChange(current, candidate)
+    }
+    class LibraryLifecycle {
+        +initialize(body)
+        +reset(body)
+    }
+    class PathSafety {
+        +overlaps(first, second)
+        +assertNoSymlink(path)
+        +assertDedicatedLibrary(path)
+    }
+    class VersionProbe {
+        +check(name, executable, supported)
+    }
+    class PathProbe {
+        +check(name, path, kind)
+    }
     class SettingsView {
         <<HTTP DTO>>
         +configPath : String
@@ -188,10 +243,36 @@ classDiagram
     MonitorService --> RunReader
     MonitorService --> LibraryReader
     MonitorService --> SystemProbe
-    AdminService --> Config : revision／lock／save
-    AdminService --> RunLog : maintenance lock
-    AdminService --> KnowledgeLibrary : initialize／reset
-    AdminService --> MonitorService : invalidate caches
+    AdminService --> SettingsProjector
+    AdminService --> ConfigurationEditor
+    AdminService --> ChecksService
+    AdminService --> HarnessCatalog
+    AdminService --> LibraryLifecycle
+    ConfigurationState --> MonitorService : binding／invalidate
+    SettingsProjector --> ConfigurationState
+    SettingsProjector --> Redaction
+    SettingsProjector --> RunStateFacts
+    SettingsProjector --> HarnessSettings
+    SettingsProjector --> LibraryInspector
+    ConfigurationEditor --> ConfigurationState
+    ConfigurationEditor --> HarnessSettings
+    ConfigurationEditor --> LibraryPathPolicy
+    ConfigurationEditor --> Config : revision／lock／save
+    ConfigurationEditor --> RunLog : maintenance lock
+    ConfigurationEditor --> Redaction
+    ChecksService --> ConfigurationState
+    ChecksService --> HarnessSettings
+    ChecksService --> VersionProbe
+    ChecksService --> PathProbe
+    HarnessCatalog --> ConfigurationState
+    LibraryInspector --> MonitorService : library counts
+    LibraryPathPolicy --> HarnessSettings : protected resources
+    LibraryPathPolicy --> PathSafety
+    LibraryLifecycle --> ConfigurationState
+    LibraryLifecycle --> LibraryPathPolicy
+    LibraryLifecycle --> PathSafety
+    LibraryLifecycle --> KnowledgeLibrary : initialize／reset
+    LibraryLifecycle --> RunLog : maintenance lock
     RunReader --> Config : resource paths
     RunReader --> RunLog : public snapshot reader
     LibraryReader --> Config : library path
@@ -199,6 +280,8 @@ classDiagram
     KnowledgeLibrary --> KnowledgeGraph : parses snapshot
     LibraryReader --> KnowledgeGraph : public queries
 ```
+
+`AdminService` 只保留 `settings`／`updateSettings`／`createConfig`／`checks`／`models`／`initializeLibrary`／`resetLibrary` 的薄编排和公开入口，不持有证据、检查或路径判断。设置投影与脱敏归 `SettingsProjector`／`Redaction`，配置 patch 与保存归 `ConfigurationEditor`，Harness 选项／装配／模型目录归 `HarnessSettings`／`HarnessCatalog`，静态检查归 `ChecksService`，库视图与生命周期归 `LibraryInspector`／`LibraryPathPolicy`／`LibraryLifecycle`，路径规则归 `PathSafety`。模块级不保留无归属 helper；失败关闭语义、错误码、脱敏和 Harness 契约不因拆分改变。
 
 `MonitorSnapshot`、`SettingsView`、`ChecksView`、`ModelsView`、`LibraryAdminResult` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象或公开 Python 实体，也不是 checkpoint schema 或状态机。监控路径不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口；管理路径只经第 11 节公开入口保存配置、初始化和重置库，不推进 controller 业务状态。
 
@@ -449,7 +532,17 @@ libview/
 │   │   ├── monitor.py        # 一次采样、来源一致性与展示投影
 │   │   ├── runs.py           # 只读 state／日志
 │   │   ├── library.py        # OpenLibr 图、历史和差异读取
-│   │   ├── admin.py          # 配置、环境检查与库生命周期管理
+│   │   ├── admin/            # 显式管理的有界协作者
+│   │   │   ├── __init__.py    # 公开 AdminService
+│   │   │   ├── service.py     # 薄编排
+│   │   │   ├── binding.py     # 绑定配置与缓存失效
+│   │   │   ├── settings.py    # 脱敏、设置视图与运行状态事实
+│   │   │   ├── configuration.py # patch 校验、保存与创建
+│   │   │   ├── harnesses.py   # Harness 设置、装配与模型目录
+│   │   │   ├── checks.py      # 静态环境检查
+│   │   │   ├── version.py     # 版本与路径探测
+│   │   │   ├── library.py     # 库视图、路径保护与生命周期
+│   │   │   └── paths.py       # symlink／专用目录／重叠规则
 │   │   └── system.py         # 只读进程／锁所有权／网络采样
 │   └── tests/
 └── frontend/
@@ -511,7 +604,7 @@ libview/
 | --- | --- | --- |
 | `defaultHarness` | 是，第一项 | 执行产品选择，必须来自已注册 harness |
 | `model` | 选择 harness 后 | 该产品的原生模型覆盖，可保留“使用原生默认模型” |
-| 原生配置（OpenCode 用 `paths.opencodeConfig`，其他产品用各自独立映射） | 选择 harness 后 | 该产品的原生配置位置；provider、认证和插件仍由原生 harness 管理，Native 的 `gateway` 是 `HarnessConfig` 固定字段。OpenCode 的 config_file 使用 `paths.opencodeConfig`；Native 的 config_file 是 `harnesses.native.config_file` 固定字段 |
+| 原生配置（由 adapter 的 `pathSettings()`／`configPathSettings()` 声明） | 选择 harness 后 | 该产品的原生配置位置；provider、认证和插件仍由原生 harness 管理，`gateway`／`config_file` 是 `HarnessConfig` 固定字段。LibView 只消费 adapter 声明，不硬编码产品或映射名 |
 | `executable` | 高级项，选择 harness 后 | 程序定位，可指向另一安装路径；不是切换产品 |
 | `agent` | 否 | replace 模式的原生提示词槽位，不是 OpenLibr 业务 Agent |
 | `promptMode` | 否 | 提示词交付策略（append／replace），不是业务角色或权限 |
@@ -521,16 +614,16 @@ HTTP 与通用 CLI 仍接受 `agent`、`promptMode`、`permissions`（例如 `ch
 
 当前注册了 `native` 与 `opencode` 两个 Harness。harness 选择应来自已实现、已注册的能力，不能只因 config 中存在一个名称就展示为可运行。
 
-模型查询统一经由 Harness 的模型发现取得，与 Agent 构造使用同一路径；没有枚举能力时允许填写原生模型标识，不硬编码 provider／模型清单。保留“使用原生默认模型”的选择，并说明当前 OpenCode 沙箱在 model 为空时仍需显式原生配置文件及授权投影。Native 的 `gateway` 作为 `HarnessConfig` 固定字段由 Harness 消费，是唯一端点与 API key 环境来源，旧 `baseUrl`／`apiKeyEnv` 不再是可写设置；provider、认证与插件继续由原生 harness 管理，不在 LibView 新建一套认证配置。
+模型查询统一经由 Harness 的模型发现取得，与 Agent 构造使用同一路径；展示字符串由 adapter 的 `formatModel()` 决定，不硬编码 provider／模型清单。保留“使用原生默认模型”的选择，并说明 sandbox 下 model 为空时仍需显式模型或 adapter 可读的配置文件。`gateway` 作为 `HarnessConfig` 固定字段由 Harness 消费，旧 `baseUrl`／`apiKeyEnv` 不再是可写设置；provider、认证与插件继续由原生 harness 管理，不在 LibView 新建一套认证配置。
 
-环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。
+检查和保存校验统一消费 Harness 契约：`requiredSettings`、`validateConfig`、`validateConfigFile`、`validateExecutable`、`validateExecutionPolicy`、`prerequisitePaths`、`protectedPaths`、`supportedVersion`。新增 adapter 不需要在 LibView 增加产品分支；配置／数据库／认证等受保护资源由 adapter 声明，LibView 只做通用路径重叠检查。`protectedPaths(cfg, *, environment)` 接收 root common 与 harness 环境合并后的完整装配环境，LibView 不自行推断 adapter 的 XDG 或安装根。版本检查只读取 adapter 的 `supportedVersion`；为 `None` 表示不约束版本，不再从 docstring 或产品名猜测。环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。adapter 装配失败是 checks 与保存校验的一等错误：checks 返回 unavailable，保存返回 422，受保护根校验失败关闭，不跳过该 adapter。
 
 ### 11.2 配置保存与生效
 
-- 页面绑定服务当前监控的配置，不把浏览器传入的任意路径当成已授权管理目标。`paths` 中只允许编辑 `library` 和 `opencodeConfig`；库路径不得与配置、state、日志、临时目录、产物、工作目录、原生数据库或认证资源重叠，也不得与原生配置路径重叠。
+- 页面绑定服务当前监控的配置，不把浏览器传入的任意路径当成已授权管理目标。`paths` 中只允许编辑 `library` 和各 adapter 通过 `pathSettings()` 声明的映射；库路径不得与配置、state、日志、临时目录、产物、工作目录，或任一 adapter 通过 `protectedPaths(cfg, *, environment)` 声明的 config／database／auth 资源重叠。任一已配置 adapter 无法装配或无法给出保护根时，涉及路径的保存失败关闭。
 - 可写性是两个独立结论：顶层 `settings.writable`／`blockedReason` 只表示配置文件是否可写，并仍受运行锁和未处理 checkpoint 的全局保护；`library.writable`／`blockedReason` 只表示知识库初始化／重置等库操作是否可用。两者不互相冒充。
 - 库路径为 None、库已损坏、包含外来条目或 symlink 指向，只影响库操作和本次涉及库路径的变更，不阻止模型、执行环境、环境变量或其他无关应用设置的保存。知识库初始化／重置仍按库自身条件严格校验。
-- 只有本次补丁明确修改 `paths.library` 或 `paths.opencodeConfig` 时才验证对应路径范围；保存模型、执行环境或环境变量时不因当前库不可用而失败。新的安全库路径可以替换旧的坏库、外来条目或 symlink 指向，旧目录保持原样，不被删除、清理或迁移。
+- 只有本次补丁明确修改 `paths.library` 或任一 adapter 声明的路径映射时才验证对应路径范围；保存模型、执行环境或环境变量时不因当前库不可用而失败。新的安全库路径可以替换旧的坏库、外来条目或 symlink 指向，旧目录保持原样，不被删除、清理或迁移。
 - 用户显式把已配置的库路径改为 null 或空字符串仍拒绝；原本为 null 且本次未编辑库路径时，通用设置保存允许。未配置库只使库操作保持禁用，并提示先在应用分区填写并保存路径。
 - 普通表单只提交所选 harness 的常用字段（选择、model、原生配置、高级程序定位）；HTTP API 仍接受该 adapter 已注册的 transport 选项，其中 OpenCode 的 `agent`、`promptMode`、`permissions` 继续可保存。不能以表单收敛为由拒绝或删除这些底层能力；已有独立映射的选项仍走其专用路径／环境字段。
 - GET 稳定读取原始配置字节并绑定 `sourceRevision`；响应中的环境值全部为 null，并列出脱敏字段。PUT 基于该读取结果构造候选配置，只替换明确提交的字段：未编辑的环境值必须省略，不能回传 null 或脱敏占位符覆盖原值；候选配置仍经 Config 校验和 harness／环境检查。

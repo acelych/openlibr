@@ -8,6 +8,28 @@ endpoints can create the default configuration and initialize/reset the bound
 knowledge library; they reuse OpenLibr's Config, RunLog and KnowledgeLibrary
 locks and validation.
 
+## Backend structure
+
+`libview.admin.AdminService` is the only administration public surface. Its
+package keeps the responsibilities bounded:
+
+- `service.py` orchestrates the public methods and nothing else;
+- `binding.py` reads the monitor-bound configuration and invalidates its caches;
+- `settings.py` projects redacted settings and retained run-state facts;
+- `configuration.py` validates patches and performs create/save;
+- `harnesses.py` owns Harness settings, assembly, protected resources and model
+  catalog projection;
+- `checks.py` composes static checks from `version.py` (`VersionProbe`,
+  `PathProbe`) and the Harness contract;
+- `library.py` owns the library view, path policy and lifecycle;
+- `paths.py` owns symlink, dedicated-directory and overlap rules.
+
+No module-level helper owns business behavior. Collaborators consume only the
+public Config/RunLog/KnowledgeLibrary entries and the registered Harness
+contract, so an adapter still joins without a LibView product branch. Adapter
+assembly or protected-root failures remain fail-closed for checks, path saves
+and library-path validation.
+
 ## Install
 
 From the repository root, run `./scripts/setup.sh --component all`. It checks Python/pip,
@@ -72,19 +94,34 @@ Configuration ownership: `defaultHarness` is only the product selection and
 `harnesses.<name>` holds adapter-private settings, while `executionEnvironment`
 and `environment.*` describe the reusable execution system and `logging`, the
 library path and run state are OpenLibr business settings. `agent`,
-`promptMode` and `permissions` are native wiring and permissions, not
+`promptMode` and `permissions` are adapter wiring and permissions, not
 application role selection; the normal form no longer sends them, but existing
 values are preserved. Harness writes accept only the selected registered
 Harness configSchema transport options; independently mapped options such as
 `database`, `alwaysOnFile`, `workDirectory` and `environment`
-remain on their dedicated paths/environment mappings, and
-`paths.opencodeConfig` is an OpenCode-only mapping. Native model enumeration is supported; other registered harnesses return `available=false` when empty instead of
-inventing native capabilities. Top-level `writable`/`blockedReason` describe
+remain on their dedicated paths/environment mappings. Editable `paths.*` keys
+and config-path detection come from each adapter's `pathSettings()` /
+`configPathSettings()`, so LibView never hard-codes a product. Checks, save
+validation, model discovery and protected config/database/auth resources are
+all driven by the registered Harness contract (`requiredSettings`,
+`validateConfig*`, `validateExecutable`, `validateExecutionPolicy`,
+`prerequisitePaths`, `protectedPaths`, `supportedVersion`, `formatModel`).
+`protectedPaths` receives the complete assembly environment (root common plus
+the harness-scoped values), and adapter assembly failures become check
+`unavailable` entries and rejected saves instead of silently skipping
+protection. An adapter joins the
+registry by defining a named `Harness` subclass; after the entry package loads,
+LibView discovers it through `Harness.names()`, so no LibView product branch is
+needed. A scoped adapter can be removed with `Harness.unregister(name)` so a
+temporary registration does not leak into later discovery. A registered harness
+with an empty catalog returns `available=false` instead of inventing
+capabilities. Top-level `writable`/`blockedReason` describe
 only the configuration file (including active-run, checkpoint and directory
 permission blocks); `library.writable`/`blockedReason` describe library
 operations and inherit those global blocks. A missing or unsafe library does
 not block runtime settings or safe library-path repair, and path validation
-runs only when the patch touches `paths.library` or `paths.opencodeConfig`.
+runs only when the patch touches `paths.library` or an adapter-declared
+`paths.*` key.
 
 Snapshot ids are held in a bounded cache. An expired or unknown id returns
 `409`; refresh `/api/overview` first. Errors use `{"error": "..."}`.
