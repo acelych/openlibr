@@ -11,6 +11,7 @@ import pytest
 
 from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
+from openlibr.agent.utils import HarnessConfig, ModelConfig
 
 
 pytestmark = pytest.mark.unit
@@ -69,6 +70,30 @@ def test_subclasses_may_implement_hooks():
     assert HookHarness.resolve("hook-harness-test") is HookHarness
 
 
+def test_adapter_extension_defaults_are_product_neutral():
+    group = HarnessConfig("probe")
+    assert Harness.supportedVersion is None
+    assert OpenCodeHarness.supportedVersion == "1.19.4"
+    assert NativeHarness.supportedVersion is None
+    assert Harness.pathSettings() == ()
+    assert Harness.configPathSettings() == ()
+    assert Harness.prerequisitePaths(group) == ()
+    assert Harness.protectedPaths(group) == ()
+    assert Harness.protectedPaths(group, environment={}) == ()
+    Harness.validateExecutionPolicy(object())
+    assert Harness.formatModel(ModelConfig("vendor", "model")) == "vendor/model"
+    assert NativeHarness.formatModel(ModelConfig("native", "model")) == "model"
+    assert ("HTTP worker", NativeHarness.transportPath()) in (
+        NativeHarness.prerequisitePaths(group)
+    )
+    protected = OpenCodeHarness.protectedPaths(group)
+    assert any(path.name == "auth.json" for path in protected)
+    with pytest.raises(ValueError, match="network=False"):
+        NativeHarness.validateExecutionPolicy(
+            type("Policy", (), {"mode": "host", "network": False})(),
+        )
+
+
 def imports(path):
     return [
         node for node in ast.walk(ast.parse(path.read_text()))
@@ -90,7 +115,7 @@ def module_imports(path, root):
 def test_upstream_dependencies_and_construction_boundary():
     root = Path(__file__).resolve().parents[2] / "openlibr" / "agent"
     downstream = (
-        "openlibr.agent.executor",
+        "openlibr.agent.agent",
     )
     for file in root.rglob("*.py"):
         dependencies = set(module_imports(file, root))
@@ -119,7 +144,7 @@ def test_upstream_dependencies_and_construction_boundary():
                 or name.startswith("openlibr.agent.harness.")
                 for name in dependencies
             ), file
-    dependencies = set(module_imports(root / "executor.py", root))
+    dependencies = set(module_imports(root / "agent.py", root))
     assert any(
         name == "openlibr.agent.harness"
         or name.startswith("openlibr.agent.harness.")

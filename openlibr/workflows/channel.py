@@ -16,90 +16,63 @@ from ..storage.factual import encodeFactual
 from .controller import WorkflowController, WorkflowError
 
 
-_CORRECTABLE = (ValueError, KeyError, TypeError)
+class _QueryEncoder:
+    """Project controller query objects into JSON-compatible views."""
 
+    def encode(self, result: dict) -> dict:
+        kind = result["kind"]
+        if kind == "tags":
+            return {
+                "kind": kind, "source": result["source"],
+                "tags": [self._tag(tag) for tag in result["tags"]],
+            }
+        if kind == "tag":
+            return {
+                "kind": kind, "source": result["source"], "tag": self._tag(result["tag"]),
+                "experiences": [
+                    {"id": experience.id, "title": experience.title, "cue": experience.cue}
+                    for experience in result["experiences"]
+                ],
+            }
+        if kind == "experience":
+            return {
+                "kind": kind, "source": result["source"],
+                "experience": self._experience(result["experience"]),
+            }
+        if kind == "history":
+            return {
+                "kind": kind, "source": result["source"], "records": result["records"],
+            }
+        raise WorkflowError(f"Unknown query result: {kind}")
 
-def _fatalCause(error: BaseException) -> BaseException | None:
-    """Find an internal failure behind a workflow error wrapper.
+    @staticmethod
+    def _tag(tag) -> dict:
+        return {"id": tag.id, "name": tag.name}
 
-    The controller attaches the original exception with ``raise ... from``.
-    User-correctable format, hash and type errors are not fatal; I/O, memory
-    and unexpected internal exceptions are. Keeping the cause avoids adding
-    temporary attributes to domain errors.
-    """
-    current: BaseException | None = error
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, (OSError, MemoryError)):
-            return current
-        if not isinstance(current, (WorkflowError, *_CORRECTABLE)):
-            if isinstance(current, Exception):
-                return current
-        current = current.__cause__
-    return None
-
-
-def _problemText(error: BaseException) -> str:
-    cause = _fatalCause(error)
-    value = cause if cause is not None else error
-    text = str(value).strip()
-    return text or type(value).__name__
-
-
-def _tagView(tag) -> dict:
-    return {"id": tag.id, "name": tag.name}
-
-
-def _encodeExperience(experience) -> dict:
-    if isinstance(experience, FactualExperience):
-        body = encodeFactual(experience)[experience.id]
-    elif isinstance(experience, DerivedExperience):
-        body = encodeDerived(experience)[experience.id]
-    else:  # pragma: no cover - graph only holds the two subclasses
-        raise TypeError(f"Unknown experience type: {type(experience).__name__}")
-    body["tagAsso"] = [
-        {
-            "tag": association.tag.id,
-            "name": association.tag.name,
-            "relation": association.relation.value,
-            "reason": association.reason,
-        }
-        for association in experience.tagAssociations
-    ]
-    return {"id": experience.id, **body}
-
-
-def _encodeQuery(result: dict) -> dict:
-    kind = result["kind"]
-    if kind == "tags":
-        return {
-            "kind": kind, "source": result["source"],
-            "tags": [_tagView(tag) for tag in result["tags"]],
-        }
-    if kind == "tag":
-        tag = result["tag"]
-        return {
-            "kind": kind, "source": result["source"], "tag": _tagView(tag),
-            "experiences": [
-                {"id": experience.id, "title": experience.title, "cue": experience.cue}
-                for experience in result["experiences"]
-            ],
-        }
-    if kind == "experience":
-        return {
-            "kind": kind, "source": result["source"],
-            "experience": _encodeExperience(result["experience"]),
-        }
-    if kind == "history":
-        return {
-            "kind": kind, "source": result["source"], "records": result["records"],
-        }
-    raise WorkflowError(f"Unknown query result: {kind}")
+    @staticmethod
+    def _experience(experience) -> dict:
+        if isinstance(experience, FactualExperience):
+            body = encodeFactual(experience)[experience.id]
+        elif isinstance(experience, DerivedExperience):
+            body = encodeDerived(experience)[experience.id]
+        else:  # pragma: no cover - graph only holds the two subclasses
+            raise TypeError(f"Unknown experience type: {type(experience).__name__}")
+        body["tagAsso"] = [
+            {
+                "tag": association.tag.id,
+                "name": association.tag.name,
+                "relation": association.relation.value,
+                "reason": association.reason,
+            }
+            for association in experience.tagAssociations
+        ]
+        return {"id": experience.id, **body}
 
 
 class WorkflowChannel:
     """Serve the current invocation's task and query routes with one credential."""
+
+    _CORRECTABLE = (ValueError, KeyError, TypeError)
 
     def __init__(
         self,
@@ -114,6 +87,7 @@ class WorkflowChannel:
         self.cancellation = cancellation
         self._token = secrets.token_urlsafe(32)
         self._lock = Lock()
+        self._queryEncoder = _QueryEncoder()
         self._fatalReason: str | None = None
         self._taskFile = Path(
             NamedTemporaryFile(prefix="openlibr-task-", delete=False).name
@@ -128,9 +102,35 @@ class WorkflowChannel:
         with self._lock:
             return self._fatalReason
 
+    def _fatalCause(self, error: BaseException) -> BaseException | None:
+        """Find an internal failure behind a workflow error wrapper.
+
+        The controller attaches the original exception with ``raise ... from``.
+        User-correctable format, hash and type errors are not fatal; I/O, memory
+        and unexpected internal exceptions are. Keeping the cause avoids adding
+        temporary attributes to domain errors.
+        """
+        current: BaseException | None = error
+        seen: set[int] = set()
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, (OSError, MemoryError)):
+                return current
+            if not isinstance(current, (WorkflowError, *self._CORRECTABLE)):
+                if isinstance(current, Exception):
+                    return current
+            current = current.__cause__
+        return None
+
+    def _problemText(self, error: BaseException) -> str:
+        cause = self._fatalCause(error)
+        value = cause if cause is not None else error
+        text = str(value).strip()
+        return text or type(value).__name__
+
     def _noteFatal(self, error: BaseException) -> bool:
         faulted = bool(getattr(self.controller, "faulted", False))
-        cause = _fatalCause(error)
+        cause = self._fatalCause(error)
         if cause is None and not faulted:
             return False
         reason = "workflow_faulted" if faulted else type(cause).__name__
@@ -167,7 +167,7 @@ class WorkflowChannel:
                     fatal = channel._noteFatal(error)
                     self._fail(
                         500 if fatal else 422, error, "task", "task --get",
-                        _problemText(error),
+                        channel._problemText(error),
                     )
 
             def do_POST(self):
@@ -190,7 +190,7 @@ class WorkflowChannel:
                     fatal = channel._noteFatal(error)
                     self._fail(
                         500 if fatal else 422, error, "request", "request",
-                        _problemText(error),
+                        channel._problemText(error),
                     )
 
             def _task(self):
@@ -215,7 +215,7 @@ class WorkflowChannel:
                     fatal = channel._noteFatal(error)
                     self._fail(
                         500 if fatal else 422, error, "task", "task --set",
-                        _problemText(error),
+                        channel._problemText(error),
                     )
                     return
                 self.reply(200, {"receipt": result.toDict()})
@@ -240,10 +240,10 @@ class WorkflowChannel:
                     fatal = channel._noteFatal(error)
                     self._fail(
                         500 if fatal else 422, error, command, "query",
-                        _problemText(error),
+                        channel._problemText(error),
                     )
                     return
-                self.reply(200, {"result": _encodeQuery(result)})
+                self.reply(200, {"result": channel._queryEncoder.encode(result)})
 
             def _authorized(self):
                 if not secrets.compare_digest(

@@ -13,7 +13,7 @@ from uuid import uuid4
 import yaml
 
 from openlibr.agent import AgentResult, EnvironmentUnavailable
-from ..pipeline import createExecutor
+from ..pipeline import createAgent
 from ..config import Config
 from ..logging import RunLog
 from ..prompts import PromptError, callerGuidance
@@ -413,7 +413,7 @@ class CliApplication:
         parser: CliParser | None = None,
         outlet=None,
         clientFactory=None,
-        executorFactory=None,
+        agentFactory=None,
         workflowFactory=None,
         queryRunner=None,
     ) -> None:
@@ -422,7 +422,7 @@ class CliApplication:
         self.parser = parser if parser is not None else CliParser()
         self.outlet = outlet if outlet is not None else TerminalOutlet()
         self.clientFactory = clientFactory if clientFactory is not None else WorkflowClient
-        self.executorFactory = executorFactory if executorFactory is not None else createExecutor
+        self.agentFactory = agentFactory if agentFactory is not None else createAgent
         self.workflowFactory = workflowFactory if workflowFactory is not None else WorkflowInvocation
         self.queryRunner = queryRunner if queryRunner is not None else runQuery
 
@@ -604,7 +604,7 @@ class CliApplication:
 
     def _chat(self, args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliError:
         return ChatInvocation(
-            args, config, run, executorFactory=self.executorFactory,
+            args, config, run, agentFactory=self.agentFactory,
         ).run()
 
 
@@ -729,13 +729,13 @@ class ChatInvocation:
 
     def __init__(
         self, args: Namespace, config: Config, run: RunLog,
-        executorFactory=None,
+        agentFactory=None,
     ) -> None:
         self.args = args
         self.config = config
         self.log = run
-        self.executorFactory = executorFactory if executorFactory is not None else createExecutor
-        self.executor = None
+        self.agentFactory = agentFactory if agentFactory is not None else createAgent
+        self.agent = None
 
     def run(self) -> AgentResult | _CliError:
         self.log.publish(
@@ -748,7 +748,7 @@ class ChatInvocation:
         )
         self.log.logger(__name__, invocationId=call.invocationId).info(
             "Starting agent invocation", extra={"event": "invocation_started"})
-        result = self.executor.run(call.context, call.message)
+        result = self.agent.run(call.context, call.message)
         self.log.publish("running", activity="chat", action="result_received", current={
             "invocationId": call.invocationId, "runtimeStatus": result.status,
             "complete": result.complete,
@@ -765,11 +765,11 @@ class ChatInvocation:
                 overrides[key] = json.loads(value)
             except json.JSONDecodeError:
                 overrides[key] = value
-        self.executor = self.executorFactory(
+        self.agent = self.agentFactory(
             self.config, self.args.harness, projectDirectory=self.args.work_dir,
             overrides=overrides,
         )
-        context = self.executor.newContext()
+        context = self.agent.newContext()
         if self.args.always_on is not None:
             context.setAlwaysOnText(self.args.always_on, mode="replace")
         else:

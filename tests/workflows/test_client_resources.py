@@ -8,6 +8,9 @@ import pytest
 
 from openlibr import Config
 from openlibr import pipeline
+from openlibr.assembly.protection import WorkflowPolicyAssembler
+from openlibr.assembly.snapshot import ConfigSnapshot
+from openlibr.assembly.target import WorkflowTarget
 
 
 pytestmark = pytest.mark.unit
@@ -19,8 +22,9 @@ def test_workflow_policy_declares_python_libraries_and_packages_only(tmp_path):
         "paths": {"library": "library"},
         "executionEnvironment": {"mode": "sandbox"},
     })
-    policy = pipeline._workflowPolicy(
-        config, config.getPath("library"), (),
+    snapshot = ConfigSnapshot(config)
+    policy = WorkflowPolicyAssembler(snapshot).assemble(
+        WorkflowTarget(snapshot, materialPaths=()),
     )
     declared = set(policy.read_only_paths)
     for name in ("openlibr", "openlibr.agent", "yaml"):

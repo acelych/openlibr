@@ -198,7 +198,7 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
     controller = WorkflowController(
         KnowledgeLibrary(tmp_path / "library"), WorkflowRequest("add", text="raw")
     )
-    result = WorkflowRunner(controller).run(TwoStateExecutor())
+    result = WorkflowRunner(controller).run(lambda: TwoStateExecutor())
 
     assert result.status == "failed"
     assert TwoStateExecutor.calls == 2
@@ -256,7 +256,7 @@ def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_pat
             KnowledgeLibrary(tmp_path / f"library{index}"),
             WorkflowRequest("add", text="raw"),
         )
-        WorkflowRunner(controller).run(ReplayingExecutor())
+        WorkflowRunner(controller).run(lambda: ReplayingExecutor())
 
     assert len(channels) == 2
     assert channels[0] is not channels[1]
@@ -548,7 +548,7 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
             assert not errors, errors
             return AgentResult("cancelled")
 
-    result = WorkflowRunner(controller).run(WaitingExecutor())
+    result = WorkflowRunner(controller).run(lambda: WaitingExecutor())
 
     assert result.status == "failed"
     assert "OSError" in result.reason
@@ -651,7 +651,7 @@ def test_runner_does_not_mask_channel_fatal_with_a_faulted_run_log(tmp_path):
             run.faulted = True
             return AgentResult("cancelled")
 
-    result = WorkflowRunner(controller).run(FatalExecutor(), run)
+    result = WorkflowRunner(controller).run(lambda: FatalExecutor(), run)
 
     assert result.status == "failed"
     assert "OSError" in result.reason

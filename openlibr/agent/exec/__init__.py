@@ -2,12 +2,13 @@
 
 from ..utils.configuration import EnvironmentPolicy, PathBinding
 from .environment import (
-    EnvironmentRequirements, EnvironmentUnavailable,
+    BindingTargets, EnvironmentRequirements, EnvironmentUnavailable,
     ExecutionEnvironment, RunEnvironment,
 )
 from .process import ProcessExecution, ProcessRunner
 
 __all__ = [
-    "EnvironmentPolicy", "EnvironmentRequirements", "EnvironmentUnavailable",
-    "ExecutionEnvironment", "PathBinding", "RunEnvironment", "ProcessExecution", "ProcessRunner",
+    "BindingTargets", "EnvironmentPolicy", "EnvironmentRequirements",
+    "EnvironmentUnavailable", "ExecutionEnvironment", "PathBinding",
+    "RunEnvironment", "ProcessExecution", "ProcessRunner",
 ]

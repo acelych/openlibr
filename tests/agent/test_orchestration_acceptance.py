@@ -462,14 +462,14 @@ def test_workflow_runner_drives_the_agent_with_workflow_parameters(tmp_path):
         WorkflowRequest("ask", question="what applies?"),
     )
 
-    class AgentExecutor:
+    class WrappedAgent:
         def newContext(self):
             return agent.newContext()
 
         def run(self, context, message):
             return agent.run(context, message)
 
-    result = WorkflowRunner(controller).run(AgentExecutor())
+    result = WorkflowRunner(controller).run(lambda: WrappedAgent())
 
     assert result.status == "incomplete"
     observation = AcceptanceEchoHarness.observations[-1]

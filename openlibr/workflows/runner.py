@@ -1,7 +1,8 @@
-"""Launch one Agent per business state and stop when state completion disagrees."""
+"""Launch one Agent per business activity and stop when state completion disagrees."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,18 +46,30 @@ class WorkflowRunner:
         self.workDirectory = workDirectory
         self.pythonPath = pythonPath
 
-    def run(self, executor: Agent, run: RunLog | None = None) -> WorkflowResult:
+    def run(
+        self, agentFactory: Callable[[], Agent], run: RunLog | None = None,
+    ) -> WorkflowResult:
         if self.taskDirectory is not None:
             self.taskDirectory.mkdir(parents=True, exist_ok=True)
         observer = _RunObserver(run, self.controller) if run is not None else None
+        state: str | None = None
+        agent: Agent | None = None
         while not self.controller.finished:
+            currentState = self.controller.activity
+            if currentState != state:
+                # A new business activity gets its own Agent. An action is only
+                # an in-state phase: it must not restart the model or context.
+                state = currentState
+                agent = None
             if self.controller.stateComplete:
                 if not self.controller.stateEndConfirmed:
                     # A previous Agent may have completed the state and then
                     # failed or crashed. Re-open only this state's finish path;
                     # do not advance or redo any consumed task.
+                    if agent is None:
+                        agent = agentFactory()
                     result, fatal = self._invoke(
-                        executor, observer, run, finishOnly=True,
+                        agent, observer, run, finishOnly=True,
                     )
                     if fatal is not None:
                         return self._fatal(fatal)
@@ -72,8 +85,10 @@ class WorkflowRunner:
             task = self.controller.task()
             if task is None:
                 return self._incomplete("当前状态没有可提交任务")
+            if agent is None:
+                agent = agentFactory()
             result, fatal = self._invoke(
-                executor, observer, run, finishOnly=False,
+                agent, observer, run, finishOnly=False,
             )
             if fatal is not None:
                 return self._fatal(fatal)
@@ -89,7 +104,7 @@ class WorkflowRunner:
             self.controller.answer, self.controller.counts(), None,
         )
 
-    def _invoke(self, executor, observer, run, *, finishOnly: bool):
+    def _invoke(self, agent, observer, run, *, finishOnly: bool):
         invocationId = f"invocation-{uuid4().hex}"
         taskFile = self._taskFile(invocationId)
         cancellation = Event()
@@ -118,7 +133,7 @@ class WorkflowRunner:
                 )
             try:
                 self._validate(finishOnly=finishOnly)
-                context = executor.newContext()
+                context = agent.newContext()
                 context.setEnvironment(environment)
                 context.setCancellation(cancellation)
                 context.setRequiredCapabilities(("loopback",))
@@ -138,7 +153,7 @@ class WorkflowRunner:
                     raise WorkflowError(
                         f"Prompt composition failed: {error}"
                     ) from error
-                result = executor.run(context, message)
+                result = agent.run(context, message)
             finally:
                 if taskFile is not None:
                     taskFile.unlink(missing_ok=True)
@@ -214,9 +229,26 @@ class WorkflowRunner:
             data["workDirectory"] = str(self.workDirectory)
         if self.materialPaths:
             data["materialPaths"] = [
-                _materialData(path) for path in self.materialPaths
+                self._materialData(path) for path in self.materialPaths
             ]
         return data
+
+    def _materialData(self, path: Path) -> dict:
+        if path.is_file():
+            return {"path": str(path), "kind": "file", "entries": [], "unreadable": False}
+        try:
+            entries = sorted(path.iterdir(), key=lambda entry: entry.name)
+        except OSError:
+            return {"path": str(path), "kind": "directory", "entries": [], "unreadable": True}
+        return {
+            "path": str(path), "kind": "directory",
+            "entries": [
+                {"name": entry.name, "suffix": "/" if entry.is_dir() else ""}
+                for entry in entries[:50]
+            ],
+            "more": max(0, len(entries) - 50),
+            "unreadable": False,
+        }
 
     def _fatal(self, reason: str) -> WorkflowResult:
         return WorkflowResult(
@@ -334,9 +366,9 @@ class _RunObserver:
             "actionStartedAt": self._actionStartedAt,
             "itemStartedAt": self._itemStartedAt,
             "elapsed": {
-                "state": _elapsed(self._stateStarted, observedAt),
-                "action": _elapsed(self._actionStarted, observedAt),
-                "item": _elapsed(self._itemStarted, observedAt),
+                "state": self._elapsed(self._stateStarted, observedAt),
+                "action": self._elapsed(self._actionStarted, observedAt),
+                "item": self._elapsed(self._itemStarted, observedAt),
             },
             "processingStage": trigger,
             "runtimeStatus": runtimeStatus,
@@ -354,8 +386,20 @@ class _RunObserver:
             progress=self.controller.counts(), trigger=trigger,
         )
 
+    @staticmethod
+    def _elapsed(started: float | None, observedAt: float) -> float:
+        return 0.0 if started is None else max(0.0, observedAt - started)
+
+    @staticmethod
+    def _timestamp() -> str:
+        return (
+            datetime.now(timezone.utc)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+
     def _refreshClocks(self, observedAt: float) -> None:
-        now = _now()
+        now = self._timestamp()
         activity = self.controller.activity
         action = self.controller.action
         task = self.controller.task()
@@ -369,29 +413,3 @@ class _RunObserver:
         if self._itemStarted is None or item != self._item:
             self._item, self._itemStartedAt = item, now
             self._itemStarted = observedAt
-
-
-def _elapsed(started: float | None, observedAt: float) -> float:
-    return 0.0 if started is None else max(0.0, observedAt - started)
-
-
-def _materialData(path: Path) -> dict:
-    if path.is_file():
-        return {"path": str(path), "kind": "file", "entries": [], "unreadable": False}
-    try:
-        entries = sorted(path.iterdir(), key=lambda entry: entry.name)
-    except OSError:
-        return {"path": str(path), "kind": "directory", "entries": [], "unreadable": True}
-    return {
-        "path": str(path), "kind": "directory",
-        "entries": [
-            {"name": entry.name, "suffix": "/" if entry.is_dir() else ""}
-            for entry in entries[:50]
-        ],
-        "more": max(0, len(entries) - 50),
-        "unreadable": False,
-    }
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")

@@ -6,11 +6,15 @@ import shutil
 import pytest
 
 from openlibr.agent import Agent, EnvironmentPolicy, ModelConfig, PathBinding
+from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.agent.harness.native import NativeHarness
 from openlibr import Config
+from openlibr.assembly.harness import HarnessAssembler, HarnessOverrides
+from openlibr.assembly.protection import ProtectedResources
+from openlibr.assembly.snapshot import ConfigSnapshot
 from openlibr.pipeline import (
-    _protectedResources, createExecutor, createWorkflowExecutor,
-    environmentPolicyFromConfig, listHarnessModels, openCodeNativePaths,
+    assembleHarnessConfig, createAgent, createWorkflowAgent,
+    environmentPolicyFromConfig, listHarnessModels, validateWorkflowResources,
 )
 
 
@@ -43,7 +47,7 @@ def requireSandboxBackend():
         )
 
 
-def test_create_executor_returns_the_configured_agent(tmp_path):
+def test_create_agent_returns_the_configured_agent(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     config = hostConfig(tmp_path)
@@ -56,7 +60,7 @@ def test_create_executor_returns_the_configured_agent(tmp_path):
         "harnesses": {"opencode": {"model": "vendor/model"}},
     })
 
-    agent = createExecutor(config)
+    agent = createAgent(config)
 
     assert isinstance(agent, Agent)
     cfg = agent.cfg
@@ -94,7 +98,7 @@ def test_opencode_gateway_construction_discovers_the_native_catalog(tmp_path):
         }},
     })
 
-    agent = createExecutor(config)
+    agent = createAgent(config)
 
     assert agent.cfg.harness.gateway.base_url == "http://127.0.0.1:9/v1"
     assert agent.cfg.harness.config_file is None
@@ -112,7 +116,7 @@ def test_opencode_gateway_model_must_be_in_the_construction_catalog(tmp_path):
     })
 
     with pytest.raises(ValueError, match="discovered"):
-        createExecutor(config)
+        createAgent(config)
 
 
 def test_model_without_provider_does_not_fall_back_by_name(tmp_path):
@@ -125,7 +129,7 @@ def test_model_without_provider_does_not_fall_back_by_name(tmp_path):
     })
 
     with pytest.raises(ValueError, match="provider/name"):
-        createExecutor(config)
+        createAgent(config)
 
 
 def test_workspace_priority_project_override_config_and_cwd(tmp_path, monkeypatch):
@@ -138,22 +142,22 @@ def test_workspace_priority_project_override_config_and_cwd(tmp_path, monkeypatc
     config = hostConfig(tmp_path)
     config.update({"paths": {"workDirectory": str(configured)}})
 
-    agent = createExecutor(
+    agent = createAgent(
         config, projectDirectory=project,
         overrides={"workDirectory": str(override)},
     )
     assert agent.cfg.paths.workspace == project.resolve()
 
-    agent = createExecutor(config, overrides={"workDirectory": str(override)})
+    agent = createAgent(config, overrides={"workDirectory": str(override)})
     assert agent.cfg.paths.workspace == override.resolve()
 
-    agent = createExecutor(config)
+    agent = createAgent(config)
     assert agent.cfg.paths.workspace == configured.resolve()
 
     fallback = tmp_path / "cwd"
     fallback.mkdir()
     monkeypatch.chdir(fallback)
-    agent = createExecutor(hostConfig(tmp_path / "fallback"))
+    agent = createAgent(hostConfig(tmp_path / "fallback"))
     assert agent.cfg.paths.workspace == fallback.resolve()
 
 
@@ -173,7 +177,7 @@ def test_opencode_paths_executable_and_model_reach_the_harness_group(tmp_path):
         }},
     })
 
-    cfg = createExecutor(config).cfg
+    cfg = createAgent(config).cfg
     options = cfg.harness.options
 
     assert cfg.harness.config_file == native.resolve()
@@ -204,7 +208,7 @@ def test_only_the_selected_product_reaches_the_agent(tmp_path):
         },
     })
 
-    cfg = createExecutor(
+    cfg = createAgent(
         config, overrides={"model": "override/model", "agent": "custom-agent"},
     ).cfg
 
@@ -235,7 +239,7 @@ def test_native_harness_can_be_selected_as_the_single_product(
         }},
     })
 
-    cfg = createExecutor(config).cfg
+    cfg = createAgent(config).cfg
 
     assert cfg.harness.name == "native"
     assert (cfg.model().provider, cfg.model().name) == ("native", "model")
@@ -259,7 +263,7 @@ def test_native_legacy_base_url_is_not_a_gateway(tmp_path, monkeypatch):
     })
 
     with pytest.raises(ValueError, match="Unknown native option"):
-        createExecutor(config)
+        createAgent(config)
 
 
 def test_list_harness_models_uses_the_harness_catalog(tmp_path):
@@ -308,7 +312,7 @@ def test_unknown_option_is_rejected_by_harness_construction(tmp_path):
     config.update({"harnesses": {"opencode": {"unknownOption": True}}})
 
     with pytest.raises(ValueError, match="Unknown opencode option"):
-        createExecutor(config)
+        createAgent(config)
 
 
 def test_open_code_native_paths_follow_named_environment_overrides(tmp_path):
@@ -324,12 +328,15 @@ def test_open_code_native_paths_follow_named_environment_overrides(tmp_path):
         }},
     })
 
-    native, database = openCodeNativePaths(config)
+    group = assembleHarnessConfig(config, "opencode")
 
-    assert native == (tmp_path / "native" / "effective.jsonc").resolve()
-    assert database == (tmp_path / "native" / "effective.db").resolve()
-    _native, memory = openCodeNativePaths(config, {"OPENCODE_DB": ":memory:"})
-    assert memory is None
+    assert group.config_file == (tmp_path / "native" / "effective.jsonc").resolve()
+    assert group.options["database"] == str(
+        (tmp_path / "native" / "effective.db").resolve()
+    )
+
+    config.update({"environment": {"opencode": {"OPENCODE_DB": ":memory:"}}})
+    assert assembleHarnessConfig(config, "opencode").options.get("database") is None
 
 
 def test_open_code_native_paths_merge_common_and_group_environment(tmp_path):
@@ -347,7 +354,7 @@ def test_open_code_native_paths_merge_common_and_group_environment(tmp_path):
         },
     })
 
-    cfg = createExecutor(config).cfg
+    cfg = createAgent(config).cfg
 
     assert cfg.harness.config_file == (
         tmp_path / "common" / "effective.jsonc"
@@ -355,6 +362,33 @@ def test_open_code_native_paths_merge_common_and_group_environment(tmp_path):
     assert cfg.harness.options["database"] == str(
         (tmp_path / "opencode" / "effective.db").resolve()
     )
+
+
+def test_dummy_adapter_uses_the_public_assembly_paths(tmp_path):
+    from examples.dummy_harness import DummyHarness
+
+    work = tmp_path / "work"
+    work.mkdir()
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "defaultHarness": "dummy",
+        "harnesses": {"dummy": {"model": "dummy-model"}},
+        "paths": {"library": "library"},
+        "executionEnvironment": {"mode": "host"},
+    })
+
+    assert {"alwaysOn", "cancellation", "loopback", "scopedEnvironment"} <= set(
+        DummyHarness.features
+    )
+    agent = createAgent(config)
+    assert isinstance(agent, Agent)
+    assert agent.cfg.harness.name == DummyHarness.name
+    assert agent.run(agent.newContext(), "hello").text == "dummy"
+
+    config.update({"executionEnvironment": {"mode": "sandbox"}})
+    workflowAgent = createWorkflowAgent(config, work)
+    assert workflowAgent.cfg.harness.name == DummyHarness.name
+    assert workflowAgent.cfg.exec.workspace_access == "read-only"
 
 
 def test_environment_policy_from_config_converts_resources(tmp_path):
@@ -407,7 +441,8 @@ def test_protected_resources_include_the_adapter_and_effective_native_paths(tmp_
         "environment": {"opencode": {"OPENCODE_DB": ":memory:"}},
     })
 
-    roots = _protectedResources(config, config.getPath("library"))
+    snapshot = ConfigSnapshot(config)
+    roots = ProtectedResources(snapshot).roots(config.getPath("library"))
 
     for expected in (
         config.getPath("library"),
@@ -422,23 +457,88 @@ def test_protected_resources_include_the_adapter_and_effective_native_paths(tmp_
     assert config.getPath("opencodeDatabase").resolve() not in roots
 
 
-def test_workflow_executor_requires_library_and_sandbox(tmp_path):
+def test_protected_resources_use_the_complete_assembly_environment(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    configHome = tmp_path / "xdg-config"
+    dataHome = tmp_path / "xdg-data"
+    config.update({
+        "paths": {"library": "library"},
+        "environment": {"common": {
+            "XDG_CONFIG_HOME": str(configHome),
+            "XDG_DATA_HOME": str(dataHome),
+        }},
+    })
+
+    snapshot = ConfigSnapshot(config)
+    roots = ProtectedResources(snapshot).roots(config.getPath("library"))
+    for expected in (
+        configHome / "opencode",
+        configHome / "opencode" / "auth.json",
+        dataHome / "opencode",
+        dataHome / "opencode" / "auth.json",
+    ):
+        assert expected.resolve() in roots
+
+    override = tmp_path / "override-config"
+    assembled = HarnessAssembler(snapshot).assemble(
+        "opencode",
+        HarnessOverrides({"environment": {"XDG_CONFIG_HOME": str(override)}}),
+    )
+    assert assembled.environment["XDG_CONFIG_HOME"] == str(override)
+    assert (override / "opencode").resolve() in OpenCodeHarness.protectedPaths(
+        assembled.config, environment=assembled.environment,
+    )
+
+
+def test_protected_resources_fail_closed_on_an_unassemblable_adapter(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "paths": {"library": "library"},
+        "harnesses": {"unregistered": {}},
+    })
+
+    snapshot = ConfigSnapshot(config)
+    with pytest.raises(KeyError):
+        ProtectedResources(snapshot).roots(config.getPath("library"))
+
+
+@pytest.mark.parametrize("target,message", [
+    ("relative/target", "Binding target must be absolute"),
+    ("/tmp/../escape", "Binding target must be absolute"),
+    ("${UNKNOWN}/target", "Unsupported binding target placeholder"),
+])
+def test_workflow_binding_targets_use_the_exec_placeholder_rules(
+    tmp_path, target, message,
+):
+    config = Config.load(tmp_path / "config.json")
+    config.update({
+        "paths": {"library": "library"},
+        "executionEnvironment": {"bindings": [{
+            "source": "outside", "target": target,
+        }]},
+    })
+
+    with pytest.raises(ValueError, match=message):
+        validateWorkflowResources(config)
+
+
+def test_workflow_agent_requires_library_and_sandbox(tmp_path):
     work = tmp_path / "work"
     config = Config.load(tmp_path / "config.json")
     config.update({"paths": {"library": None}})
 
     with pytest.raises(ValueError, match="knowledge library"):
-        createWorkflowExecutor(config, work)
+        createWorkflowAgent(config, work)
 
     config.update({
         "paths": {"library": "library"},
         "executionEnvironment": {"mode": "host"},
     })
     with pytest.raises(ValueError, match="sandbox"):
-        createWorkflowExecutor(config, work)
+        createWorkflowAgent(config, work)
 
 
-def test_workflow_executor_protects_the_adapter_with_a_read_only_policy(tmp_path):
+def test_workflow_agent_protects_the_adapter_with_a_read_only_policy(tmp_path):
     requireSandboxBackend()
     work = tmp_path / "work"
     work.mkdir()
@@ -450,7 +550,7 @@ def test_workflow_executor_protects_the_adapter_with_a_read_only_policy(tmp_path
         }},
     })
 
-    agent = createWorkflowExecutor(config, work)
+    agent = createWorkflowAgent(config, work)
 
     assert isinstance(agent, Agent)
     assert agent.cfg.paths.workspace == work.resolve()
@@ -477,7 +577,7 @@ def test_workflow_materials_cannot_overlap_the_artifact_directory(tmp_path):
     })
 
     with pytest.raises(ValueError, match="overlap"):
-        createWorkflowExecutor(
+        createWorkflowAgent(
             config, tmp_path / "work", materialPaths=(tmp_path,),
         )
 

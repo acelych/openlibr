@@ -180,7 +180,7 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
     config = Config.load(tmp_path / "config.json")
     runInvocationIds = []
 
-    class FakeExecutor:
+    class FakeAgent:
         def newContext(self):
             class Context:
                 def setAlwaysOn(self, source, mode="replace"):
@@ -199,7 +199,7 @@ def test_chat_maps_agent_result_at_outer_run_boundary(tmp_path, monkeypatch, cap
             )
 
     monkeypatch.setattr(
-        "openlibr.cli.main.createExecutor", lambda *args, **kwargs: FakeExecutor(),
+        "openlibr.cli.main.createAgent", lambda *args, **kwargs: FakeAgent(),
     )
     args = ["--config", str(config.configFile), "chat", "--message", "private prompt"]
     assert main(args) == (0 if outcome == "succeeded" else 1)
@@ -255,7 +255,7 @@ def test_chat_maps_session_and_always_on_sources_to_the_context(
         def setProductSessionID(self, value):
             self.productSessionID = value
 
-    class FakeExecutor:
+    class FakeAgent:
         def newContext(self):
             context = Context()
             seen.append(context)
@@ -265,7 +265,7 @@ def test_chat_maps_session_and_always_on_sources_to_the_context(
             return AgentResult("succeeded", text="ok")
 
     monkeypatch.setattr(
-        "openlibr.cli.main.createExecutor", lambda *args, **kwargs: FakeExecutor(),
+        "openlibr.cli.main.createAgent", lambda *args, **kwargs: FakeAgent(),
     )
 
     assert main([
@@ -289,7 +289,7 @@ def test_chat_maps_session_and_always_on_sources_to_the_context(
 def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys):
     def fail(*args, **kwargs):
         raise ValueError("private initialization detail")
-    monkeypatch.setattr("openlibr.cli.main.createExecutor", fail)
+    monkeypatch.setattr("openlibr.cli.main.createAgent", fail)
     config = Config.load(tmp_path / "config.json")
     assert main(["--config", str(config.configFile), "chat", "--message", "hello"]) == 1
     assert "initialization detail" in capsys.readouterr().err

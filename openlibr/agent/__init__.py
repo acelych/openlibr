@@ -13,7 +13,7 @@ from .exec import (
     ProcessExecution,
     ProcessRunner,
 )
-from .executor import Agent, AgentResult
+from .agent import Agent, AgentResult
 from .harness import ContextSerializer, Harness
 from .utils import (
     AgentConfig,

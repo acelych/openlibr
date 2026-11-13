@@ -85,8 +85,41 @@ class NativeHarness(Harness):
         cls.validateConfig({**cls._readConfigFile(configFile), **options})
 
     @classmethod
-    def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
+    def assembleConfig(
+        cls, cfg: HarnessConfigBuilder, *,
+        environment=None, paths=None, configDirectory=None, settings=None,
+    ) -> None:
         return None
+
+    @classmethod
+    def parseModel(cls, value: object) -> ModelConfig:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("model must be a nonempty string")
+        return ModelConfig(cls.name, value)
+
+    @classmethod
+    def requiredSettings(cls) -> tuple[str, ...]:
+        return ("model", "gateway")
+
+    @classmethod
+    def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
+        return (cfg.config_file,) if cfg.config_file is not None else ()
+
+    @classmethod
+    def prerequisitePaths(cls, cfg) -> tuple[tuple[str, Path], ...]:
+        return (("HTTP worker", cls.transportPath()),)
+
+    @classmethod
+    def validateExecutionPolicy(cls, policy) -> None:
+        if (
+            getattr(policy, "mode", None) == "host"
+            and not getattr(policy, "network", True)
+        ):
+            raise ValueError("Native HTTP cannot enforce network=False in host mode")
+
+    @classmethod
+    def formatModel(cls, model: ModelConfig) -> str:
+        return model.name
 
     @classmethod
     def validateConfig(cls, options) -> None:
@@ -193,10 +226,7 @@ class NativeHarness(Harness):
         )
         self._allowedTools = self._toolValue(options.get("allowedTools"))
         self._toolDefinitions = NativeTools.definitions(self._allowedTools)
-        if config.exec.mode == "host" and not config.exec.network:
-            raise ValueError(
-                "Native HTTP cannot enforce network=False in host mode"
-            )
+        self.validateExecutionPolicy(config.exec)
         transport = self.transportPath()
         if not transport.is_file():
             raise FileNotFoundError(

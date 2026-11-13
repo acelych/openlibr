@@ -49,11 +49,91 @@ _ACTIONS_BY_ACTIVITY = {
 _UNSET = object()
 
 
-def expectedDerivedVisible(activity: str, action: str) -> bool:
-    """Authoritative derived-read permission for a validated stage pair."""
-    if activity == REORGANIZE:
-        return action == "edit_derived"
-    return activity in {RETAG, EDIT_FACTS, ANSWER}
+class _RequestIdentity:
+    """Material manifest and stable request key computed from one request."""
+
+    def __init__(self, request: "WorkflowRequest") -> None:
+        self.manifest = self._manifest(request)
+        self.key = self._key(request, self.manifest)
+
+    @staticmethod
+    def _hashFile(path: pathlib.Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _manifest(self, request: "WorkflowRequest") -> list[dict]:
+        """Hash every regular material file without following symlinks."""
+        manifests: list[dict] = []
+        for value in request.materials:
+            root = pathlib.Path(value)
+            if not root.is_absolute():
+                raise ValueError(f"Material path must be absolute: {value}")
+            try:
+                metadata = root.lstat()
+                for index in range(1, len(root.parts)):
+                    parent = pathlib.Path(*root.parts[:index])
+                    if stat.S_ISLNK(parent.lstat().st_mode):
+                        raise ValueError(
+                            f"Material path traverses a symbolic link: {parent}"
+                        )
+            except FileNotFoundError as error:
+                raise ValueError(f"Material path does not exist: {value}") from error
+            if stat.S_ISLNK(metadata.st_mode):
+                raise ValueError(f"Material path must not be a symbolic link: {value}")
+            if stat.S_ISREG(metadata.st_mode):
+                manifests.append({
+                    "path": str(value), "size": metadata.st_size,
+                    "sha256": self._hashFile(root),
+                })
+                continue
+            if not stat.S_ISDIR(metadata.st_mode):
+                raise ValueError(f"Material path must be a regular file or directory: {value}")
+            entries: list[dict] = []
+
+            def walk(directory: pathlib.Path, relative: pathlib.PurePosixPath) -> None:
+                with os.scandir(directory) as iterator:
+                    children = sorted(iterator, key=lambda item: item.name)
+                for child in children:
+                    childPath = directory / child.name
+                    relativePath = relative / child.name
+                    childMetadata = childPath.lstat()
+                    if stat.S_ISLNK(childMetadata.st_mode):
+                        raise ValueError(
+                            f"Material contains a symbolic link, refusing to read it: {childPath}"
+                        )
+                    if stat.S_ISDIR(childMetadata.st_mode):
+                        walk(childPath, relativePath)
+                    elif stat.S_ISREG(childMetadata.st_mode):
+                        entries.append({
+                            "path": relativePath.as_posix(),
+                            "size": childMetadata.st_size,
+                            "sha256": self._hashFile(childPath),
+                        })
+                    else:
+                        raise ValueError(
+                            f"Material contains an unsupported non-file entry: {childPath}"
+                        )
+
+            walk(root, pathlib.PurePosixPath())
+            manifests.append({"path": str(value), "entries": entries})
+        return manifests
+
+    @staticmethod
+    def _key(request: "WorkflowRequest", manifest: list[dict]) -> str:
+        payload = {
+            "operation": request.operation,
+            "text": request.text,
+            "materials": manifest,
+            "mergeIds": list(request.mergeIds),
+            "question": request.question,
+        }
+        canonical = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class WorkflowError(Exception):
@@ -71,86 +151,9 @@ class WorkflowError(Exception):
         self.command = command
 
 
-def _hashFile(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _materialManifest(request: "WorkflowRequest") -> list[dict]:
-    """Hash every regular material file without following symlinks."""
-    manifests: list[dict] = []
-    for value in request.materials:
-        root = pathlib.Path(value)
-        if not root.is_absolute():
-            raise ValueError(f"Material path must be absolute: {value}")
-        try:
-            metadata = root.lstat()
-            for index in range(1, len(root.parts)):
-                parent = pathlib.Path(*root.parts[:index])
-                if stat.S_ISLNK(parent.lstat().st_mode):
-                    raise ValueError(
-                        f"Material path traverses a symbolic link: {parent}"
-                    )
-        except FileNotFoundError as error:
-            raise ValueError(f"Material path does not exist: {value}") from error
-        if stat.S_ISLNK(metadata.st_mode):
-            raise ValueError(f"Material path must not be a symbolic link: {value}")
-        if stat.S_ISREG(metadata.st_mode):
-            manifests.append({
-                "path": str(value), "size": metadata.st_size, "sha256": _hashFile(root),
-            })
-            continue
-        if not stat.S_ISDIR(metadata.st_mode):
-            raise ValueError(f"Material path must be a regular file or directory: {value}")
-        entries: list[dict] = []
-
-        def walk(directory: pathlib.Path, relative: pathlib.PurePosixPath) -> None:
-            with os.scandir(directory) as iterator:
-                children = sorted(iterator, key=lambda item: item.name)
-            for child in children:
-                childPath = directory / child.name
-                relativePath = relative / child.name
-                childMetadata = childPath.lstat()
-                if stat.S_ISLNK(childMetadata.st_mode):
-                    raise ValueError(
-                        f"Material contains a symbolic link, refusing to read it: {childPath}"
-                    )
-                if stat.S_ISDIR(childMetadata.st_mode):
-                    walk(childPath, relativePath)
-                elif stat.S_ISREG(childMetadata.st_mode):
-                    entries.append({
-                        "path": relativePath.as_posix(),
-                        "size": childMetadata.st_size,
-                        "sha256": _hashFile(childPath),
-                    })
-                else:
-                    raise ValueError(
-                        f"Material contains an unsupported non-file entry: {childPath}"
-                    )
-
-        walk(root, pathlib.PurePosixPath())
-        manifests.append({"path": str(value), "entries": entries})
-    return manifests
-
-
-def _requestKey(request: "WorkflowRequest", manifest: list[dict]) -> str:
-    payload = {
-        "operation": request.operation,
-        "text": request.text,
-        "materials": manifest,
-        "mergeIds": list(request.mergeIds),
-        "question": request.question,
-    }
-    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def requestKey(request: "WorkflowRequest") -> str:
     """Stable identity for "the same request" across a crash/retry."""
-    return _requestKey(request, _materialManifest(request))
+    return _RequestIdentity(request).key
 
 
 @dataclass(frozen=True)
@@ -288,8 +291,9 @@ class WorkflowController:
         )
         self._knownKnowledge = library.contents()
         self._baseKnowledge = deepcopy(self._knownKnowledge)
-        self._materialManifest = _materialManifest(request)
-        self._key = _requestKey(request, self._materialManifest)
+        identity = _RequestIdentity(request)
+        self._materialManifest = identity.manifest
+        self._key = identity.key
         if checkpointKey is not None and checkpointKey != self._key:
             raise WorkflowError(
                 "Material inputs changed after the request identity was computed"
@@ -559,7 +563,7 @@ class WorkflowController:
         if activity == QUESTION and self._task is not None:
             if self._currentItem != self._task.itemId:
                 raise WorkflowError("Checkpoint current question item does not match task")
-        if self._derivedVisible != expectedDerivedVisible(activity, action):
+        if self._derivedVisible != self.expectedDerivedVisible(activity, action):
             raise WorkflowError(
                 "Checkpoint derived visibility does not match activity/action"
             )
@@ -833,12 +837,13 @@ class WorkflowController:
                 "A different request has an unfinished checkpoint; refusing to overwrite it"
             )
         try:
-            manifest = _materialManifest(request)
+            identity = _RequestIdentity(request)
         except (OSError, ValueError) as error:
             raise WorkflowError(
                 "Checkpoint input materials are unavailable or invalid"
             ) from error
-        currentKey = _requestKey(request, manifest)
+        manifest = identity.manifest
+        currentKey = identity.key
         if checkpoint.get("key") != currentKey:
             raise WorkflowError(
                 "Checkpoint material inputs changed; refusing to recover"
@@ -2031,6 +2036,13 @@ class WorkflowController:
                     related.add(experience.id)
         return related
 
+    @staticmethod
+    def expectedDerivedVisible(activity: str, action: str) -> bool:
+        """Authoritative derived-read permission for a validated stage pair."""
+        if activity == REORGANIZE:
+            return action == "edit_derived"
+        return activity in {RETAG, EDIT_FACTS, ANSWER}
+
     def validateStagePermissions(
         self, activity: str, action: str, derivedVisible: bool,
     ) -> None:
@@ -2046,7 +2058,7 @@ class WorkflowController:
         legal = _ACTIONS_BY_ACTIVITY.get(activity)
         if legal is None or action not in legal:
             raise WorkflowError(f"Unknown activity/action pair: {activity}/{action}")
-        expected = expectedDerivedVisible(activity, action)
+        expected = self.expectedDerivedVisible(activity, action)
         if derivedVisible is not expected:
             raise WorkflowError(
                 "Derived visibility is inconsistent with the controller stage: "

@@ -16,7 +16,7 @@ class OpenCodeHarness(Harness):
     """OpenCode 1.19.4 CLI with native configuration and session state."""
 
     name = "opencode"
-    supportedVersion = "1.19.4"
+    supportedVersion: str | None = "1.19.4"
     contextStages = ("beforeRequest",)
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
@@ -82,36 +82,116 @@ class OpenCodeHarness(Harness):
         return Path(value).expanduser().resolve()
 
     @classmethod
-    def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
-        configFile = os.environ.get("OPENCODE_CONFIG", "")
-        if configFile:
-            if cfg.config_file() is None:
-                cfg.config_file(str(Path(configFile).expanduser().resolve()))
+    def parseModel(cls, value: object) -> ModelConfig:
+        if not isinstance(value, str) or "/" not in value:
+            raise ValueError("model must use provider/name")
+        return super().parseModel(value)
+
+    @classmethod
+    def assembleConfig(
+        cls, cfg: HarnessConfigBuilder, *,
+        environment=None, paths=None, configDirectory=None, settings=None,
+    ) -> None:
+        values = dict(os.environ if environment is None else environment)
+        declared = dict(paths or {})
+        if settings is not None:
+            for name in ("database", "alwaysOnFile"):
+                if name in settings:
+                    raise ValueError(
+                        f"opencode {name} must use paths mapping"
+                    )
+        configFile = cls._anchoredPath(
+            declared.get("opencodeConfig"), configDirectory,
+        )
+        database = cls._anchoredPath(
+            declared.get("opencodeDatabase"), configDirectory,
+        )
+        alwaysOn = cls._anchoredPath(
+            declared.get("opencodeAlwaysOn"), configDirectory,
+        )
+
+        override = values.get("OPENCODE_CONFIG", "")
+        if override:
+            nativeConfig = cls._anchoredPath(override, configDirectory)
+        elif "opencodeConfig" in declared:
+            nativeConfig = configFile
         else:
             base = Path(
-                os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+                values.get("XDG_CONFIG_HOME") or Path.home() / ".config"
             ) / "opencode"
             existing = [
                 path for path in (base / "opencode.json", base / "opencode.jsonc")
                 if path.is_file()
             ]
-            if len(existing) == 1 and cfg.config_file() is None:
-                cfg.config_file(str(existing[0].expanduser().resolve()))
-        database = os.environ.get("OPENCODE_DB", "")
-        if database:
-            if database != ":memory:":
-                cfg.default(
-                    "database", str(Path(database).expanduser().resolve()),
-                )
-        else:
+            nativeConfig = (
+                existing[0].expanduser().resolve() if len(existing) == 1 else None
+            )
+        if cfg.config_file() is None and nativeConfig is not None:
+            cfg.config_file(str(nativeConfig))
+
+        override = values.get("OPENCODE_DB", "")
+        if override:
+            database = None if override == ":memory:" else (
+                cls._anchoredPath(override, configDirectory)
+            )
+        elif "opencodeDatabase" not in declared:
             candidate = Path(
-                os.environ.get("XDG_DATA_HOME")
+                values.get("XDG_DATA_HOME")
                 or Path.home() / ".local" / "share"
             ) / "opencode" / "opencode.db"
-            if candidate.is_file():
-                cfg.default(
-                    "database", str(candidate.expanduser().resolve()),
-                )
+            database = candidate.expanduser().resolve() if candidate.is_file() else None
+        if database is not None:
+            cfg.default("database", str(database))
+        elif "opencodeDatabase" in declared:
+            cfg.default("database", None)
+        if "opencodeAlwaysOn" in declared:
+            cfg.default(
+                "alwaysOnFile", None if alwaysOn is None else str(alwaysOn),
+            )
+
+    @classmethod
+    def pathSettings(cls) -> tuple[str, ...]:
+        return ("opencodeConfig", "opencodeDatabase", "opencodeAlwaysOn")
+
+    @classmethod
+    def configPathSettings(cls) -> tuple[str, ...]:
+        return ("opencodeConfig",)
+
+    @classmethod
+    def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
+        paths: list[Path] = []
+        if cfg.config_file is not None:
+            paths.append(cfg.config_file)
+        for name in ("database", "alwaysOnFile"):
+            value = cfg.options.get(name)
+            if isinstance(value, str) and value:
+                paths.append(Path(value).expanduser().resolve())
+        values = dict(os.environ if environment is None else environment)
+        values.update(cfg.environment)
+        configHome = Path(
+            values.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+        ).expanduser().resolve()
+        dataHome = Path(
+            values.get("XDG_DATA_HOME")
+            or Path.home() / ".local" / "share"
+        ).expanduser().resolve()
+        for base in (configHome, dataHome):
+            root = base / "opencode"
+            paths.extend((root, root / "auth.json"))
+        unique: list[Path] = []
+        for path in paths:
+            if path not in unique:
+                unique.append(path)
+        return tuple(unique)
+
+    @staticmethod
+    def _anchoredPath(value, configDirectory):
+        if value is None:
+            return None
+        path = Path(value).expanduser()
+        if not path.is_absolute() and configDirectory is not None:
+            path = Path(configDirectory) / path
+        return path.resolve() if configDirectory is not None else path
 
     def __init__(self, config) -> None:
         super().__init__(config)

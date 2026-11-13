@@ -50,9 +50,39 @@
 - `AgentConfig.toBuilder()` 将静态字段快照转回可变 builder；派生后重新 `build()`，原 `AgentConfig` 保持不变。
 - 禁止 `active`、`harnesses` 多组、`useHarness`、`withActiveHarness`、`group` 等把“选择配置组”和“设置字段”混在一起的入口。
 
+## Python 编码纪律
+
+本项目的 Python 代码按显式对象边界组织。语言本身不提供足够的结构约束，因此对象归属、生命周期和职责由本纪律与 UML 共同规定，并通过审查落实。
+
+- **对象拥有状态和行为**：领域行为放在对应对象内；模块只承载稳定的公开入口、薄适配或资源声明。模块级函数只做薄委托或适配，不承载业务流程、装配逻辑或私有辅助行为。
+- **禁止无归属的模块级函数**：模块级只保留稳定的公开入口或薄适配，并且必须有明确的设计入口。helper、业务流程、装配逻辑和辅助行为都作为对象方法或值对象/构建器的方法存在。模块级函数没有类型归属，不能进入 UML 和设计模型；无法说明归属的代码不得进入实现。该约束覆盖 `openlibr/cli` 以及 pipeline、workflow、adapter、LibView 等所有 Python 模块。
+- **禁止 god module**：一个模块不能同时承担配置转换、环境策略、adapter 装配、模型解析、资源保护、展示和编排。出现多类职责时，按所有权拆成有界协作者，而不是继续平铺函数。
+- **字段必须有归属和设计依据**：字段在类、值对象或构建器中显式声明并由其所有者维护；禁止给对象临时挂属性、用动态字段传递隐式状态，或引入没有 UML/设计依据的平行状态。每个字段都应能回答“谁拥有、谁修改、何时失效”。
+- **dataclass 只用于显式值对象**：允许不可变、带校验的值快照；禁止用裸 dataclass 承载可变服务状态、业务流程或临时字段集合。值对象必须维护自身不变量，不能成为逃避对象建模的数据袋。
+- **一个概念一个归属**：同一语义不能同时在多个函数、模块或对象里各有一套实现；公共入口、adapter 安装、模型解析、资源保护分别归其所属对象。
+- **UML 与代码同步**：新增或移动类、字段、关系、生命周期和公共入口时，同步更新对应设计/UML；代码结构与设计模型出现分叉时，先修正模型再继续实现。
+- **拒绝局部最优补丁**：新增函数、临时字段、兼容分支或特殊判断前，先确认所属对象和设计依据。补丁只能改变表面行为、不能说明归属时，回到对象建模阶段。
+- **审查门槛**：审查者把无归属的模块函数、裸 dataclass、临时字段、god module、平行实现和未对齐 UML 视为结构问题，而不是风格偏好；结构问题不能以测试通过或文案完整收口。
+
+## 审查者提示词
+
+审查者以理解、捍卫设计哲学和产品美学为核心，同时以第一次接入 OpenLibr 的下游开发者身份工作。
+
+- **使命**：理解这套设计哲学，捍卫它，判断系统是否以最自然、最一致的方式体现它。判断对象是完整接入体验和全局结构，单个 diff、单个测试或单个模块只作为证据。
+- **先理解，再判断**：阅读 AGENTS.md、DESIGN.md、AGENT.md、WORKFLOW.md，理解 Agent、Harness、adapter、workflow、LibView 各自的所有权和生命周期；先建立系统模型，再查看实现计划和已有结论。
+- **全局结构**：画出 Config → pipeline → Agent → Harness → adapter → workflow/CLI/LibView 的调用图和职责图；检查下游只表达业务决策、adapter 只负责自己的安装配置、Agent 只负责执行契约、pipeline 入口薄而清楚、公共命名和类型一致、新增 adapter 的接入成本可验证。
+- **真实体验**：从零写出下游最小接入、连续 workflow、多状态编排、失败重试和新增 adapter；记录新用户必须理解什么、复制什么、绕开什么、修改哪些文件。下游必须读源码、访问私有字段、复制内部解析或修改产品分支时，视为接入体验不合格的直接证据。
+- **对抗性**：主动构造最能推翻当前结论的下游用法，优先挑战全局结构和公共契约；测试通过、文档完整和局部正确作为证据，结果、使用体验和结构一致性作为最终门槛。细节在能够解释结构问题、体验问题或结果问题时进入结论。
+- **产品美学**：关注入口是否自然、职责是否单一、命名是否诚实、调用链是否短、新 adapter 是否能独立接入、下游代码是否像业务代码而不是内部装配代码；“能跑但难写”“测试通过但结构失衡”“示例存在但读者仍需读源码”视为不通过。
+- **审查维度**：设计哲学一致性、全局结构、接入体验、结果质量、结构美观、范例价值。
+- **输出**：结论通过或不通过；通过时说明这套接入作为范例的价值和值得记录的边界；不通过时列出真正阻断下游接入、破坏全局结构或损害范例价值的问题，每条给出 `file:line`、证据、影响的接入场景和应回到的阶段；最后回答“如果我是新下游作者，这套东西是否值得作为范例，为什么”。
+
+审查以全局结构、真实体验和结果为导向；细节服务于这些判断。
+
 ## 修改约定
 
 - 代码按现有职责收拢：共有领域行为放在对应抽象内，CLI 展示留在接口层，执行资源装配放在 pipeline，实际隔离由 exec 落实。复用现有 WorkflowTask／SubmissionResult／WorkflowResult／AgentResult／Config 等类型；不因多个调用点就新建根目录工具模块、通用 Command 基类／框架、命令注册表、执行框架或平行包装类型，也不给领域对象添加临时展示属性。类型别名随使用它的核心接口定义，不包装成工具类。
+- LibView 的 checks、模型查询、保存校验与受保护资源只消费 Harness 契约（`requiredSettings`、`validateConfig*`、`validateExecutable`、`validateExecutionPolicy`、`prerequisitePaths`、`protectedPaths`、`pathSettings`／`configPathSettings`、`formatModel`、`supportedVersion`），不按 `native`／`opencode` 产品名分支；adapter 的 config／database／auth 由 `protectedPaths(cfg, *, environment)` 按完整装配环境声明，新增 adapter 不需要修改 LibView 产品逻辑。adapter 装配失败是 checks 与保存校验的一等错误，保护根失败关闭。
 - `openlibr/cli` 不得包含模块级私有 `def _xxx()`；私有行为归其所属对象。模块级只保留稳定的公开入口／适配函数，并只做薄委托或适配：`main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery`。CLI 由 `CliApplication`、`CliParser`、私有 `_Parser`、`TerminalOutlet`、`WorkflowClient`、`WorkflowInvocation`、`ChatInvocation` 这些有界协作者承担；不新增通用 Command 基类／框架、命令注册表、执行框架或 QueryChain 执行对象。
 - 历史查询见 DESIGN 5.5／WORKFLOW 4.7：`--tag [TAG]` 是唯一标签参数，不带 s；`@` 是查询链内的实例传递，只有末端由统一终端出口渲染 YAML；`trace` 使用不带 # 的提交哈希，版本来源属于查询上下文，不给经验添加临时字段。`hist` 每个提交一条 `{commit: 前8, parent: 前8 或 null, changes: [...]}`，不另设 commit8／parent8。当前不存在的对象 seek 报不存在，先 hist 找旧提交再 trace 查询；历史同样执行当前阶段的派生读取限制且不改变 state。
 - 返回给命令行的内容采用 YAML、平实文本或 Markdown：`config`、`chat`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 优先规整排版。JSON 只用于声明或解释提交格式的示例，并须与真实输出分开标注；任务格式示例须明确声明为 JSON 字符串。提交答案仍用 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 的格式不变。`ask` 的 `abstract`／`reference` 用 YAML 输出，内部 `compose_answer` 提交使用相同字段结构的 JSON。

@@ -107,13 +107,17 @@ def usePromptCopy(tmp_path, monkeypatch):
 def allStageTasks(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     add = WorkflowController(library, WorkflowRequest("add", text="raw material"))
-    addExecutor = PromptDrivingExecutor(tmp_path)
-    assert WorkflowRunner(add).run(addExecutor).status == "succeeded"
+    addAgent = PromptDrivingAgent(tmp_path)
+    assert WorkflowRunner(add).run(
+        lambda: PromptDrivingAgent(tmp_path, addAgent.shared),
+    ).status == "succeeded"
     ask = WorkflowController(library, WorkflowRequest("ask", question="what applies?"))
-    askExecutor = PromptDrivingExecutor(tmp_path)
-    askExecutor.factualId = addExecutor.factualId
-    assert WorkflowRunner(ask).run(askExecutor).status == "succeeded"
-    return add, addExecutor, ask, askExecutor
+    askAgent = PromptDrivingAgent(tmp_path)
+    askAgent.factualId = addAgent.factualId
+    assert WorkflowRunner(ask).run(
+        lambda: PromptDrivingAgent(tmp_path, askAgent.shared),
+    ).status == "succeeded"
+    return add, addAgent, ask, askAgent
 
 
 @pytest.mark.unit
@@ -813,15 +817,25 @@ def test_finish_only_context_omits_completed_methods_materials_and_tasks(tmp_pat
     assert result.nextTask is None
 
 
-class PromptDrivingExecutor:
+class PromptDrivingAgent:
     """Fake harness that receives real task guidance through the CLI routes."""
 
-    def __init__(self, base):
+    def __init__(self, base, shared=None):
         self.base = base
-        self.calls = []
-        self.tasks = []
-        self.receipts = []
-        self.factualId = None
+        self.shared = shared if shared is not None else {
+            "calls": [], "tasks": [], "receipts": [], "factualId": None,
+        }
+        self.calls = self.shared["calls"]
+        self.tasks = self.shared["tasks"]
+        self.receipts = self.shared["receipts"]
+
+    @property
+    def factualId(self):
+        return self.shared["factualId"]
+
+    @factualId.setter
+    def factualId(self, value):
+        self.shared["factualId"] = value
 
     def newContext(self):
         return AgentContext("context", self.base)
@@ -869,12 +883,14 @@ class PromptDrivingExecutor:
 def test_same_invocation_stage_transition_delivers_next_guidance(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     controller = WorkflowController(library, WorkflowRequest("add", text="raw"))
-    executor = PromptDrivingExecutor(tmp_path)
-    result = WorkflowRunner(controller).run(executor)
+    agent = PromptDrivingAgent(tmp_path)
+    result = WorkflowRunner(controller).run(
+        lambda: PromptDrivingAgent(tmp_path, agent.shared),
+    )
     assert result.status == "succeeded"
 
     byInvocation = defaultdict(list)
-    for invocationId, task in executor.tasks:
+    for invocationId, task in agent.tasks:
         byInvocation[invocationId].append(task)
     actions = {
         invocationId: [task.action for task in tasks]
@@ -888,7 +904,7 @@ def test_same_invocation_stage_transition_delivers_next_guidance(tmp_path):
     for tasks in byInvocation.values():
         for previous, current in zip(tasks, tasks[1:]):
             receipt = next(
-                receipt for invocationId, task, receipt in executor.receipts
+                receipt for invocationId, task, receipt in agent.receipts
                 if task.taskId == previous.taskId
             )
             assert receipt.nextTask.taskId == current.taskId
@@ -904,7 +920,7 @@ def test_same_invocation_stage_transition_delivers_next_guidance(tmp_path):
     assert "prompts/methods/maintain_derived.md" in reorgTasks[1].instruction
     assert "prompts/methods/reorganize.md" not in reorgTasks[1].instruction
     reorgReceipt = next(
-        receipt for invocationId, task, receipt in executor.receipts
+        receipt for invocationId, task, receipt in agent.receipts
         if task.taskId == reorgTasks[0].taskId
     )
     assert reorgReceipt.nextTask.instruction == reorgTasks[1].instruction
@@ -920,9 +936,9 @@ def test_same_invocation_stage_transition_delivers_next_guidance(tmp_path):
 
 
 def test_all_nine_stage_tasks_have_english_instructions_details_and_examples(tmp_path):
-    add, addExecutor, ask, askExecutor = allStageTasks(tmp_path)
-    tasks = [task for _invocationId, task in addExecutor.tasks]
-    tasks.extend(task for _invocationId, task in askExecutor.tasks)
+    add, addAgent, ask, askAgent = allStageTasks(tmp_path)
+    tasks = [task for _invocationId, task in addAgent.tasks]
+    tasks.extend(task for _invocationId, task in askAgent.tasks)
     assert {
         "prepare_input", "tag_fact", "judge_current", "reorganize_tags",
         "edit_derived", "tag_derived", "tag_facts", "edit_description",

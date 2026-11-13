@@ -27,6 +27,42 @@ class EnvironmentRequirements:
     environment: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
+class BindingTargets:
+    """Resolve ``PathBinding`` targets against one concrete run context.
+
+    The exec layer owns placeholder semantics. Downstream preflight code passes
+    its known home/workspace/run paths and never reimplements the replacement
+    or validation rules.
+    """
+
+    def __init__(self, *, home: Path, workspace: Path, run: Path) -> None:
+        self._home = Path(home)
+        self._workspace = Path(workspace)
+        self._run = Path(run)
+
+    def resolve(self, target: str | None) -> Path | None:
+        if target is None:
+            return None
+        value = str(target)
+        for key, path in (
+            ("HOME", self._home),
+            ("WORKSPACE", self._workspace),
+            ("RUN", self._run),
+        ):
+            value = value.replace("${" + key + "}", str(path))
+        if "${" in value:
+            raise ValueError(
+                f"Unsupported binding target placeholder: {target}"
+            )
+        path = Path(value).expanduser()
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError(
+                "Binding target must be absolute or use "
+                "HOME/WORKSPACE/RUN placeholders"
+            )
+        return path
+
+
 class ExecutionEnvironment:
     """A build-time binding. The only resource deleted is a run-owned temp root."""
 
@@ -177,13 +213,12 @@ class RunEnvironment:
             raise
 
     def _target(self, binding: PathBinding) -> Path:
-        value = str(binding.target) if binding.target is not None else str(binding.source.resolve())
-        for key, path in (("HOME", self.home), ("WORKSPACE", self.workDirectory), ("RUN", self.root)):
-            value = value.replace("${" + key + "}", str(path))
-        target = Path(value)
-        if not target.is_absolute() or ".." in target.parts or "${" in value:
-            raise ValueError("Binding target must be absolute or use HOME/WORKSPACE/RUN placeholders")
-        return target
+        if binding.target is None:
+            return binding.source.resolve()
+        targets = BindingTargets(
+            home=self.home, workspace=self.workDirectory, run=self.root,
+        )
+        return targets.resolve(binding.target)
 
     def _bind(
         self, source: Path, target: Path, writable: bool,

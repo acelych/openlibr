@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..pipeline import createWorkflowExecutor, validateWorkflowResources
+from ..pipeline import createWorkflowAgent, validateWorkflowResources
 from ..config import Config
 from ..logging import RunLog
 from ..storage.library import KnowledgeLibrary, LibraryGitError
@@ -192,14 +193,15 @@ class WorkflowInvocation:
             if request.text:
                 materialsFile = work / "materials.txt"
                 materialsFile.write_text(request.text, encoding="utf-8")
-            executor = createWorkflowExecutor(
+            agentFactory = partial(
+                createWorkflowAgent,
                 self.config, work, resolvedMaterials, taskDirectory,
                 controller.library.root,
             )
             return WorkflowRunner(
                 controller, taskDirectory=taskDirectory, materialsFile=materialsFile,
                 materialPaths=tuple(resolvedMaterials), workDirectory=work,
-            ).run(executor, self.run)
+            ).run(agentFactory, self.run)
 
     def _publishFinalizing(
         self, phase: str, *, activity, action, counts,

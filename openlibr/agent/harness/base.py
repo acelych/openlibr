@@ -26,6 +26,7 @@ class Harness(ABC):
     """Configuration, context holding and one serial run at a time."""
 
     name: str = ""
+    supportedVersion: str | None = None
     features: tuple[str, ...] = ()
     contextStages: tuple[str, ...] = ("beforeRequest",)
     _registry: dict[str, type["Harness"]] = {}
@@ -86,6 +87,20 @@ class Harness(ABC):
         return tuple(cls._registry)
 
     @classmethod
+    def unregister(cls, name: str) -> None:
+        """Remove a named harness from the process registry.
+
+        Entry harnesses stay registered for the process lifetime. This is for
+        adapters installed temporarily by a caller, such as an isolated test,
+        so they do not leak into later harness discovery.
+        """
+        cls._loadEntry()
+        try:
+            del cls._registry[name]
+        except KeyError as error:
+            raise KeyError(name) from error
+
+    @classmethod
     def configSchema(cls) -> tuple[str, ...]:
         return ()
 
@@ -96,9 +111,98 @@ class Harness(ABC):
 
     @classmethod
     @abstractmethod
-    def assembleConfig(cls, cfg: HarnessConfigBuilder) -> None:
-        """Fill in the harness installation configuration; subclasses must implement."""
+    def assembleConfig(
+        cls, cfg: HarnessConfigBuilder, *,
+        environment: Mapping[str, str] | None = None,
+        paths: Mapping[str, object] | None = None,
+        configDirectory: Path | None = None,
+        settings: Mapping[str, object] | None = None,
+    ) -> None:
+        """Fill in the harness installation configuration; subclasses must implement.
+
+        The optional arguments are the downstream application's generic
+        assembly inputs: merged environment, raw named path settings and the
+        directory those paths are anchored to. Product-specific interpretation
+        stays inside each adapter.
+        """
         raise NotImplementedError
+
+    @classmethod
+    def parseModel(cls, value: object) -> ModelConfig:
+        """Resolve one configured model selector into the product identity."""
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("model must be a nonempty string")
+        if "/" in value:
+            provider, name = value.split("/", 1)
+            if not provider.strip() or not name.strip():
+                raise ValueError("model must use provider/name")
+            return ModelConfig(provider, name)
+        return ModelConfig(cls.name, value)
+
+    @classmethod
+    def requiredSettings(cls) -> tuple[str, ...]:
+        """Return downstream settings names this adapter requires before use."""
+        return ()
+
+    @classmethod
+    def pathSettings(cls) -> tuple[str, ...]:
+        """Return downstream ``paths`` keys owned by this adapter.
+
+        LibView uses this declaration to decide which mapped configuration
+        resources may be edited; it does not branch on product names.
+        """
+        return ()
+
+    @classmethod
+    def configPathSettings(cls) -> tuple[str, ...]:
+        """Return ``paths`` keys that point at an adapter configuration file."""
+        return ()
+
+    @classmethod
+    def protectedPaths(
+        cls, cfg: HarnessConfig, *,
+        environment: Mapping[str, str] | None = None,
+    ) -> tuple[Path, ...]:
+        """Return installation resources the downstream must not expose.
+
+        Adapters include their config, database and authentication resources
+        here so downstream protection and overlap checks stay product-neutral.
+        ``environment`` is the complete assembly environment (root common,
+        harness-scoped values and this invocation's explicit overrides) so an
+        adapter resolves the same roots it used during ``assembleConfig``.
+        """
+        return ()
+
+    @classmethod
+    def prerequisitePaths(
+        cls, cfg: HarnessConfig,
+    ) -> tuple[tuple[str, Path], ...]:
+        """Return named installed resources the adapter needs at run time.
+
+        Labels are user-facing categories such as ``HTTP worker``; downstream
+        checks report a missing path without knowing the adapter product.
+        """
+        return ()
+
+    @classmethod
+    def validateConfigFile(cls, configFile: Path | None, options: Mapping) -> None:
+        """Validate an adapter-owned config file; most adapters do not use one."""
+        return None
+
+    @classmethod
+    def validateExecutable(cls, value: str) -> str:
+        """Validate an adapter executable; most adapters defer to the runner."""
+        return value
+
+    @classmethod
+    def validateExecutionPolicy(cls, policy: object) -> None:
+        """Reject execution policies the adapter cannot honour."""
+        return None
+
+    @classmethod
+    def formatModel(cls, model: ModelConfig) -> str:
+        """Render one discovered model for downstream display."""
+        return f"{model.provider}/{model.name}"
 
     def __init__(self, config: AgentConfig) -> None:
         if not isinstance(config, AgentConfig):
