@@ -92,7 +92,7 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 后端能力调整：
 
 - `SettingsView.library` 增加 `writable: boolean` 和 `blockedReason: string|null`。顶层 `settings.writable`／`blockedReason` 只描述配置文件可写性与运行锁、未处理 checkpoint、配置目录权限等全局阻止；`library.writable`／`blockedReason` 描述知识库操作能力。坏库、库外条目、symlink 或未配置库路径不再阻止模型、执行环境、环境变量和应用路径修复的保存。
-- harness 写入校验按选中 descriptor 的可编辑 `options` 过滤：`configFile`、`database`、`alwaysOnFile`、`workDirectory`、`environment` 因已有独立 paths／environment 映射，不通过 `harnesses.<name>` 写入；未注册选项返回 400。`agent`／`promptMode`／`permissions` 仍作为已有底层值保留，但普通表单不再提交。
+- harness 写入校验按选中 Harness 子类的 `configSchema` 可编辑选项过滤：`database`、`alwaysOnFile`、`workDirectory`、`environment` 因已有独立 paths／environment 映射，不通过 `harnesses.<name>` 写入；未注册选项返回 400。`agent`／`promptMode`／`permissions` 仍作为已有底层值保留，但普通表单不再提交。
 - 仅当 patch 触及 `paths.library` 或 `paths.opencodeConfig` 时执行库路径校验。`paths.library=null` 时仍可保存 harness model、logging、environment 等通用设置；显式删除已有库路径返回 422；修复库路径不要求旧库是专用目录或非 symlink，库初始化／重置仍严格校验。
 
 前端页面把“Agent 执行系统”和“OpenLibr 应用”分成两个始终挂载、以 `hidden` 切换的 `tabpanel`，保留跨 tab 未提交输入；显式重读或保存成功后通过 epoch 重置局部表单状态。静态检查复用同一次 `checksQuery`：`path.library`／`path.logs`／`path.state` 归入应用区“应用资源检查”，执行系统区保留 Python、Git、harness、沙箱、原生配置和通用运行资源。

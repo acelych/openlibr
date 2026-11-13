@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from libview.admin import _modelIdentifiers, _overlaps, _redact
+from libview.admin import _harnessGateway, _harnessOptions, _overlaps, _redact
 
 pytestmark = pytest.mark.unit
 
@@ -70,20 +70,30 @@ def test_redaction_covers_nested_harness_environments_and_credential_lists():
     assert values["harnesses"]["native"]["allowedTools"][1]["secret"] == secret
 
 
-def test_native_model_output_is_filtered_to_identifiers_only():
-    output = "\n".join([
-        "openai/gpt-5.4",
-        "  cannbot/DeepSeek-V4.1-Flash  ",
-        "not a model",
-        "provider/model/extra",
-        "provider/model:variant",
-        "openai/gpt-5.4",
-    ])
-    assert _modelIdentifiers(output) == [
-        "cannbot/DeepSeek-V4.1-Flash",
-        "openai/gpt-5.4",
-        "provider/model:variant",
-    ]
+def test_native_harness_options_exclude_gateway_and_fixed_fields():
+    from openlibr.agent.harness.native import NativeHarness
+
+    options = _harnessOptions(NativeHarness, {
+        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
+        "model": "local/model",
+        "requestTimeout": 12.0,
+        "allowedTools": ["run_command"],
+    })
+    assert options == {"requestTimeout": 12.0, "allowedTools": ["run_command"]}
+
+
+def test_native_gateway_comes_only_from_the_fixed_field():
+    gateway = _harnessGateway({
+        "gateway": "http://127.0.0.1:8080/v1",
+    })
+    assert gateway is not None
+    assert gateway.base_url == "http://127.0.0.1:8080/v1"
+    assert gateway.api_key_env is None
+
+    assert _harnessGateway({
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "apiKeyEnv": "LEGACY_KEY",
+    }) is None
 
 
 def test_overlap_detects_equal_and_nested_paths(tmp_path):

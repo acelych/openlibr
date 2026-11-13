@@ -8,6 +8,7 @@ returns native configuration or authentication material.
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import re
@@ -16,11 +17,16 @@ import stat
 import subprocess
 import sys
 
-from openlibr.agent.harness.entry.opencode import OpenCodeConfig
-from openlibr.agent.harness.native import NativeConfig
-from openlibr.agent.harness.native.runtime import TRANSPORT_PATH
+from openlibr.agent import Harness
+from openlibr.agent.harness.native import NativeHarness
+from openlibr.agent.utils import GatewayConfig, HarnessConfig
 
-from openlibr.pipeline import environmentPolicyFromConfig, openCodeNativePaths
+from openlibr.pipeline import (
+    environmentPolicyFromConfig,
+    gatewayValue,
+    listHarnessModels,
+    openCodeNativePaths,
+)
 from openlibr.config import Config, ConfigBusyError
 from openlibr.logging import (
     RunAlreadyActive,
@@ -46,14 +52,18 @@ _TOP_LEVEL_PATCH_KEYS = {
     "executionEnvironment",
 }
 _EDITABLE_PATHS = {"library", "opencodeConfig"}
-# Descriptor options backed by dedicated paths/environment mappings. Exposing
+# Harness settings backed by dedicated paths/environment mappings. Exposing
 # them through harnesses.<name> would create a second storage source.
 _STRUCTURED_HARNESS_OPTIONS = {
-    "configFile", "database", "alwaysOnFile", "workDirectory", "environment",
+    "config_file", "database", "alwaysOnFile", "workDirectory", "environment",
 }
+# HarnessConfig fixed fields and the downstream model setting are patchable for
+# every registered harness; residual options come from configSchema().
+_FIXED_HARNESS_SETTINGS = {"executable", "model", "gateway"}
+# Runtime-owned fields may appear in an already loaded native configuration but
+# are not accepted through new patches.
 _KNOWLEDGE_FILES = ("tag.jsonl", "fact.jsonl", "deriv.jsonl")
 _LIBRARY_ENTRIES = {*_KNOWLEDGE_FILES, ".git", ".openlibr.lock"}
-_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:+-]*$")
 _SENSITIVE_NAME = re.compile(
     r"(token|secret|password|passwd|credential|api[-_]?key|access[-_]?key|"
     r"private[-_]?key|auth)",
@@ -64,7 +74,6 @@ _CHECK_STATUSES = {"ready", "missing", "unsupported", "unavailable"}
 _VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 _QUOTED_TEXT = re.compile(r"'[^']*'|\"[^\"]*\"")
 _ENVIRONMENT_PATH = re.compile(r"^(?:environment|harnesses\.[^.]+\.environment)$")
-_NATIVE_REQUIRED = ("model", "baseUrl")
 
 
 def _sanitizedMessage(error: object, limit: int = 200) -> str:
@@ -145,33 +154,132 @@ def _rejectEnvironmentPlaceholders(environment: dict, prefix: str) -> None:
                 )
 
 
-def _nativeSettingsValues(settings: dict) -> dict:
-    values = deepcopy(settings)
-    workDirectory = values.get("workDirectory")
-    if workDirectory is None:
-        values.pop("workDirectory", None)
+def _harnessClass(name: object) -> type[Harness]:
+    if not isinstance(name, str) or not name:
+        raise KeyError(name)
+    return Harness.resolve(name)
+
+
+def _harnessDescription(harnessClass: type[Harness]) -> str:
+    text = (harnessClass.__doc__ or "").strip()
+    return text.splitlines()[0] if text else harnessClass.name
+
+
+def _editableHarnessOptions(harnessClass: type[Harness]) -> set[str]:
+    """Residual options accepted through harnesses.<name>."""
+    return {
+        option for option in harnessClass.configSchema()
+        if option not in _STRUCTURED_HARNESS_OPTIONS
+    }
+
+
+def _editableHarnessSettings(harnessClass: type[Harness]) -> set[str]:
+    return _FIXED_HARNESS_SETTINGS | _editableHarnessOptions(harnessClass)
+
+
+def _acceptedHarnessSettings(
+    name: str, harnessClass: type[Harness],
+) -> set[str]:
+    accepted = _editableHarnessSettings(harnessClass)
+    if name == "native":
+        accepted = accepted | {"config_file"}
+    return accepted
+
+
+def _harnessOptions(
+    harnessClass: type[Harness], settings: dict,
+) -> dict:
+    fixed = _STRUCTURED_HARNESS_OPTIONS | _FIXED_HARNESS_SETTINGS
+    return {
+        key: value for key, value in settings.items()
+        if key in harnessClass.configSchema() and key not in fixed
+    }
+
+
+def _harnessGateway(settings: dict) -> GatewayConfig | None:
+    return gatewayValue(settings.get("gateway"))
+
+
+def _nativeMissing(settings: dict) -> list[str]:
+    missing: list[str] = []
+    if settings.get("model") is None:
+        missing.append("harnesses.native.model")
+    if settings.get("gateway") is None:
+        missing.append("harnesses.native.gateway")
+    return missing
+
+
+def _effectiveEnvironment(config: Config, policy: object | None, name: str) -> dict[str, str]:
+    effective = {
+        variable: os.environ[variable]
+        for variable in getattr(policy, "inherit_environment", ())
+        if variable in os.environ
+    }
+    effective.update(config.getEnvironment(name))
+    return effective
+
+
+def _nativeConfigPath(config: Config, value: object) -> Path | None:
+    if value is None:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = config.configDirectory / path
+    return path.resolve()
+
+
+def _validateNativeSettings(
+    settings: dict, configFile: Path | None,
+) -> None:
+    """Validate native options and interpreter resolution for save and checks."""
+    options = _harnessOptions(NativeHarness, settings)
+    NativeHarness.validateConfigFile(configFile, options)
+    executable = settings.get("executable")
+    if executable is not None:
+        NativeHarness.resolveExecutable(executable)
+
+
+def _modelValue(name: str, value: object) -> None:
+    if value is None:
+        return
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("model must be a nonempty string or null")
+    if name == "opencode":
+        parts = value.split("/", 1)
+        if len(parts) != 2 or not all(part.strip() for part in parts):
+            raise ValueError("model must be provider/model, or null")
+
+
+def _validateHarnessSettingsValues(
+    config: Config, name: str, harnessClass: type[Harness], settings: dict,
+) -> None:
+    unsupported = set(settings) - _acceptedHarnessSettings(name, harnessClass)
+    if unsupported:
+        raise ValueError(
+            "unsupported fields: " + ", ".join(sorted(unsupported))
+        )
+    _modelValue(name, settings.get("model"))
+    options = _harnessOptions(harnessClass, settings)
+    executable = settings.get("executable")
+    configFile = settings.get("config_file") if name == "native" else None
+    resolvedConfigFile = (
+        _nativeConfigPath(config, configFile) if name == "native" else None
+    )
+    HarnessConfig(
+        name,
+        options,
+        executable=executable,
+        gateway=_harnessGateway(settings),
+        config_file=resolvedConfigFile,
+    )
+    if name == "native":
+        _validateNativeSettings(settings, resolvedConfigFile)
     else:
-        if not isinstance(workDirectory, (str, Path)) or not str(workDirectory):
-            raise ValueError("workDirectory must be a nonempty path string or Path")
-        values["workDirectory"] = Path(workDirectory).expanduser()
-    return values
-
-
-def _nativeConfig(settings: dict) -> NativeConfig:
-    return NativeConfig(**_nativeSettingsValues(settings))
+        harnessClass.validateConfig(options)
 
 
 def _overlaps(first: Path, second: Path) -> bool:
     return first == second or first in second.parents or second in first.parents
-
-
-def _modelIdentifiers(text: str) -> list[str]:
-    models: set[str] = set()
-    for line in text.splitlines():
-        token = line.strip().split()[0] if line.strip() else ""
-        if token and _MODEL_ID.fullmatch(token):
-            models.add(token)
-    return sorted(models)
 
 
 def _bounded(
@@ -215,12 +323,12 @@ class AdminService:
 
     @staticmethod
     def _harnessViews() -> list[dict]:
-        from openlibr.agent.harness.entry import registry
-
         return sorted(
             (
-                {"name": descriptor.name, "description": descriptor.description}
-                for descriptor in registry.descriptors()
+                {"name": name, "description": _harnessDescription(
+                    _harnessClass(name),
+                )}
+                for name in Harness.names()
             ),
             key=lambda item: item["name"],
         )
@@ -373,15 +481,6 @@ class AdminService:
                 return field
         return "configuration"
 
-    @staticmethod
-    def _editableHarnessOptions(descriptor) -> dict:
-        """Transport options this adapter accepts, excluding dedicated mappings."""
-        return {
-            option.name: option
-            for option in descriptor.options
-            if option.name not in _STRUCTURED_HARNESS_OPTIONS
-        }
-
     def _validatePatch(self, config: Config, patch: dict) -> Config:
         if not isinstance(patch, dict):
             raise ApiError(400, "patch must be a JSON object")
@@ -401,8 +500,6 @@ class AdminService:
             _rejectEnvironmentPlaceholders(environment, "environment")
         harnesses = patch.get("harnesses")
         if isinstance(harnesses, dict):
-            from openlibr.agent.harness.entry import registry
-
             registered = {item["name"] for item in self._harnessViews()}
             for name, settings in harnesses.items():
                 if name not in registered:
@@ -414,7 +511,7 @@ class AdminService:
                     _rejectEnvironmentPlaceholders(
                         settingsEnvironment, f"harnesses.{name}.environment",
                     )
-                allowed = set(self._editableHarnessOptions(registry.get(name)))
+                allowed = _acceptedHarnessSettings(name, _harnessClass(name))
                 unknownSettings = set(settings) - allowed
                 if unknownSettings:
                     raise ApiError(
@@ -445,24 +542,16 @@ class AdminService:
 
     @classmethod
     def _validateHarnessSettings(cls, candidate: Config, changed: dict) -> None:
-        from openlibr.agent.harness.entry import registry
-
         for name in changed:
             try:
-                descriptor = registry.get(name)
+                harnessClass = _harnessClass(name)
             except KeyError:
                 raise ApiError(400, f"harnesses.{name} is not configured") from None
             try:
                 settings = candidate.getHarnessSettings(name)
             except KeyError:
                 raise ApiError(400, f"harnesses.{name} is not configured") from None
-            options = {option.name: option for option in descriptor.options}
-            editable = cls._editableHarnessOptions(descriptor)
-            # A loaded native configuration may contain runtime-owned fields
-            # such as environment or workDirectory. They remain writable only
-            # through their dedicated mappings, but must not make an otherwise
-            # valid configuration unsaveable.
-            allowed = set(options) if name == "native" else set(editable)
+            allowed = _acceptedHarnessSettings(name, harnessClass)
             unknown = set(settings) - allowed
             if unknown:
                 raise ApiError(
@@ -470,43 +559,21 @@ class AdminService:
                     f"harnesses.{name} contains unsupported fields: "
                     + ", ".join(sorted(unknown)),
                 )
-            for key, value in settings.items():
-                try:
-                    options[key].validate(value)
-                except ValueError as error:
-                    raise ApiError(
-                        422,
-                        f"Invalid harnesses.{name}.{key}: {_sanitizedMessage(error)}",
-                    ) from None
-            if name == "opencode":
-                try:
-                    OpenCodeConfig(
-                        model=settings.get("model"),
-                        executable=settings.get("executable", "opencode"),
-                        agent=settings.get("agent", "openlibr"),
-                        promptMode=settings.get("promptMode", "append"),
-                        permissions=settings.get("permissions"),
-                    )
-                except (ValueError, TypeError, OSError):
-                    raise ApiError(422, f"Invalid harnesses.{name} settings") from None
-            elif name == "native":
-                missing = [
-                    field for field in _NATIVE_REQUIRED
-                    if settings.get(field) is None
-                ]
+            if name == "native":
+                missing = _nativeMissing(settings)
                 if missing:
                     raise ApiError(
                         422,
                         "Invalid harnesses.native: missing required "
-                        + ", ".join(f"harnesses.native.{field}" for field in missing),
+                        + ", ".join(missing),
                     )
-                try:
-                    _nativeConfig(settings)
-                except (ValueError, TypeError) as error:
-                    raise ApiError(
-                        422,
-                        f"Invalid harnesses.{name} settings: {_sanitizedMessage(error)}",
-                    ) from None
+            try:
+                _validateHarnessSettingsValues(candidate, name, harnessClass, settings)
+            except (ValueError, TypeError, OSError) as error:
+                raise ApiError(
+                    422,
+                    f"Invalid harnesses.{name} settings: {_sanitizedMessage(error)}",
+                ) from None
 
     @staticmethod
     def _authResources(config: Config) -> list[Path]:
@@ -787,41 +854,58 @@ class AdminService:
         config: Config, settings: dict, policy: object | None,
     ) -> dict:
         name = "harness.native"
-        missing = [
-            field for field in _NATIVE_REQUIRED if settings.get(field) is None
-        ]
+        missing = _nativeMissing(settings)
         if missing:
             return AdminService._check(
                 name, "missing",
-                "Required native settings are missing: "
-                + ", ".join(f"harnesses.native.{field}" for field in missing),
+                "Required native settings are missing: " + ", ".join(missing),
             )
         try:
-            native = _nativeConfig(settings)
-        except (ValueError, TypeError) as error:
+            _validateHarnessSettingsValues(
+                config, "native", NativeHarness, settings,
+            )
+        except (ValueError, TypeError, OSError) as error:
             return AdminService._check(
                 name, "unavailable",
                 f"Invalid native settings: {_sanitizedMessage(error)}",
             )
-        if not TRANSPORT_PATH.is_file():
+        executable = settings.get("executable")
+        if executable is not None:
+            try:
+                NativeHarness.validateExecutable(executable)
+            except (ValueError, TypeError, OSError, RuntimeError) as error:
+                return AdminService._check(
+                    name, "unavailable",
+                    "The native interpreter executable is unusable: "
+                    + _sanitizedMessage(error),
+                )
+        if (
+            policy is not None
+            and getattr(policy, "mode", None) == "host"
+            and not getattr(policy, "network", True)
+        ):
+            return AdminService._check(
+                name, "unavailable",
+                "Native HTTP cannot enforce network=False in host mode",
+            )
+        if not NativeHarness.transportPath().is_file():
             return AdminService._check(
                 name, "unavailable", "The native HTTP worker resource is missing",
             )
-        if native.apiKeyEnv is not None:
+        gateway = _harnessGateway(settings)
+        apiKeyEnv = gateway.api_key_env if gateway is not None else None
+        if apiKeyEnv is not None:
             effective: dict[str, str] = {
                 variable: os.environ[variable]
-                for variable in getattr(policy, "inheritEnvironment", ())
+                for variable in getattr(policy, "inherit_environment", ())
                 if variable in os.environ
             }
-            harnessEnvironment = settings.get("environment")
-            if isinstance(harnessEnvironment, dict):
-                effective.update(harnessEnvironment)
             effective.update(config.getEnvironment("native"))
-            if not effective.get(native.apiKeyEnv):
+            if not effective.get(apiKeyEnv):
                 return AdminService._check(
                     name, "missing",
                     "Declared API key environment variable is missing or empty: "
-                    + native.apiKeyEnv,
+                    + apiKeyEnv,
                 )
         return AdminService._check(
             name, "ready",
@@ -851,18 +935,16 @@ class AdminService:
             policy = environmentPolicyFromConfig(config)
         except (ValueError, TypeError, KeyError, OSError):
             policy = None
-        from openlibr.agent.harness.entry import registry
-
         selected = config.defaultHarness
         try:
-            descriptor = registry.get(selected)
+            harnessClass = _harnessClass(selected)
         except KeyError:
-            descriptor = None
+            harnessClass = None
         try:
             settings = config.getHarnessSettings(selected)
         except KeyError:
             settings = None
-        if descriptor is None:
+        if harnessClass is None:
             checks.append(self._check(
                 f"harness.{selected}", "unavailable",
                 "The selected harness is not registered",
@@ -877,17 +959,47 @@ class AdminService:
                 checks.append(self._nativeHarnessCheck(config, settings, policy))
         else:
             settings = settings or {}
-            executable = settings.get("executable")
-            if not isinstance(executable, str) or not executable:
-                executable = selected
-            result = self._versionCheck(
-                f"harness.{selected}",
-                executable,
-                _supportedVersion(descriptor.description),
-            )
-            if result["status"] == "ready":
-                result["detail"] += "; version check only, no model request was made"
-            checks.append(result)
+            try:
+                _validateHarnessSettingsValues(
+                    config, selected, harnessClass, settings,
+                )
+            except (ValueError, TypeError, OSError) as error:
+                checks.append(self._check(
+                    f"harness.{selected}", "unavailable",
+                    f"Invalid {selected} settings: {_sanitizedMessage(error)}",
+                ))
+            else:
+                gateway = _harnessGateway(settings)
+                if gateway is not None and not settings.get("model"):
+                    checks.append(self._check(
+                        f"harness.{selected}", "unavailable",
+                        f"{selected} gateway requires an explicit model",
+                    ))
+                elif (
+                    gateway is not None
+                    and gateway.api_key_env is not None
+                    and not _effectiveEnvironment(config, policy, selected).get(
+                        gateway.api_key_env,
+                    )
+                ):
+                    checks.append(self._check(
+                        f"harness.{selected}", "missing",
+                        "Declared API key environment variable is missing or empty: "
+                        + gateway.api_key_env,
+                    ))
+                else:
+                    executable = settings.get("executable")
+                    if not isinstance(executable, str) or not executable:
+                        executable = selected
+                    result = self._versionCheck(
+                        f"harness.{selected}",
+                        executable,
+                        getattr(harnessClass, "supportedVersion", None)
+                        or _supportedVersion(_harnessDescription(harnessClass)),
+                    )
+                    if result["status"] == "ready":
+                        result["detail"] += "; version check only, no model request was made"
+                    checks.append(result)
         if policy is None:
             checks.append(self._check(
                 "executionEnvironment", "unavailable", "The execution environment is invalid",
@@ -899,13 +1011,13 @@ class AdminService:
             ))
         if policy is not None:
             if policy.mode == "sandbox":
-                checks.append(self._versionCheck("bwrap", policy.backendExecutable))
+                checks.append(self._versionCheck("bwrap", policy.backend_executable))
             else:
                 checks.append(self._check(
                     "bwrap", "unsupported", "Host mode does not use a sandbox backend",
                 ))
             required = [
-                *policy.readOnlyPaths,
+                *policy.read_only_paths,
                 *(binding.source for binding in policy.bindings if not binding.writable),
             ]
             missingPaths = [path for path in required if not path.exists()]
@@ -963,16 +1075,15 @@ class AdminService:
         return {"checks": checks}
 
     # ------------------------------------------------------------- models
-    @staticmethod
-    def _modelsEnvironment(config: Config, harness: str) -> dict[str, str]:
-        environment = dict(os.environ)
-        environment.update(config.getEnvironment(harness))
-        native, _database = openCodeNativePaths(config, environment, harness)
-        if native is not None:
-            environment["OPENCODE_CONFIG"] = str(native)
-        return environment
-
     def models(self, harness: str | None) -> dict:
+        """List a harness catalog through its own ``Harness.listModels``.
+
+        Every registered harness uses the same discovery path. Model strings are
+        rendered as ``provider/name``; Native uses its configured model id
+        because its provider is always ``native``. An empty catalog is reported
+        as unavailable without inventing a reason; discovery errors are
+        sanitized and never return harness stderr.
+        """
         if not harness:
             raise ApiError(400, "harness is required")
         binding = self._binding()
@@ -984,59 +1095,25 @@ class AdminService:
         registered = {item["name"] for item in self._harnessViews()}
         if harness not in registered:
             raise ApiError(404, f"Harness is not registered: {harness}")
-        if harness != "opencode":
-            return {
-                "harness": harness,
-                "available": False,
-                "models": [],
-                "reason": "This harness has no native model query",
-            }
         config = self._safeConfig(binding)
         try:
-            settings = config.getHarnessSettings(harness)
-        except KeyError:
-            settings = {}
-        executable = settings.get("executable")
-        if not isinstance(executable, str) or not executable:
-            executable = harness
-        resolved = shutil.which(executable)
-        if resolved is None:
+            discovered = listHarnessModels(config, harness)
+        except Exception as error:
             return {
                 "harness": harness,
                 "available": False,
                 "models": [],
-                "reason": "The harness executable was not found",
+                "reason": f"Model discovery failed: {type(error).__name__}",
             }
-        try:
-            result = _bounded(
-                [resolved, "models"], 10.0,
-                self._modelsEnvironment(config, harness),
-            )
-        except subprocess.TimeoutExpired:
-            return {
-                "harness": harness,
-                "available": False,
-                "models": [],
-                "reason": "The native model query timed out",
-            }
-        except (OSError, ValueError) as error:
-            return {
-                "harness": harness,
-                "available": False,
-                "models": [],
-                "reason": f"The native model query failed: {type(error).__name__}",
-            }
-        if result.returncode != 0:
-            return {
-                "harness": harness,
-                "available": False,
-                "models": [],
-                "reason": f"The native model query exited with status {result.returncode}",
-            }
+        models = [
+            model.name if harness == "native"
+            else f"{model.provider}/{model.name}"
+            for model in discovered
+        ]
         return {
             "harness": harness,
-            "available": True,
-            "models": _modelIdentifiers(result.stdout),
+            "available": bool(models),
+            "models": models,
             "reason": None,
         }
 

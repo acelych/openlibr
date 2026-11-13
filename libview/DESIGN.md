@@ -501,7 +501,7 @@ libview/
 
 | 分区 | 能力 | 与现有设施的关系 |
 | --- | --- | --- |
-| Agent 执行系统 | 选择 harness；设置该 harness 的 model、原生配置位置和高级程序定位；编辑环境变量、沙箱网络与文件访问；检查 Python、Git、harness、bwrap 及必要资源 | 使用现有 Config 构造、update、save、路径解析及产品描述符；不复制默认值、产品选项或校验规则。切换 harness 后不把上一产品的专属字段当作当前产品的普通字段 |
+| Agent 执行系统 | 选择 harness；设置该 harness 的 model、原生配置位置和高级程序定位；编辑环境变量、沙箱网络与文件访问；检查 Python、Git、harness、bwrap 及必要资源 | 使用现有 Config 构造、update、save、路径解析及已注册 Harness 的配置声明；不复制默认值、产品选项或校验规则。切换 harness 后不把上一产品的专属字段当作当前产品的普通字段 |
 | OpenLibr 应用 · 程序设置 | 查看并设置日志等级；展示 state／日志等程序级资源位置 | 只修改 Config 中的应用设置；不把日志区嵌进 harness，也不因通用 Agent 调用自动创建运行资源 |
 | OpenLibr 应用 · 知识库 | 查看解析后的实际位置、资源数量、Git 和 checkpoint 状态；显式初始化空库；提供语义清晰的重置操作 | 管理行为归 OpenLibr 的公开设施：`KnowledgeLibrary.initialize`／`reset` 负责 JSONL／Git 生命周期，LibView 只负责表单、展示和调用 |
 
@@ -511,17 +511,17 @@ libview/
 | --- | --- | --- |
 | `defaultHarness` | 是，第一项 | 执行产品选择，必须来自已注册 harness |
 | `model` | 选择 harness 后 | 该产品的原生模型覆盖，可保留“使用原生默认模型” |
-| 原生配置（OpenCode 用 `paths.opencodeConfig`，其他产品用各自独立映射） | 选择 harness 后 | 该产品的原生配置位置；provider、认证和插件仍由原生 harness 管理。`configFile` 等已有独立映射的选项不通过 `harnesses.<name>` 重复写入 |
+| 原生配置（OpenCode 用 `paths.opencodeConfig`，其他产品用各自独立映射） | 选择 harness 后 | 该产品的原生配置位置；provider、认证和插件仍由原生 harness 管理，Native 的 `gateway` 是 `HarnessConfig` 固定字段。OpenCode 的 config_file 使用 `paths.opencodeConfig`；Native 的 config_file 是 `harnesses.native.config_file` 固定字段 |
 | `executable` | 高级项，选择 harness 后 | 程序定位，可指向另一安装路径；不是切换产品 |
 | `agent` | 否 | replace 模式的原生提示词槽位，不是 OpenLibr 业务 Agent |
 | `promptMode` | 否 | 提示词交付策略（append／replace），不是业务角色或权限 |
 | `permissions` | 否 | 原生工具权限，不是 workflow 阶段授权或派生可见性 |
 
-HTTP 与通用 CLI 仍接受 `agent`、`promptMode`、`permissions`（例如 `chat --harness-option`）；它们不是被删除的配置，只是不作为常规管理表单字段。表单收敛不改变 `harnesses.<selected>` 的保存格式、Config 校验或产品描述符能力。
+HTTP 与通用 CLI 仍接受 `agent`、`promptMode`、`permissions`（例如 `chat --harness-option`）；它们不是被删除的配置，只是不作为常规管理表单字段。表单收敛不改变 `harnesses.<selected>` 的保存格式、Config 校验或 Harness 配置能力。
 
-当前实际适配器只有 OpenCode。harness 选择应来自已实现、已注册的能力，不能只因 config 中存在一个名称就展示为可运行。未来新增适配器后再扩展选项。
+当前注册了 `native` 与 `opencode` 两个 Harness。harness 选择应来自已实现、已注册的能力，不能只因 config 中存在一个名称就展示为可运行。
 
-模型列表应通过所选 harness 支持的原生查询取得；没有枚举能力时允许填写原生模型标识，不硬编码 provider／模型清单。保留“使用原生默认模型”的选择，并说明当前 OpenCode 沙箱在 model 为空时仍需显式原生配置文件及授权投影。provider、网关、认证与插件继续由原生 harness 管理，不在 LibView 新建一套认证配置。
+模型查询统一经由 Harness 的模型发现取得，与 Agent 构造使用同一路径；没有枚举能力时允许填写原生模型标识，不硬编码 provider／模型清单。保留“使用原生默认模型”的选择，并说明当前 OpenCode 沙箱在 model 为空时仍需显式原生配置文件及授权投影。Native 的 `gateway` 作为 `HarnessConfig` 固定字段由 Harness 消费，是唯一端点与 API key 环境来源，旧 `baseUrl`／`apiKeyEnv` 不再是可写设置；provider、认证与插件继续由原生 harness 管理，不在 LibView 新建一套认证配置。
 
 环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。
 

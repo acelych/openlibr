@@ -49,7 +49,7 @@ Read-only `GET` JSON endpoints:
 - `/api/resources/{id}?snapshot=ID` or `?version=COMMIT`
 - `/api/history`, `/api/commits/{hash}`
 - `/api/network`
-- `/api/admin/settings`, `/api/admin/checks`, `/api/admin/models?harness=opencode`
+- `/api/admin/settings`, `/api/admin/checks`, `/api/admin/models?harness=<name>`
 
 Explicit administration endpoints:
 
@@ -75,11 +75,10 @@ library path and run state are OpenLibr business settings. `agent`,
 `promptMode` and `permissions` are native wiring and permissions, not
 application role selection; the normal form no longer sends them, but existing
 values are preserved. Harness writes accept only the selected registered
-descriptor's transport options; independently mapped options such as
-`configFile`, `database`, `alwaysOnFile`, `workDirectory` and `environment`
+Harness configSchema transport options; independently mapped options such as
+`database`, `alwaysOnFile`, `workDirectory` and `environment`
 remain on their dedicated paths/environment mappings, and
-`paths.opencodeConfig` is an OpenCode-only mapping. Native model enumeration is
-OpenCode-only; other registered harnesses return `available=false` instead of
+`paths.opencodeConfig` is an OpenCode-only mapping. Native model enumeration is supported; other registered harnesses return `available=false` when empty instead of
 inventing native capabilities. Top-level `writable`/`blockedReason` describe
 only the configuration file (including active-run, checkpoint and directory
 permission blocks); `library.writable`/`blockedReason` describe library
