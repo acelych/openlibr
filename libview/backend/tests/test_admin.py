@@ -12,6 +12,7 @@ from openlibr.agent import (
     AgentConfig, EnvironmentPolicy, EnvironmentUnavailable, ExecutionEnvironment,
     Harness, ModelConfig, PathConfig,
 )
+from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config
 from openlibr.logging import RunLog
 
@@ -68,9 +69,7 @@ def test_checks_probe_the_executable_from_the_configured_path(
 
 
 @pytest.fixture
-def otherHarness():
-    Harness.implementations()
-
+def otherHarness(monkeypatch):
     class OtherHarness(Harness):
         """Other adapter"""
 
@@ -96,16 +95,12 @@ def otherHarness():
         def _executeNative(self) -> None:
             return None
 
-    try:
-        yield OtherHarness
-    finally:
-        Harness.unregister("other")
+    monkeypatch.setitem(HarnessProducts._products, "other", OtherHarness)
+    return OtherHarness
 
 
 @pytest.fixture
-def failingHarness():
-    Harness.implementations()
-
+def failingHarness(monkeypatch):
     class FailingHarness(Harness):
         """Failing adapter"""
 
@@ -121,16 +116,12 @@ def failingHarness():
         def _executeNative(self) -> None:
             return None
 
-    try:
-        yield FailingHarness
-    finally:
-        Harness.unregister("broken")
+    monkeypatch.setitem(HarnessProducts._products, "broken", FailingHarness)
+    return FailingHarness
 
 
 @pytest.fixture
-def brokenProtectionHarness():
-    Harness.implementations()
-
+def brokenProtectionHarness(monkeypatch):
     class BrokenProtectionHarness(Harness):
         """Adapter with a broken protection contract"""
 
@@ -146,16 +137,15 @@ def brokenProtectionHarness():
         def _executeNative(self) -> None:
             return None
 
-    try:
-        yield BrokenProtectionHarness
-    finally:
-        Harness.unregister("broken-protection")
+    monkeypatch.setitem(
+        HarnessProducts._products, "broken-protection",
+        BrokenProtectionHarness,
+    )
+    return BrokenProtectionHarness
 
 
 @pytest.fixture
-def docVersionHarness():
-    Harness.implementations()
-
+def docVersionHarness(monkeypatch):
     class DocVersionHarness(Harness):
         """Doc version 9.9.9 adapter"""
 
@@ -167,10 +157,10 @@ def docVersionHarness():
         def _executeNative(self) -> None:
             return None
 
-    try:
-        yield DocVersionHarness
-    finally:
-        Harness.unregister("doc-version")
+    monkeypatch.setitem(
+        HarnessProducts._products, "doc-version", DocVersionHarness,
+    )
+    return DocVersionHarness
 
 
 def _writeValues(path: Path, values: dict) -> Config:

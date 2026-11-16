@@ -7,7 +7,7 @@ from threading import Event, Thread
 
 import pytest
 
-from openlibr.agent.configuration import AgentConfigBuilder
+from openlibr.agent import AgentConfigBuilder
 from openlibr.agent.exec import EnvironmentPolicy, ProcessExecution
 from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import OpenCodeHarness

@@ -13,9 +13,10 @@ import yaml
 
 from openlibr import Config
 from openlibr.agent import (
-    AgentConfig, AgentContext, AgentResult, Harness, HarnessConfig, ModelConfig,
+    AgentConfig, AgentContext, AgentResult, HarnessConfig, ModelConfig,
     PathConfig,
 )
+from openlibr.assembly.harness import HarnessProducts
 from openlibr.pipeline import environmentPolicyFromConfig
 from openlibr.cli.main import main
 from openlibr.cli.workflows import runAdd
@@ -41,7 +42,7 @@ def configForPolicy(policy, workspace=None, harness="opencode", model=None, opti
         PathConfig(work, base / "adapter"),
         {},
         policy,
-        HarnessConfig(Harness.implementations()[harness], options),
+        HarnessConfig(HarnessProducts.resolve(harness), options),
         model=selected,
     )
 

@@ -9,8 +9,8 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from .harness.base import Harness
-from .configuration import AgentConfig, AgentConfigBuilder, ModelConfig
+from .utils.config import AgentConfig, ModelConfig
+from .utils.configbuilder import AgentConfigBuilder
 from .utils.context import AgentContext
 
 
@@ -74,7 +74,7 @@ class Agent:
     def __init__(self, builder: AgentConfigBuilder) -> None:
         if not isinstance(builder, AgentConfigBuilder):
             raise TypeError("Agent requires an AgentConfigBuilder")
-        self._cfg = Harness.prepare(builder)
+        self._cfg = builder.build()
         self._runLock = Lock()
         self._contextSaveLock = Lock()
         self._harness = self._cfg.harness.impl(self._cfg)

@@ -1,7 +1,7 @@
 """Configuration value contracts shared by Agent, harness and exec.
 
-Construction-time builders live in :mod:`openlibr.agent.configuration`; this
-module owns only the frozen value snapshots they compose.
+Construction-time builders live in :mod:`openlibr.agent.utils.configbuilder`;
+this module owns only the frozen value snapshots they compose.
 """
 
 from __future__ import annotations
@@ -396,13 +396,13 @@ class AgentConfig:
         return dict(value)
 
     @classmethod
-    def builder(cls) -> "AgentConfigBuilder":
-        from ..configuration import AgentConfigBuilder
+    def builder(cls):
+        from .configbuilder import AgentConfigBuilder
 
         return AgentConfigBuilder()
 
-    def toBuilder(self) -> "AgentConfigBuilder":
-        from ..configuration import AgentConfigBuilder
+    def toBuilder(self):
+        from .configbuilder import AgentConfigBuilder
 
         return AgentConfigBuilder(self)
 

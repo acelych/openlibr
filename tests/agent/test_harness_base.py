@@ -14,7 +14,7 @@ from openlibr.agent.utils.context import AgentContext, ToolCall
 pytestmark = pytest.mark.unit
 
 
-def test_unnamed_adapter_needs_no_registry_or_implicit_default(tmp_path, monkeypatch):
+def test_unnamed_adapter_needs_no_catalog_or_implicit_default(tmp_path):
     class UnnamedHarness(Harness):
         @classmethod
         def default(cls, builder):
@@ -26,10 +26,8 @@ def test_unnamed_adapter_needs_no_registry_or_implicit_default(tmp_path, monkeyp
         def _executeNative(self):
             return None
 
-    def no_directory(*args, **kwargs):
-        raise AssertionError("Explicit types must not use the product directory")
-
-    monkeypatch.setattr(Harness, "implementations", no_directory)
+    for name in ("implementations", "names", "unregister", "resolve"):
+        assert not hasattr(Harness, name)
     builder = AgentConfigBuilder().harness(UnnamedHarness).paths.workspace(tmp_path)
     agent = Agent(builder)
     assert agent.cfg.harness.impl is UnnamedHarness
@@ -86,12 +84,9 @@ def makeContext(tmp_path: Path, text: str = "hello") -> AgentContext:
     return context
 
 
-def test_registration_catalog_and_unknown_names():
-    assert Harness.implementations()["echo-harness-test"] is EchoHarness
-    assert "echo-harness-test" in Harness.names()
-    assert not hasattr(Harness, "resolve")
-    with pytest.raises(KeyError):
-        Harness.implementations()["missing-harness"]
+def test_harness_binds_an_explicit_type_without_a_catalog():
+    builder = AgentConfigBuilder().harness(EchoHarness)
+    assert builder.build().harness.impl is EchoHarness
 
 
 def test_base_configure_is_a_noop():

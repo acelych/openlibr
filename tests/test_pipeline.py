@@ -9,7 +9,9 @@ from openlibr.agent import Agent, EnvironmentPolicy, ModelConfig, PathBinding
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.agent.harness.native import NativeHarness
 from openlibr import Config
-from openlibr.assembly.harness import HarnessAssembler, HarnessOverrides
+from openlibr.assembly.harness import (
+    HarnessAssembler, HarnessOverrides, HarnessProducts,
+)
 from openlibr.assembly.protection import ProtectedResources
 from openlibr.assembly.snapshot import ConfigSnapshot
 from openlibr.pipeline import (
@@ -45,6 +47,15 @@ def requireSandboxBackend():
         pytest.skip(
             "bwrap is not installed; skipping the workflow execution environment probe"
         )
+
+
+def test_application_boundary_maps_product_names_explicitly():
+    from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
+
+    assert HarnessProducts.resolve("opencode") is OpenCodeHarness
+    assert HarnessProducts.resolve("native") is NativeHarness
+    with pytest.raises(KeyError):
+        HarnessProducts.resolve("missing")
 
 
 def test_create_agent_returns_the_configured_agent(tmp_path):
@@ -317,6 +328,8 @@ def test_unknown_option_is_rejected_by_harness_construction(tmp_path):
 
 
 def test_open_code_native_paths_follow_named_environment_overrides(tmp_path):
+    (tmp_path / "native").mkdir()
+    (tmp_path / "native" / "effective.jsonc").write_text("{}")
     config = Config.load(tmp_path / "config.json")
     config.update({
         "paths": {
@@ -387,9 +400,10 @@ def test_application_null_config_stays_null_when_agent_prepares_again(
     ]
 
 
-def test_dummy_adapter_uses_the_public_assembly_paths(tmp_path):
+def test_dummy_adapter_uses_the_public_assembly_paths(tmp_path, monkeypatch):
     from examples.dummy_harness import DummyHarness
 
+    monkeypatch.setitem(HarnessProducts._products, "dummy", DummyHarness)
     work = tmp_path / "work"
     work.mkdir()
     config = Config.load(tmp_path / "config.json")
@@ -455,6 +469,7 @@ def test_environment_policy_rejects_unknown_settings(tmp_path):
 
 
 def test_protected_resources_include_the_adapter_and_effective_native_paths(tmp_path):
+    (tmp_path / "native.jsonc").write_text("{}")
     config = Config.load(tmp_path / "config.json")
     config.update({
         "paths": {

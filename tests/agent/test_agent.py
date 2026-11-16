@@ -100,6 +100,15 @@ def resetExecutions():
     EchoTwoHarness.executed.clear()
 
 
+def test_agent_construction_does_not_run_product_preparation(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("Agent construction must not call Harness.prepare")
+
+    monkeypatch.setattr(Harness, "prepare", fail)
+    agent = Agent(makeConfig(tmp_path))
+    assert agent.cfg.harness.impl is EchoHarness
+
+
 def test_agent_construction_and_minimal_result(tmp_path):
     config = makeConfig(tmp_path)
     agent = Agent(config)

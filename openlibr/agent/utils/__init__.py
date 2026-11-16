@@ -1,6 +1,6 @@
 """Upstream configuration and context contracts shared by agent, harness and exec."""
 
-from .configuration import (
+from .config import (
     AgentConfig,
     EnvironmentPolicy,
     GatewayConfig,

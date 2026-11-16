@@ -602,7 +602,7 @@ libview/
 
 | 字段 | 普通表单 | 语义 |
 | --- | --- | --- |
-| `defaultHarness` | 是，第一项 | 执行产品选择；应用边界用 `Harness.implementations()` 枚举，并在构造 AgentConfig 时映射为显式实现类 |
+| `defaultHarness` | 是，第一项 | 执行产品选择；应用边界用显式导入的具体 Harness 类映射，并在构造 AgentConfig 时写入显式实现类 |
 | `model` | 选择 harness 后 | 该产品的原生模型覆盖，可保留“使用原生默认模型” |
 | 原生配置（由 adapter 的 `pathSettings()`／`configPathSettings()` 声明） | 选择 harness 后 | 该产品的原生配置位置；provider、认证和插件仍由原生 harness 管理，`gateway`／`config_file` 是 `HarnessConfig` 固定字段。LibView 只消费 adapter 声明，不硬编码产品或映射名 |
 | `executable` | 高级项，选择 harness 后 | 程序定位，可指向另一安装路径；不是切换产品 |
@@ -616,7 +616,7 @@ HTTP 与通用 CLI 仍接受 `agent`、`promptMode`、`permissions`（例如 `ch
 
 模型查询统一经由 Harness 的模型发现取得，与 Agent 构造使用同一路径；展示字符串由 adapter 的 `formatModel()` 决定，不硬编码 provider／模型清单。保留“使用原生默认模型”的选择，并说明 sandbox 下 model 为空时仍需显式模型或 adapter 可读的配置文件。`gateway` 作为 `HarnessConfig` 固定字段由 Harness 消费，旧 `baseUrl`／`apiKeyEnv` 不再是可写设置；provider、认证与插件继续由原生 harness 管理，不在 LibView 新建一套认证配置。
 
-检查和保存校验统一消费 Harness 契约：`requiredSettings`、基类不可覆写的 `validateInstallation(cfg)`（按 cfg.harness.impl 分派 validateConfig、`_validateFixedConfig`、config_file／executable／执行策略检查）、`prerequisitePaths`、`protectedPaths`、`supportedVersion`；产品配置准备统一调用 `Harness.prepare`，具体实现以 `_configure` 解释安装来源。新增 adapter 不需要在 LibView 增加产品分支；配置／数据库／认证等受保护资源由 adapter 声明，LibView 只做通用路径重叠检查。`protectedPaths(cfg, *, environment)` 接收 root common 与 harness 环境合并后的完整装配环境，LibView 不自行推断 adapter 的 XDG 或安装根。版本检查只读取 adapter 的 `supportedVersion`；为 `None` 表示不约束版本，不再从 docstring 或产品名猜测。环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。`HarnessSettings.validateValues` 返回已验证的静态 AgentConfig 供版本／环境检查，不创建 Agent，也不新增协议；VersionProbe 使用同一 root+harness PATH 环境，不回退宿主 PATH。`Harness.prepare`、adapter `_configure`、统一静态校验或保护根解析失败是 checks 与保存校验的一等错误：checks 返回 unavailable；保存时路径越界先按 400 拒绝，其余安装缺失按 422 返回，受保护根校验失败关闭，不跳过该 adapter。
+检查和保存校验统一消费 Harness 契约：`requiredSettings`、基类不可覆写的 `validate(cfg)`（按 cfg.harness.impl 分派 validateConfig、`_validateFixedConfig`、config_file／executable／执行策略检查）、`prerequisitePaths`、`protectedPaths`、`supportedVersion`；产品配置准备由下游装配显式调用 `Harness.prepare`，具体实现以 `_configure` 解释安装来源；prepare 不是 Agent 构造路径，也不执行静态校验。新增 adapter 不需要在 LibView 增加产品分支；配置／数据库／认证等受保护资源由 adapter 声明，LibView 只做通用路径重叠检查。`protectedPaths(cfg, *, environment)` 接收 root common 与 harness 环境合并后的完整装配环境，LibView 不自行推断 adapter 的 XDG 或安装根。版本检查只读取 adapter 的 `supportedVersion`；为 `None` 表示不约束版本，不再从 docstring 或产品名猜测。环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。`HarnessSettings.validateValues` 返回已验证的静态 AgentConfig 供版本／环境检查，不创建 Agent，也不新增协议；VersionProbe 使用同一 root+harness PATH 环境，不回退宿主 PATH。`Harness.prepare`、adapter `_configure`、统一静态校验或保护根解析失败是 checks 与保存校验的一等错误：checks 返回 unavailable；保存时路径越界先按 400 拒绝，其余安装缺失按 422 返回，受保护根校验失败关闭，不跳过该 adapter。
 
 ### 11.2 配置保存与生效
 

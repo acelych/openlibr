@@ -6,7 +6,7 @@ from threading import Event, Lock, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from openlibr.agent import Agent
-from openlibr.agent.configuration import AgentConfigBuilder
+from openlibr.agent import AgentConfigBuilder
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
 from openlibr.agent.utils import GatewayConfig, ModelConfig

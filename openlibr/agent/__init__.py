@@ -15,14 +15,14 @@ from .exec import (
     ProcessRunner,
 )
 from .agent import Agent, AgentResult
-from .configuration import (
+from .harness import ContextSerializer, Harness
+from .utils.configbuilder import (
     AgentConfigBuilder,
     EnvironmentConfigBuilder,
     ExecConfigBuilder,
     HarnessConfigBuilder,
     PathConfigBuilder,
 )
-from .harness import ContextSerializer, Harness
 from .utils import (
     AgentConfig,
     AgentContext,

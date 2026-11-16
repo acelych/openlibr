@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Mapping
 from uuid import uuid4
 
-from ..utils.configuration import AgentConfig, EnvironmentPolicy, PathBinding
+from ..utils.config import AgentConfig, EnvironmentPolicy, PathBinding
 
 
 class EnvironmentUnavailable(RuntimeError):

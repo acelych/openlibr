@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import assertCleanImport, preflight  # noqa: E402
 
-from openlibr.agent import Agent, AgentConfigBuilder  # noqa: E402
+from openlibr.agent import Agent, AgentConfigBuilder, Harness  # noqa: E402
 from openlibr.agent.harness.entry import OpenCodeHarness  # noqa: E402
 
 
@@ -38,7 +38,8 @@ def test_agent_opencode_zero_config(tmp_path):
 
     builder = AgentConfigBuilder().paths.workspace(project)
     builder.harness(OpenCodeHarness)
-    agent = Agent(builder)
+    prepared = Harness.prepare(builder)
+    agent = Agent(prepared.toBuilder())
     context = agent.newContext(project)
 
     result = agent.run(context, "Reply with exactly PONG and nothing else.")

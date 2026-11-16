@@ -23,7 +23,7 @@ def test_native_fixed_field_rules_are_shared_by_static_validation(tmp_path):
         harness=HarnessConfig(NativeHarness),
     )
     with pytest.raises(ValueError, match="requires a gateway"):
-        Harness.validateInstallation(cfg)
+        Harness.validate(cfg)
 
 
 def test_explicit_path_controls_static_executable_validation(tmp_path):
@@ -35,7 +35,7 @@ def test_explicit_path_controls_static_executable_validation(tmp_path):
         environment={"PATH": str(tmp_path)},
         harness=HarnessConfig(OpenCodeHarness, executable="custom-opencode"),
     )
-    Harness.validateInstallation(cfg)
+    Harness.validate(cfg)
 
 
 def test_static_validation_does_not_fall_back_to_ambient_path(tmp_path, monkeypatch):
@@ -53,7 +53,7 @@ def test_static_validation_does_not_fall_back_to_ambient_path(tmp_path, monkeypa
         harness=HarnessConfig(OpenCodeHarness, executable="custom-opencode"),
     )
     with pytest.raises(FileNotFoundError, match="configured PATH"):
-        Harness.validateInstallation(cfg)
+        Harness.validate(cfg)
 
 
 def policy(tmp_path):
@@ -333,7 +333,7 @@ def test_base_installation_dispatches_product_rules_without_model_discovery(
     )
 
     with pytest.raises(ValueError, match="product installation rule"):
-        Harness.validateInstallation(configuration)
+        Harness.validate(configuration)
     assert calls == ["config"]
 
 
@@ -345,7 +345,7 @@ def test_base_installation_requires_bound_and_matching_impl(tmp_path):
         HarnessConfig(None),
     )
     with pytest.raises(ValueError, match="impl"):
-        Harness.validateInstallation(unbound)
+        Harness.validate(unbound)
 
     native = AgentConfig(
         PathConfig(tmp_path / "work", tmp_path / "adapter"),
@@ -354,7 +354,7 @@ def test_base_installation_requires_bound_and_matching_impl(tmp_path):
         HarnessConfig(NativeHarness),
     )
     with pytest.raises(ValueError, match="does not match"):
-        OpenCodeHarness.validateInstallation(native)
+        OpenCodeHarness.validate(native)
 
 
 def test_opencode_installation_checks_executable_and_config_file(tmp_path):
@@ -363,14 +363,14 @@ def test_opencode_installation_checks_executable_and_config_file(tmp_path):
         tmp_path, "opencode", executable=str(missingExecutable),
     )
     with pytest.raises(FileNotFoundError, match="missing-opencode"):
-        Harness.validateInstallation(missingExecutableConfig)
+        Harness.validate(missingExecutableConfig)
 
     missingConfigFile = tmp_path / "missing.jsonc"
     missingFileConfig = config(
         tmp_path, "opencode", config_file=str(missingConfigFile),
     )
     with pytest.raises(FileNotFoundError, match="missing.jsonc"):
-        Harness.validateInstallation(missingFileConfig)
+        Harness.validate(missingFileConfig)
 
 
 def test_native_host_mode_cannot_silently_disable_network(tmp_path):

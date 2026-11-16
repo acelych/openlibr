@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.configuration import ModelConfig
+from ...utils.config import ModelConfig
 
 if TYPE_CHECKING:
-    from ...configuration import AgentConfigBuilder
+    from ...utils.configbuilder import AgentConfigBuilder
 
 
 class OpenCodeHarness(Harness):

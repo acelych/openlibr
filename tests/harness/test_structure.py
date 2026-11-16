@@ -17,9 +17,28 @@ from openlibr.agent.utils import HarnessConfig, ModelConfig
 pytestmark = pytest.mark.unit
 
 
+def test_configuration_modules_are_split_by_responsibility():
+    import importlib
+
+    config = importlib.import_module("openlibr.agent.utils.config")
+    builder = importlib.import_module("openlibr.agent.utils.configbuilder")
+
+    assert config.AgentConfig is builder.AgentConfig
+    assert builder.AgentConfigBuilder is not None
+    for removed in (
+        "openlibr.agent.configuration",
+        "openlibr.agent.utils.configuration",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(removed)
+
+
 def test_single_abstract_harness_and_shared_lifecycle():
     assert isabstract(Harness)
     assert Harness.__abstractmethods__ == {"_executeNative", "listModels"}
+    assert not hasattr(Harness, "validateInstallation")
+    for name in ("implementations", "names", "unregister"):
+        assert not hasattr(Harness, name)
     assert not isabstract(OpenCodeHarness)
     assert not isabstract(NativeHarness)
     assert OpenCodeHarness._runInContext is Harness._runInContext
@@ -57,7 +76,8 @@ def test_subclasses_may_implement_hooks():
         def _executeNative(self):
             pass
 
-    assert Harness.implementations()["hook-harness-test"] is HookHarness
+    assert HookHarness.name == "hook-harness-test"
+    assert not hasattr(Harness, "implementations")
 
 
 def test_adapter_extension_defaults_are_product_neutral():
@@ -136,8 +156,8 @@ def test_upstream_dependencies_and_construction_boundary():
             ), file
     dependencies = set(module_imports(root / "agent.py", root))
     assert any(
-        name == "openlibr.agent.harness"
-        or name.startswith("openlibr.agent.harness.")
+        name == "openlibr.agent.utils.configbuilder"
+        or name.startswith("openlibr.agent.utils.configbuilder.")
         for name in dependencies
     )
     assert not any(
@@ -160,9 +180,7 @@ def test_execution_facilities_do_not_import_entries_or_harness():
 
 
 @pytest.mark.integration
-def test_public_import_is_independent_of_downstream_and_product_registration(
-    tmp_path,
-):
+def test_public_import_is_independent_of_downstream_and_products(tmp_path):
     root = Path(__file__).resolve().parents[2]
     code = '''
 import importlib.abc

@@ -1,6 +1,6 @@
 """Execution resources and processes; no Agent or native product protocol."""
 
-from ..utils.configuration import EnvironmentPolicy, PathBinding
+from ..utils.config import EnvironmentPolicy, PathBinding
 from .environment import (
     BindingTargets, EnvironmentRequirements, EnvironmentUnavailable,
     ExecutionEnvironment, RunEnvironment,

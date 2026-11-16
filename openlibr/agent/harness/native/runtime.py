@@ -15,13 +15,13 @@ from urllib.parse import urlsplit
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.configuration import AgentConfig, ModelConfig
+from ...utils.config import AgentConfig, ModelConfig
 from ...utils.context import ToolCall
 from .model import NativeProtocol
 from .tools import NativeTools
 
 if TYPE_CHECKING:
-    from ...configuration import AgentConfigBuilder
+    from ...utils.configbuilder import AgentConfigBuilder
 
 
 class NativeHarness(Harness):

@@ -1,7 +1,7 @@
 """Construction-time builders for AgentConfig snapshots.
 
 The builders own their mutable setup state. Frozen value snapshots remain in
-:mod:`openlibr.agent.utils.configuration`, so composing a configuration never
+:mod:`openlibr.agent.utils.config`, so composing a configuration never
 requires importing a concrete harness product at module import time.
 """
 
@@ -12,7 +12,8 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
-from .utils.configuration import (
+from ..harness.base import Harness
+from .config import (
     AgentConfig,
     EnvironmentPolicy,
     GatewayConfig,
@@ -21,7 +22,7 @@ from .utils.configuration import (
     PathBinding,
     PathConfig,
 )
-from .utils.values import JsonValue
+from .values import JsonValue
 
 
 _UNSET = object()
@@ -264,7 +265,7 @@ class HarnessConfigBuilder:
         | "HarnessConfigBuilder" | object = _UNSET,
     ) -> "AgentConfigBuilder":
         if value is _UNSET:
-            from .harness.native import NativeHarness
+            from ..harness.native import NativeHarness
 
             self._root._harnessImpl = NativeHarness
             return self._root
@@ -394,7 +395,7 @@ class AgentConfigBuilder:
         self, source: "AgentConfigBuilder | AgentConfig | None" = None,
     ) -> None:
         if source is None:
-            from .harness.native import NativeHarness
+            from ..harness.native import NativeHarness
 
             self._workspace = Path.cwd().resolve()
             self._adapter = (Path.home() / ".agents" / "adapter").resolve()
@@ -470,15 +471,14 @@ class AgentConfigBuilder:
         self._model = value
         return self
 
-    def validate(self) -> None:
-        config = self._compose()
+    def validate(self, config: AgentConfig | None = None) -> None:
+        config = self._compose() if config is None else config
         self._requireHarness(config)
-        config.validateStatic()
+        Harness.validate(config)
 
     def build(self) -> AgentConfig:
         config = self._compose()
-        self._requireHarness(config)
-        config.validateStatic()
+        self.validate(config)
         return config
 
     def _requireHarness(self, config: AgentConfig) -> None:

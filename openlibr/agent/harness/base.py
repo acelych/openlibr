@@ -15,12 +15,12 @@ from ..exec.environment import (
     ExecutionEnvironment,
 )
 from ..exec.process import ProcessRunner
-from ..utils.configuration import AgentConfig, HarnessConfig, ModelConfig
+from ..utils.config import AgentConfig, HarnessConfig, ModelConfig
 from ..utils.context import AgentContext
 from .serializer import ContextSerializer
 
 if TYPE_CHECKING:
-    from ..configuration import AgentConfigBuilder
+    from ..utils.configbuilder import AgentConfigBuilder
 
 
 class Harness(ABC):
@@ -30,9 +30,6 @@ class Harness(ABC):
     supportedVersion: str | None = None
     features: tuple[str, ...] = ()
     contextStages: tuple[str, ...] = ("beforeRequest",)
-    _registry: dict[str, type["Harness"]] = {}
-    _entryLoaded = False
-    _entryError: BaseException | None = None
     _knownFeatures = frozenset({
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment", "loopback",
@@ -42,7 +39,7 @@ class Harness(ABC):
     _lifecycleMethods = (
         "_runInContext", "_runLocked", "_startRun",
         "_validateContext", "_validateRunArguments", "_executeWithScope",
-        "tokenUsage", "validateInstallation",
+        "tokenUsage", "validate",
     )
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -53,51 +50,8 @@ class Harness(ABC):
                     f"Override _executeNative, not the shared {method} lifecycle"
                 )
         name = cls.__dict__.get("name", "")
-        if not name:
-            return
-        if not isinstance(name, str):
+        if name and not isinstance(name, str):
             raise TypeError("Harness name must be text")
-        if name in Harness._registry:
-            raise TypeError(f"Harness already registered: {name}")
-        Harness._registry[name] = cls
-
-    @classmethod
-    def _loadEntry(cls) -> None:
-        if cls._entryLoaded:
-            return
-        if cls._entryError is not None:
-            raise cls._entryError
-        try:
-            from . import entry  # noqa: F401
-        except BaseException as error:
-            cls._entryError = error
-            raise
-        cls._entryLoaded = True
-
-    @classmethod
-    def implementations(cls) -> dict[str, type["Harness"]]:
-        """Return the named harness catalog for application configuration."""
-        cls._loadEntry()
-        return dict(cls._registry)
-
-    @classmethod
-    def names(cls) -> tuple[str, ...]:
-        cls._loadEntry()
-        return tuple(cls._registry)
-
-    @classmethod
-    def unregister(cls, name: str) -> None:
-        """Remove a named harness from the process registry.
-
-        Entry harnesses stay registered for the process lifetime. This is for
-        adapters installed temporarily by a caller, such as an isolated test,
-        so they do not leak into later harness discovery.
-        """
-        cls._loadEntry()
-        try:
-            del cls._registry[name]
-        except KeyError as error:
-            raise KeyError(name) from error
 
     @classmethod
     def configSchema(cls) -> tuple[str, ...]:
@@ -137,10 +91,19 @@ class Harness(ABC):
         configDirectory: Path | None = None,
         settings: Mapping[str, object] | None = None,
     ) -> AgentConfig:
-        """Copy, prepare and freeze one configuration without executing it."""
-        cfg = builder.build()
+        """Copy and prepare product installation config without validating it.
+
+        This is not part of Agent construction. It composes a frozen snapshot
+        after the product's ``_configure`` hook runs; callers that need the
+        static contract must call ``AgentConfigBuilder.build()`` or
+        ``Harness.validate()``.
+        """
+        cfg = builder._compose()
+        harness = cfg.harness
+        if harness is None or harness.impl is None:
+            raise ValueError("Harness impl must be bound before preparation")
         copied = cfg.toBuilder()
-        impl = cfg.harness.impl
+        impl = harness.impl
         if not isinstance(impl, type) or not issubclass(impl, Harness):
             raise TypeError("Harness implementation must be a Harness subclass")
         environment = {**cfg.environment, **cfg.harness.environment}
@@ -151,10 +114,10 @@ class Harness(ABC):
             configDirectory=configDirectory,
             settings=settings,
         )
-        return copied.build()
+        return copied._compose()
 
     @classmethod
-    def validateInstallation(cls, cfg: AgentConfig) -> None:
+    def validate(cls, cfg: AgentConfig) -> None:
         """Dispatch every static installation check through the bound adapter.
 
         The entry stays on the base class and always uses the configured impl,
@@ -287,7 +250,7 @@ class Harness(ABC):
             raise TypeError("Harness requires an AgentConfig")
         self._cfg = config
         self._runner = ProcessRunner()
-        self.validateInstallation(config)
+        self.validate(config)
         requirements = self._requirements()
         self._execution = ExecutionEnvironment(config, requirements)
         self._serializer = self._createSerializer()

@@ -8,8 +8,8 @@ import stat
 
 import pytest
 
-from openlibr.agent.configuration import AgentConfigBuilder
-from openlibr.agent.utils.configuration import (
+from openlibr.agent import AgentConfigBuilder, Harness
+from openlibr.agent.utils.config import (
     AgentConfig,
     EnvironmentPolicy,
     GatewayConfig,
@@ -21,6 +21,13 @@ from openlibr.agent.utils.configuration import (
 
 
 pytestmark = pytest.mark.unit
+
+
+def executablePath(tmp_path, name="adapter-binary"):
+    path = tmp_path / name
+    path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 def test_to_builder_copies_an_explicit_config_without_loading_a_default_product(
@@ -44,23 +51,35 @@ def test_to_builder_copies_an_explicit_config_without_loading_a_default_product(
     assert config.harness.options == {"nested": [1]}
 
 
-class FirstHarness:
+class FirstHarness(Harness):
     """Config-only harness used to exercise type selection without running."""
 
     @classmethod
     def default(cls, cfg: AgentConfigBuilder) -> None:
         cfg.harness.options.setdefault("selectedBy", "first")
 
+    def listModels(self):
+        return []
 
-class SecondHarness:
+    def _executeNative(self) -> None:
+        return None
+
+
+class SecondHarness(Harness):
     """A second config-only implementation with a distinct default action."""
 
     @classmethod
     def default(cls, cfg: AgentConfigBuilder) -> None:
         cfg.harness.options["selectedBy"] = "second"
 
+    def listModels(self):
+        return []
 
-class RecordingHarness:
+    def _executeNative(self) -> None:
+        return None
+
+
+class RecordingHarness(Harness):
     """Capture the exact root builder passed to ``default``."""
 
     seen: list[AgentConfigBuilder] = []
@@ -69,6 +88,12 @@ class RecordingHarness:
     def default(cls, cfg: AgentConfigBuilder) -> None:
         cls.seen.append(cfg)
         cfg.harness.options["recorded"] = True
+
+    def listModels(self):
+        return []
+
+    def _executeNative(self) -> None:
+        return None
 
 
 _LEGACY_EXEC_NAMES = {
@@ -208,7 +233,11 @@ class TestBuilderSnapshots:
     def test_builder_is_mutable_and_build_snapshots_are_independent(
         self, tmp_path,
     ):
-        builder = AgentConfigBuilder().paths.workspace(tmp_path / "base")
+        builder = (
+            AgentConfigBuilder()
+            .paths.workspace(tmp_path / "base")
+            .harness.gateway(GatewayConfig("https://example.com/v1"))
+        )
         snapshot = builder.build()
 
         assert builder.environment.set("KEY", "value") is builder
@@ -271,6 +300,7 @@ class TestBuilderSnapshots:
     def test_to_builder_copies_every_scope_with_a_fresh_revision(
         self, tmp_path,
     ):
+        executable = executablePath(tmp_path)
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "workspace")
@@ -282,7 +312,7 @@ class TestBuilderSnapshots:
             .exec.workspace_access("read-write")
             .exec.network(False)
             .harness(FirstHarness)
-            .harness.executable("adapter-binary")
+            .harness.executable(str(executable))
             .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS", "harness")
@@ -310,7 +340,7 @@ class TestBuilderSnapshots:
         assert built.environment == {"ROOT": "root"}
         assert built.exec == reloaded.exec
         assert built.harness.impl is FirstHarness
-        assert built.harness.executable == "adapter-binary"
+        assert built.harness.executable == str(executable)
         assert built.harness.gateway.base_url == "https://example.com/v1"
         assert built.harness.gateway.api_key_env == "REMOTE_KEY"
         assert built.harness.config_file == (
@@ -494,6 +524,7 @@ class TestEnvironmentAndExec:
             AgentConfigBuilder()
             .environment.update({"KEY": source.environment.get("KEY")})
             .exec.mode(source)
+            .harness(FirstHarness)
         )
 
         built = target.build()
@@ -518,7 +549,7 @@ class TestEnvironmentAndExec:
         assert copied.exec.policy() is policy
 
     def test_exec_getter_setter_and_policy(self, tmp_path):
-        builder = AgentConfigBuilder()
+        builder = AgentConfigBuilder().harness(FirstHarness)
         assert builder.exec.policy() == EnvironmentPolicy(
             mode="host", inherit_home=True,
         )
@@ -553,14 +584,16 @@ class TestEnvironmentAndExec:
         with pytest.raises(ValueError, match="EnvironmentPolicy"):
             builder.exec.policy(object())
 
-        sandboxed = (AgentConfigBuilder().exec.mode("sandbox")).build()
+        sandboxed = (
+            AgentConfigBuilder().harness(FirstHarness).exec.mode("sandbox")
+        ).build()
         assert sandboxed.exec.mode == "sandbox"
         assert sandboxed.exec.inherit_home is False
         with pytest.raises(ValueError, match="inherit_home"):
             AgentConfigBuilder().exec.mode("sandbox").exec.inherit_home(True)
 
     def test_each_exec_field_getter_and_setter_returns_root(self, tmp_path):
-        builder = AgentConfigBuilder()
+        builder = AgentConfigBuilder().harness(FirstHarness)
         values = execSourceValues(tmp_path)
         for name, value in values.items():
             setter = getattr(builder.exec, name)
@@ -622,6 +655,32 @@ class TestEnvironmentAndExec:
 
 
 class TestHarnessConfiguration:
+    def test_build_runs_the_single_static_validation_entry(
+        self, tmp_path, monkeypatch,
+    ):
+        calls = []
+        monkeypatch.setattr(
+            Harness, "validate",
+            classmethod(lambda cls, config: calls.append(config)),
+        )
+        builder = AgentConfigBuilder().harness(FirstHarness)
+        builder.validate()
+        builder.build()
+        assert len(calls) == 2
+        assert all(isinstance(config, AgentConfig) for config in calls)
+
+    def test_build_rejects_invalid_installation_resources(self, tmp_path):
+        missing = tmp_path / "missing-binary"
+        builder = (
+            AgentConfigBuilder()
+            .harness(FirstHarness)
+            .harness.executable(str(missing))
+        )
+        with pytest.raises(FileNotFoundError):
+            builder.validate()
+        with pytest.raises(FileNotFoundError):
+            builder.build()
+
     def test_harness_type_writes_impl_and_returns_root(self):
         builder = AgentConfigBuilder()
 
@@ -634,6 +693,7 @@ class TestHarnessConfiguration:
 
         assert builder.harness() is builder
         assert builder.harness.impl().__name__ == "NativeHarness"
+        builder.harness.gateway(GatewayConfig("https://example.com/v1"))
         assert builder.build().harness.impl.__name__ == "NativeHarness"
 
     def test_removed_harness_helpers_are_absent(self):
@@ -672,10 +732,11 @@ class TestHarnessConfiguration:
             builder.harness.default()
 
     def test_impl_setter_preserves_fields(self, tmp_path):
+        executable = executablePath(tmp_path)
         builder = (
             AgentConfigBuilder()
             .harness(FirstHarness)
-            .harness.executable("adapter-binary")
+            .harness.executable(str(executable))
             .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("KEY", "value")
@@ -685,7 +746,7 @@ class TestHarnessConfiguration:
         assert builder.harness.impl(SecondHarness) is builder
         current = builder.build().harness
         assert current.impl is SecondHarness
-        assert current.executable == "adapter-binary"
+        assert current.executable == str(executable)
         assert current.gateway.base_url == "https://example.com/v1"
         assert current.gateway.api_key_env == "REMOTE_KEY"
         assert current.config_file == (tmp_path / "harness.json").resolve()
@@ -697,10 +758,11 @@ class TestHarnessConfiguration:
 
     def test_harness_call_accepts_a_value_and_a_source_builder(self, tmp_path):
         builder = AgentConfigBuilder()
+        executable = executablePath(tmp_path, "replacement-binary")
         replacement = HarnessConfig(
             SecondHarness,
             {"a": 1},
-            executable="replacement-binary",
+            executable=str(executable),
             gateway=GatewayConfig("https://replacement.example/v1", "KEY"),
             config_file=str(tmp_path / "replacement.json"),
             environment={"REPLACEMENT": "value"},
@@ -710,7 +772,7 @@ class TestHarnessConfiguration:
         built = builder.build()
         assert built.harness.impl is SecondHarness
         assert built.harness.options == {"a": 1}
-        assert built.harness.executable == "replacement-binary"
+        assert built.harness.executable == str(executable)
         assert built.harness.gateway.base_url == (
             "https://replacement.example/v1"
         )
@@ -719,15 +781,16 @@ class TestHarnessConfiguration:
         ).resolve()
         assert built.harness.environment == {"REPLACEMENT": "value"}
 
+        sourceExecutable = executablePath(tmp_path, "source-binary")
         source = AgentConfigBuilder().harness(FirstHarness)
         source.harness.options["key"] = "value"
-        source.harness.executable("source-binary")
+        source.harness.executable(str(sourceExecutable))
         sourceBuilder = AgentConfigBuilder()
         assert sourceBuilder.harness(source) is sourceBuilder
         copied = sourceBuilder.build().harness
         assert copied.impl is FirstHarness
         assert copied.options == {"key": "value"}
-        assert copied.executable == "source-binary"
+        assert copied.executable == str(sourceExecutable)
 
         with pytest.raises(TypeError, match="Harness value"):
             builder.harness(object())
@@ -776,20 +839,22 @@ class TestHarnessConfiguration:
         with pytest.raises(ValueError, match="GatewayConfig"):
             builder.harness.gateway(1)
 
-    def test_harness_executable_getter_setter_and_source_builder(self):
+    def test_harness_executable_getter_setter_and_source_builder(self, tmp_path):
+        executable = executablePath(tmp_path)
+        fromSource = executablePath(tmp_path, "from-source")
         builder = AgentConfigBuilder().harness(FirstHarness)
         assert builder.harness.executable() is None
 
-        assert builder.harness.executable("adapter-binary") is builder
-        assert builder.harness.executable() == "adapter-binary"
-        assert builder.build().harness.executable == "adapter-binary"
+        assert builder.harness.executable(str(executable)) is builder
+        assert builder.harness.executable() == str(executable)
+        assert builder.build().harness.executable == str(executable)
         assert builder.harness.executable(None) is builder
         assert builder.harness.executable() is None
 
         source = AgentConfigBuilder().harness(FirstHarness)
-        source.harness.executable("from-source")
+        source.harness.executable(str(fromSource))
         assert builder.harness.executable(source) is builder
-        assert builder.harness.executable() == "from-source"
+        assert builder.harness.executable() == str(fromSource)
 
         with pytest.raises(ValueError, match="executable"):
             builder.harness.executable("").build()
@@ -957,7 +1022,9 @@ class TestModelConfig:
             HarnessConfig(FirstHarness, "provider/model")
 
     def test_model_config_and_dynamic_configuration_state(self, tmp_path):
-        builder = AgentConfigBuilder().paths.workspace(tmp_path)
+        builder = (
+            AgentConfigBuilder().paths.workspace(tmp_path).harness(FirstHarness)
+        )
         config = builder.build()
         assert config.model() is None
         assert not hasattr(config, "useModel")
@@ -982,6 +1049,7 @@ class TestModelConfig:
 
 class TestExplain:
     def test_explain_supports_all_current_dotted_keys(self, tmp_path):
+        executable = executablePath(tmp_path)
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "workspace")
@@ -990,7 +1058,7 @@ class TestExplain:
             .exec.mode("host")
             .exec.read_only_paths((tmp_path / "read",))
             .harness(FirstHarness)
-            .harness.executable("adapter-binary")
+            .harness.executable(str(executable))
             .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS", "value")
@@ -1012,7 +1080,7 @@ class TestExplain:
         assert config.explain("exec")["value"] is config.exec
         assert config.explain("harness")["value"] is config.harness
         assert config.explain("harness.impl")["value"] is FirstHarness
-        assert config.explain("harness.executable")["value"] == "adapter-binary"
+        assert config.explain("harness.executable")["value"] == str(executable)
         assert config.explain("harness.gateway")["value"] is config.harness.gateway
         assert config.explain("harness.gateway.base_url")["value"] == (
             "https://example.com/v1"
@@ -1034,7 +1102,7 @@ class TestExplain:
         [item.name for item in fields(EnvironmentPolicy)],
     )
     def test_explain_supports_every_exec_field(self, tmp_path, name):
-        builder = AgentConfigBuilder().exec.mode("host")
+        builder = AgentConfigBuilder().harness(FirstHarness).exec.mode("host")
         values = execSourceValues(tmp_path)
         getattr(builder.exec, name)(values[name])
         config = builder.build()
@@ -1123,6 +1191,7 @@ class TestPersistence:
     def test_version_two_document_migrates_real_fields_with_explicit_impl(
         self, tmp_path,
     ):
+        executable = executablePath(tmp_path)
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "workspace")
@@ -1130,7 +1199,7 @@ class TestPersistence:
             .environment.set("ROOT", "root")
             .exec.mode("host")
             .harness(FirstHarness)
-            .harness.executable("adapter-binary")
+            .harness.executable(str(executable))
             .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS", "value")
@@ -1145,7 +1214,7 @@ class TestPersistence:
 
         loaded = AgentConfig.fromDocument(document, impl=SecondHarness)
         assert loaded.harness.impl is SecondHarness
-        assert loaded.harness.executable == "adapter-binary"
+        assert loaded.harness.executable == str(executable)
         assert loaded.harness.gateway.base_url == "https://example.com/v1"
         assert loaded.harness.gateway.api_key_env == "REMOTE_KEY"
         assert loaded.harness.config_file == (
@@ -1297,12 +1366,13 @@ class TestPersistence:
     def test_document_round_trip_includes_extended_harness_fields(
         self, tmp_path,
     ):
+        executable = executablePath(tmp_path)
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "workspace")
             .paths.adapter(tmp_path / "adapter")
             .harness(FirstHarness)
-            .harness.executable("adapter-binary")
+            .harness.executable(str(executable))
             .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS_KEY", "value")
@@ -1318,7 +1388,7 @@ class TestPersistence:
         }
         assert "model" not in group
         assert "impl" not in group
-        assert group["executable"] == "adapter-binary"
+        assert group["executable"] == str(executable)
         assert group["gateway"] == {
             "base_url": "https://example.com/v1", "api_key_env": "REMOTE_KEY",
         }
@@ -1331,7 +1401,7 @@ class TestPersistence:
             document, impl=FirstHarness,
         ).harness
         assert restored.impl is FirstHarness
-        assert restored.executable == "adapter-binary"
+        assert restored.executable == str(executable)
         assert not hasattr(restored, "model")
         assert restored.gateway.base_url == "https://example.com/v1"
         assert restored.gateway.api_key_env == "REMOTE_KEY"
@@ -1342,10 +1412,11 @@ class TestPersistence:
     def test_document_without_extended_harness_fields_uses_defaults(
         self, tmp_path,
     ):
+        executable = executablePath(tmp_path)
         builder = (
             AgentConfigBuilder()
             .harness(FirstHarness)
-            .harness.executable("adapter-binary")
+            .harness.executable(str(executable))
             .harness.gateway("https://example.com/v1")
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("KEY", "value")
@@ -1401,7 +1472,7 @@ class TestPersistence:
             builder.build()
 
     def test_save_uses_private_permissions_and_default_adapter(self, tmp_path):
-        config = AgentConfigBuilder().build()
+        config = AgentConfigBuilder().harness(FirstHarness).build()
         assert config.paths.adapter == (
             Path.home() / ".agents" / "adapter"
         ).resolve()

@@ -13,9 +13,32 @@ from openlibr.agent import (
     HarnessConfig,
     ModelConfig,
 )
+from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 
 from .execution import ExecutionPolicyAssembler
 from .snapshot import ConfigSnapshot
+
+
+class HarnessProducts:
+    """The application boundary's explicit product-name mapping."""
+
+    _products: dict[str, type[Harness]] = {
+        "native": NativeHarness,
+        "opencode": OpenCodeHarness,
+    }
+
+    @classmethod
+    def resolve(cls, name: str) -> type[Harness]:
+        if not isinstance(name, str) or not name:
+            raise KeyError(name)
+        try:
+            return cls._products[name]
+        except KeyError:
+            raise KeyError(name) from None
+
+    @classmethod
+    def entries(cls) -> tuple[tuple[str, type[Harness]], ...]:
+        return tuple(sorted(cls._products.items()))
 
 
 class HarnessOverrides:
@@ -98,10 +121,7 @@ class HarnessAssembler:
         *, environmentPolicy: EnvironmentPolicy | None = None,
     ) -> AssembledHarness:
         selected = self.select(name)
-        implementations = Harness.implementations()
-        if selected not in implementations:
-            raise KeyError(selected)
-        impl = implementations[selected]
+        impl = HarnessProducts.resolve(selected)
         overrides = (
             overrides if isinstance(overrides, HarnessOverrides)
             else HarnessOverrides(overrides)

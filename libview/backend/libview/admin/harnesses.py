@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from openlibr.agent import AgentConfig, GatewayConfig, Harness, HarnessConfig
+from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config
 from openlibr.pipeline import (
     agentConfigFromConfig,
@@ -29,22 +30,14 @@ class HarnessSettings:
 
     @staticmethod
     def resolve(name: object) -> type[Harness]:
-        if not isinstance(name, str) or not name:
-            raise KeyError(name)
-        try:
-            return Harness.implementations()[name]
-        except KeyError:
-            raise KeyError(name) from None
+        return HarnessProducts.resolve(name)
 
     @classmethod
     def views(cls) -> list[dict]:
-        return sorted(
-            (
-                {"name": name, "description": cls.description(harnessClass)}
-                for name, harnessClass in Harness.implementations().items()
-            ),
-            key=lambda item: item["name"],
-        )
+        return [
+            {"name": name, "description": cls.description(harnessClass)}
+            for name, harnessClass in HarnessProducts.entries()
+        ]
 
     @staticmethod
     def description(harnessClass: type[Harness]) -> str:
@@ -55,7 +48,7 @@ class HarnessSettings:
     def editablePaths(cls) -> set[str]:
         """Editable ``paths`` keys: the library plus adapter-declared mappings."""
         paths = {"library"}
-        for harnessClass in Harness.implementations().values():
+        for _, harnessClass in HarnessProducts.entries():
             paths.update(harnessClass.pathSettings())
         return paths
 
@@ -120,7 +113,7 @@ class HarnessSettings:
         if model is not None:
             harnessClass.parseModel(model)
         cfg = agentConfigFromConfig(config, name)
-        harnessClass.validateInstallation(cfg)
+        harnessClass.validate(cfg)
         return cfg
 
     @classmethod
