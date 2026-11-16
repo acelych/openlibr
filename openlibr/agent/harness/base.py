@@ -15,7 +15,7 @@ from ..exec.environment import (
     ExecutionEnvironment,
 )
 from ..exec.process import ProcessRunner
-from ..utils.config import AgentConfig, HarnessConfig, ModelConfig
+from ..utils.config import AgentConfig, HarnessConfig, ModelSpec
 from ..utils.context import AgentContext
 from .serializer import ContextSerializer
 
@@ -91,12 +91,13 @@ class Harness(ABC):
         configDirectory: Path | None = None,
         settings: Mapping[str, object] | None = None,
     ) -> AgentConfig:
-        """Copy and prepare product installation config without validating it.
+        """Copy and prepare optional product installation config without validating.
 
         This is not part of Agent construction. It composes a frozen snapshot
         after the product's ``_configure`` hook runs; callers that need the
         static contract must call ``AgentConfigBuilder.build()`` or
-        ``Harness.validate()``.
+        ``Harness.validate()``. OpenLibr's pipeline and LibView read the
+        already-saved Agent configuration and do not call this helper.
         """
         cfg = builder._compose()
         harness = cfg.harness
@@ -146,18 +147,28 @@ class Harness(ABC):
 
     @staticmethod
     def _configuredExecutable(cfg: AgentConfig) -> str | None:
-        """Resolve an explicit command using the same PATH as execution."""
+        """Resolve an explicit command using only the configured environment."""
         executable = cfg.harness.executable
         if executable is None:
             return None
         environment = {**cfg.environment, **cfg.harness.environment}
         executable = os.path.expanduser(executable)
-        resolved = shutil.which(
-            executable, path=environment.get("PATH", os.environ.get("PATH")),
-        )
-        if resolved is None:
-            if Path(executable).is_file() and not os.access(executable, os.X_OK):
+        if os.sep in executable:
+            if not Path(executable).is_file():
+                raise FileNotFoundError(
+                    f"Executable not found: {executable}"
+                )
+            if not os.access(executable, os.X_OK):
                 raise PermissionError(executable)
+            return os.path.abspath(executable)
+        path = environment.get("PATH")
+        if path is None:
+            raise FileNotFoundError(
+                "Executable resolution requires PATH in the configured Agent "
+                f"environment: {executable}"
+            )
+        resolved = shutil.which(executable, path=path)
+        if resolved is None:
             raise FileNotFoundError(
                 f"Executable not found in configured PATH: {executable}"
             )
@@ -169,7 +180,7 @@ class Harness(ABC):
         return None
 
     @classmethod
-    def parseModel(cls, value: object) -> ModelConfig:
+    def parseModel(cls, value: object) -> ModelSpec:
         """Resolve one configured model selector into the product identity."""
         if not isinstance(value, str) or not value.strip():
             raise ValueError("model must be a nonempty string")
@@ -177,26 +188,33 @@ class Harness(ABC):
             provider, name = value.split("/", 1)
             if not provider.strip() or not name.strip():
                 raise ValueError("model must use provider/name")
-            return ModelConfig(provider, name)
-        return ModelConfig(cls.name, value)
+            return ModelSpec(provider, name)
+        return ModelSpec(cls.name, value)
 
     @classmethod
     def requiredSettings(cls) -> tuple[str, ...]:
-        """Return downstream settings names this adapter requires before use."""
+        """Return optional downstream setting names declared by this adapter.
+
+        No production consumer currently enforces this declaration; it is
+        optional metadata for downstream integrations.
+        """
         return ()
 
     @classmethod
     def pathSettings(cls) -> tuple[str, ...]:
-        """Return downstream ``paths`` keys owned by this adapter.
+        """Return optional downstream ``paths`` keys declared by this adapter.
 
-        LibView uses this declaration to decide which mapped configuration
-        resources may be edited; it does not branch on product names.
+        No production consumer currently reads this declaration; it is optional
+        metadata for downstream integrations and does not grant edit access.
         """
         return ()
 
     @classmethod
     def configPathSettings(cls) -> tuple[str, ...]:
-        """Return ``paths`` keys that point at an adapter configuration file."""
+        """Return optional ``paths`` keys that name an adapter config file.
+
+        No production consumer currently reads this declaration.
+        """
         return ()
 
     @classmethod
@@ -241,7 +259,7 @@ class Harness(ABC):
         return None
 
     @classmethod
-    def formatModel(cls, model: ModelConfig) -> str:
+    def formatModel(cls, model: ModelSpec) -> str:
         """Render one discovered model for downstream display."""
         return f"{model.provider}/{model.name}"
 
@@ -492,7 +510,7 @@ class Harness(ABC):
         return self._serializer.countTokens(context, unit)
 
     @abstractmethod
-    def listModels(self) -> list[ModelConfig]:
+    def listModels(self) -> list[ModelSpec]:
         """Discover the product model catalog; every harness must implement.
 
         A harness without model discovery must still implement this method and

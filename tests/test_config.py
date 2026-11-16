@@ -9,6 +9,7 @@ import stat
 import pytest
 
 from openlibr import Config
+from openlibr.agent import AgentConfig
 
 
 pytestmark = pytest.mark.unit
@@ -33,21 +34,64 @@ def test_existing_json_is_not_overwritten_or_automatically_rewritten(tmp_path):
     path.write_text(original)
     config = Config.load(path)
     assert config.getPath("library") == tmp_path / "my-library"
-    assert "timeout" not in config.getHarnessSettings()
+    assert config.model is None
     assert path.read_text() == original
 
 
-def test_removed_opencode_timeout_is_rejected_without_rewriting(tmp_path):
+@pytest.mark.parametrize("section", [
+    {"harnesses": {"opencode": {"model": "vendor/model"}}},
+    {"defaultHarness": "opencode"},
+    {"environment": {"common": {}}},
+    {"executionEnvironment": {"mode": "host"}},
+])
+def test_agent_owned_sections_are_rejected_with_a_migration_pointer(tmp_path, section):
     path = tmp_path / "config.json"
-    original = '{"harnesses": {"opencode": {"timeout": 30}}}\n'
+    original = json.dumps({"paths": {"library": "library"}, **section})
     path.write_text(original)
-    with pytest.raises(ValueError, match=r"harnesses\.opencode\.timeout"):
+    with pytest.raises(ValueError, match=r"Agent-owned configuration sections"):
         Config.load(path)
     assert path.read_text() == original
     config = Config.load(tmp_path / "fresh.json")
     before = config.toDict()
-    with pytest.raises(ValueError, match=r"harnesses\.opencode\.timeout"):
-        config.update({"harnesses": {"opencode": {"timeout": 30}}})
+    with pytest.raises(ValueError, match=r"Agent-owned configuration sections"):
+        config.update(section)
+    assert config.toDict() == before
+
+
+def test_agent_migration_hint_uses_the_agent_directory(
+    monkeypatch, tmp_path,
+):
+    agentRoot = tmp_path / "custom-agent"
+    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(agentRoot))
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "paths": {"library": "library"},
+        "defaultHarness": "opencode",
+    }))
+    with pytest.raises(ValueError) as error:
+        Config.load(path)
+    assert str(agentRoot / "config.json") in str(error.value)
+
+
+@pytest.mark.parametrize("pathName", [
+    "opencodeConfig", "opencodeDatabase", "opencodeAlwaysOn",
+])
+def test_agent_owned_resource_paths_are_rejected_with_a_migration_pointer(
+    tmp_path, pathName,
+):
+    path = tmp_path / "config.json"
+    original = json.dumps({
+        "paths": {"library": "library", pathName: "agent-owned"},
+    })
+    path.write_text(original)
+    with pytest.raises(ValueError, match=r"Agent-owned resource paths"):
+        Config.load(path)
+    assert path.read_text() == original
+
+    config = Config.load(tmp_path / "fresh.json")
+    before = config.toDict()
+    with pytest.raises(ValueError, match=r"Agent-owned resource paths"):
+        config.update({"paths": {pathName: "agent-owned"}})
     assert config.toDict() == before
 
 
@@ -81,35 +125,20 @@ def test_config_location_cannot_redirect_itself(tmp_path):
     assert config.configDirectory == tmp_path
 
 
-def test_environment_scope_overrides_common_without_touching_process(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENLIBR_TEST_VARIABLE", "process")
-    config = Config.load(tmp_path / "config.json")
-    config.update({"environment": {
-        "common": {"OPENLIBR_TEST_VARIABLE": "common", "SHARED": "value"},
-        "opencode": {"OPENLIBR_TEST_VARIABLE": "scoped", "OPENCODE_PURE": "true"},
-    }})
-    assert config.getEnvironment("opencode") == {
-        "OPENLIBR_TEST_VARIABLE": "scoped", "SHARED": "value", "OPENCODE_PURE": "true",
-        "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
-    }
-    assert config.getEnvironment("other")["OPENLIBR_TEST_VARIABLE"] == "common"
-    assert os.environ["OPENLIBR_TEST_VARIABLE"] == "process"
-
-
-def test_update_is_validated_before_application_and_getters_do_not_alias(tmp_path):
+def test_model_selection_is_validated_and_owned_by_openlibr(tmp_path):
     config = Config.load(tmp_path / "config.json")
     before = config.toDict()
-    with pytest.raises(ValueError, match="strings"):
-        config.update({"paths": {"library": "changed"}, "environment": {"common": {"FLAG": True}}})
+    with pytest.raises(ValueError, match="model"):
+        config.update({"model": ""})
     assert config.toDict() == before
-    exported = config.getHarnessSettings()
+    config.update({"model": "vendor/model"})
+    assert config.model == "vendor/model"
+    exported = config.toDict()
     exported["model"] = "changed/model"
-    assert config.getHarnessSettings()["model"] is None
-    config.update({"harnesses": {"opencode": {"model": "custom/model"}}})
-    assert config.getHarnessSettings()["executable"] == "opencode"
+    assert config.model == "vendor/model"
     config.save()
     assert stat.S_IMODE(config.configFile.stat().st_mode) == 0o600
-    assert Config.load(config.configFile).getHarnessSettings()["model"] == "custom/model"
+    assert Config.load(config.configFile).model == "vendor/model"
 
 
 def test_save_failure_keeps_original_file_and_removes_temporary_file(tmp_path, monkeypatch):

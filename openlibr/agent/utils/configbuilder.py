@@ -18,7 +18,7 @@ from .config import (
     EnvironmentPolicy,
     GatewayConfig,
     HarnessConfig,
-    ModelConfig,
+    ModelSpec,
     PathBinding,
     PathConfig,
 )
@@ -356,7 +356,9 @@ class HarnessConfigBuilder:
             resolved = value._harnessConfigFile
         else:
             resolved = value
-        self._root._harnessConfigFile = HarnessConfig._validateConfigFile(resolved)
+        self._root._harnessConfigFile = HarnessConfig._validateConfigFile(
+            resolved, base=self._root._adapter,
+        )
         return self._root
 
     @property
@@ -398,7 +400,7 @@ class AgentConfigBuilder:
             from ..harness.native import NativeHarness
 
             self._workspace = Path.cwd().resolve()
-            self._adapter = (Path.home() / ".agents" / "adapter").resolve()
+            self._adapter = AgentConfig.adapterDirectory()
             self._environment: dict[str, str] = {}
             self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
             self._harnessImpl: type | None = NativeHarness
@@ -407,7 +409,7 @@ class AgentConfigBuilder:
             self._harnessGateway: GatewayConfig | None = None
             self._harnessConfigFile: Path | None = None
             self._harnessEnvironment: dict[str, str] = {}
-            self._model: ModelConfig | None = None
+            self._model: ModelSpec | None = None
         elif isinstance(source, AgentConfig):
             self._workspace = source.paths.workspace
             self._adapter = source.paths.adapter
@@ -462,12 +464,12 @@ class AgentConfigBuilder:
         return self._harnessView
 
     def model(
-        self, value: ModelConfig | None | object = _UNSET,
-    ) -> ModelConfig | None | "AgentConfigBuilder":
+        self, value: ModelSpec | None | object = _UNSET,
+    ) -> ModelSpec | None | "AgentConfigBuilder":
         if value is _UNSET:
             return self._model
-        if value is not None and not isinstance(value, ModelConfig):
-            raise ValueError("Agent model must be a ModelConfig or None")
+        if value is not None and not isinstance(value, ModelSpec):
+            raise ValueError("Agent model must be a ModelSpec or None")
         self._model = value
         return self
 

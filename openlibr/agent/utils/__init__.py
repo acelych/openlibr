@@ -2,10 +2,13 @@
 
 from .config import (
     AgentConfig,
+    AgentConfigConflict,
+    AgentConfigRequestError,
     EnvironmentPolicy,
     GatewayConfig,
     HarnessConfig,
     ModelConfig,
+    ModelSpec,
     PathBinding,
     PathConfig,
 )
@@ -22,6 +25,8 @@ from .values import JsonValue
 
 __all__ = [
     "AgentConfig",
+    "AgentConfigConflict",
+    "AgentConfigRequestError",
     "AgentContext",
     "BodyManager",
     "Entry",
@@ -30,6 +35,7 @@ __all__ = [
     "HarnessConfig",
     "JsonValue",
     "ModelConfig",
+    "ModelSpec",
     "PathBinding",
     "PathConfig",
     "ResourceManager",

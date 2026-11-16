@@ -22,7 +22,7 @@ pytestmark = pytest.mark.integration
 
 def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}, "executionEnvironment": {"mode": "sandbox"}})
+    config.update({"paths": {"library": "library"}})
     config.save()
     return config
 

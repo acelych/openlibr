@@ -6,7 +6,7 @@ from threading import Event, Thread
 import pytest
 
 from openlibr.agent import (
-    Agent, AgentConfig, AgentConfigBuilder, Harness, ModelConfig,
+    Agent, AgentConfig, AgentConfigBuilder, Harness, ModelSpec,
 )
 from openlibr.agent.exec.environment import EnvironmentRequirements
 from openlibr.agent.utils.context import ToolCall
@@ -49,7 +49,7 @@ class AcceptanceEchoHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("acceptance", "echo")]
+        return [ModelSpec("acceptance", "echo")]
 
     def _supports(self, feature: str) -> bool:
         self.seenFeatures.append(feature)
@@ -83,7 +83,7 @@ class AcceptanceGateHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("acceptance", "gate")]
+        return [ModelSpec("acceptance", "gate")]
 
     def _supports(self, feature: str) -> bool:
         self.seenFeatures.append(feature)

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.config import AgentConfig, ModelConfig
+from ...utils.config import AgentConfig, ModelSpec
 from ...utils.context import ToolCall
 from .model import NativeProtocol
 from .tools import NativeTools
@@ -91,10 +91,10 @@ class NativeHarness(Harness):
         options.setdefault("allowedTools", [])
 
     @classmethod
-    def parseModel(cls, value: object) -> ModelConfig:
+    def parseModel(cls, value: object) -> ModelSpec:
         if not isinstance(value, str) or not value.strip():
             raise ValueError("model must be a nonempty string")
-        return ModelConfig(cls.name, value)
+        return ModelSpec(cls.name, value)
 
     @classmethod
     def requiredSettings(cls) -> tuple[str, ...]:
@@ -117,7 +117,7 @@ class NativeHarness(Harness):
             raise ValueError("Native HTTP cannot enforce network=False in host mode")
 
     @classmethod
-    def formatModel(cls, model: ModelConfig) -> str:
+    def formatModel(cls, model: ModelSpec) -> str:
         return model.name
 
     @classmethod
@@ -385,7 +385,7 @@ class NativeHarness(Harness):
             environment=self._environment(),
         )
 
-    def listModels(self) -> list[ModelConfig]:
+    def listModels(self) -> list[ModelSpec]:
         if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Cannot list models while the harness is running")
         try:
@@ -393,7 +393,7 @@ class NativeHarness(Harness):
         finally:
             self._runLock.release()
 
-    def _listModels(self) -> list[ModelConfig]:
+    def _listModels(self) -> list[ModelSpec]:
         with self._execution.open() as scope:
             environment = scope.environment(self._environment())
             apiKey = None
@@ -469,7 +469,7 @@ class NativeHarness(Harness):
             raise RuntimeError(
                 "Model listing response has no OpenAI-compatible data array"
             )
-        models: list[ModelConfig] = []
+        models: list[ModelSpec] = []
         seen: set[str] = set()
         for item in data:
             if not isinstance(item, dict):
@@ -485,7 +485,7 @@ class NativeHarness(Harness):
             if identifier in seen:
                 continue
             seen.add(identifier)
-            models.append(ModelConfig(self.name, identifier))
+            models.append(ModelSpec(self.name, identifier))
         return models
 
     def _executeNative(self) -> None:

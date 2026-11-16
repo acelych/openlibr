@@ -25,11 +25,14 @@ from .utils.configbuilder import (
 )
 from .utils import (
     AgentConfig,
+    AgentConfigConflict,
+    AgentConfigRequestError,
     AgentContext,
     GatewayConfig,
     HarnessConfig,
     JsonValue,
     ModelConfig,
+    ModelSpec,
     PathConfig,
 )
 
@@ -38,6 +41,8 @@ __all__ = [
     "Agent",
     "AgentConfig",
     "AgentConfigBuilder",
+    "AgentConfigConflict",
+    "AgentConfigRequestError",
     "AgentContext",
     "AgentResult",
     "ContextSerializer",
@@ -53,6 +58,7 @@ __all__ = [
     "HarnessConfigBuilder",
     "JsonValue",
     "ModelConfig",
+    "ModelSpec",
     "PathBinding",
     "PathConfig",
     "PathConfigBuilder",

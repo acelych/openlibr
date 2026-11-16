@@ -12,7 +12,7 @@ from openlibr.agent import (
     AgentContext,
     AgentResult,
     Harness,
-    ModelConfig,
+    ModelSpec,
 )
 from openlibr.agent.exec.environment import EnvironmentRequirements
 
@@ -36,7 +36,7 @@ class EchoHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("echo", "model")]
+        return [ModelSpec("echo", "model")]
 
     def _executeNative(self) -> None:
         EchoHarness.executed.append(self.name)
@@ -54,7 +54,7 @@ class NoStageHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("no-stage", "model")]
+        return [ModelSpec("no-stage", "model")]
 
     def _executeNative(self) -> None:
         return None
@@ -70,7 +70,7 @@ class EchoTwoHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("echo", "two-model")]
+        return [ModelSpec("echo", "two-model")]
 
     def _executeNative(self) -> None:
         EchoTwoHarness.executed.append(self.name)
@@ -270,7 +270,7 @@ def test_derived_builder_creates_a_new_agent_with_another_harness(tmp_path):
 
 
 def test_config_to_builder_keeps_the_construction_time_model(tmp_path):
-    listed = ModelConfig("echo", "model")
+    listed = ModelSpec("echo", "model")
     agent = Agent(makeConfig(tmp_path).model(listed))
     oldCfg = agent.cfg
     context = agent.newContext()
@@ -292,14 +292,14 @@ def test_config_to_builder_keeps_the_construction_time_model(tmp_path):
 
 
 def test_agent_accepts_reasoning_for_a_discovered_provider_and_model(tmp_path):
-    listed = ModelConfig("echo", "model", "high")
+    listed = ModelSpec("echo", "model", "high")
     agent = Agent(makeConfig(tmp_path).model(listed))
 
     assert agent.model() == listed
 
 
 def test_agent_construction_validates_the_configured_model(tmp_path):
-    listed = ModelConfig("echo", "model")
+    listed = ModelSpec("echo", "model")
     agent = Agent(makeConfig(tmp_path).model(listed))
     before = agent.cfg.toDocument()
     assert agent.model() == listed
@@ -309,7 +309,7 @@ def test_agent_construction_validates_the_configured_model(tmp_path):
     assert agent.cfg.harness.impl is EchoHarness
 
     with pytest.raises(ValueError, match="discovered"):
-        Agent(makeConfig(tmp_path).model(ModelConfig("source", "model", "high")))
+        Agent(makeConfig(tmp_path).model(ModelSpec("source", "model", "high")))
 
     with pytest.raises(ValueError):
         makeConfig(tmp_path).model("provider/name")
@@ -382,7 +382,7 @@ def test_unknown_required_capability_keeps_the_appended_turn(tmp_path):
 
 def test_context_save_and_token_usage_are_idle_only(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    model = ModelConfig("echo", "model")
+    model = ModelSpec("echo", "model")
     agent = Agent(makeConfig(tmp_path).model(model))
 
     gate = Event()

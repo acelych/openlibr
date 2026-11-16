@@ -14,7 +14,7 @@ from openlibr.agent.utils.config import (
     EnvironmentPolicy,
     GatewayConfig,
     HarnessConfig,
-    ModelConfig,
+    ModelSpec,
     PathBinding,
     PathConfig,
 )
@@ -54,6 +54,8 @@ def test_to_builder_copies_an_explicit_config_without_loading_a_default_product(
 class FirstHarness(Harness):
     """Config-only harness used to exercise type selection without running."""
 
+    name = "first"
+
     @classmethod
     def default(cls, cfg: AgentConfigBuilder) -> None:
         cfg.harness.options.setdefault("selectedBy", "first")
@@ -68,6 +70,8 @@ class FirstHarness(Harness):
 class SecondHarness(Harness):
     """A second config-only implementation with a distinct default action."""
 
+    name = "second"
+
     @classmethod
     def default(cls, cfg: AgentConfigBuilder) -> None:
         cfg.harness.options["selectedBy"] = "second"
@@ -81,6 +85,8 @@ class SecondHarness(Harness):
 
 class RecordingHarness(Harness):
     """Capture the exact root builder passed to ``default``."""
+
+    name = "recording"
 
     seen: list[AgentConfigBuilder] = []
 
@@ -318,13 +324,15 @@ class TestBuilderSnapshots:
             .harness.environment.set("HARNESS", "harness")
         )
         builder.harness.options["allowedTools"] = ["run_command"]
-        config = selectModel(builder.build(), ModelConfig("provider", "model"))
+        config = selectModel(builder.build(), ModelSpec("provider", "model"))
 
         document = config.toDocument()
         assert "model" not in document["harness"]
-        assert "impl" not in document["harness"]
+        assert document["harness"]["impl"] == "first"
         document["revision"] = 7
-        reloaded = AgentConfig.fromDocument(document, impl=FirstHarness)
+        reloaded = AgentConfig.fromDocument(
+            document, implementations={"first": FirstHarness},
+        )
         assert reloaded.revision == 7
         assert reloaded.model() is None
 
@@ -360,7 +368,7 @@ class TestBuilderSnapshots:
             .harness(FirstHarness)
         )
         builder.harness.options["key"] = "value"
-        config = selectModel(builder.build(), ModelConfig("source", "model"))
+        config = selectModel(builder.build(), ModelSpec("source", "model"))
 
         derivedBuilder = config.toBuilder()
         derivedBuilder.paths.workspace(tmp_path / "derived")
@@ -376,7 +384,7 @@ class TestBuilderSnapshots:
         assert derived.environment == {"ROOT": "derived"}
         assert derived.exec.network is True
         assert derived.harness.impl is SecondHarness
-        assert derived.model() == ModelConfig("source", "model")
+        assert derived.model() == ModelSpec("source", "model")
         assert derived.harness.options == {"key": "changed"}
 
         assert config.paths.workspace == (tmp_path / "workspace").resolve()
@@ -394,18 +402,18 @@ class TestBuilderSnapshots:
     ):
         config = selectModel(
             AgentConfigBuilder().harness(FirstHarness).build(),
-            ModelConfig("provider", "model"),
+            ModelSpec("provider", "model"),
         )
 
         derived = config.toBuilder().build()
-        assert derived.model() == ModelConfig("provider", "model")
+        assert derived.model() == ModelSpec("provider", "model")
         assert derived.harness.impl is FirstHarness
         assert config.model().provider == "provider"
 
         switchedBuilder = config.toBuilder().harness(SecondHarness)
         switched = switchedBuilder.build()
         assert switched.harness.impl is SecondHarness
-        assert switched.model() == ModelConfig("provider", "model")
+        assert switched.model() == ModelSpec("provider", "model")
         assert config.harness.impl is FirstHarness
         assert config.model().name == "model"
 
@@ -982,29 +990,29 @@ class TestGateway:
         assert gateway.api_key_env == apiKeyEnv
 
 
-class TestModelConfig:
+class TestModelSpec:
     def test_model_config_identity_reasoning_equality_and_hash(self):
         with pytest.raises(ValueError, match="provider"):
-            ModelConfig("", "name")
+            ModelSpec("", "name")
         with pytest.raises(ValueError, match="provider"):
-            ModelConfig(" ", "name")
+            ModelSpec(" ", "name")
         with pytest.raises(ValueError, match="name"):
-            ModelConfig("provider", "")
+            ModelSpec("provider", "")
         with pytest.raises(ValueError, match="name"):
-            ModelConfig("provider", " ")
+            ModelSpec("provider", " ")
         with pytest.raises(ValueError, match="reasoning"):
-            ModelConfig("provider", "name", reasoning="")
+            ModelSpec("provider", "name", reasoning="")
         with pytest.raises(ValueError, match="reasoning"):
-            ModelConfig("provider", "name", reasoning=" ")
+            ModelSpec("provider", "name", reasoning=" ")
 
-        model = ModelConfig("provider", "name")
+        model = ModelSpec("provider", "name")
         assert model.provider == "provider"
         assert model.name == "name"
         assert model.reasoning is None
-        assert not hasattr(ModelConfig, "fromId")
+        assert not hasattr(ModelSpec, "fromId")
 
-        same = ModelConfig("provider", "name")
-        reasoning = ModelConfig("provider", "name", "high")
+        same = ModelSpec("provider", "name")
+        reasoning = ModelSpec("provider", "name", "high")
         assert model == same
         assert model != reasoning
         assert hash(model) == hash(same)
@@ -1030,7 +1038,7 @@ class TestModelConfig:
         assert not hasattr(config, "useModel")
         assert not hasattr(config, "availableModels")
 
-        model = ModelConfig("provider", "name")
+        model = ModelSpec("provider", "name")
         configured = builder.model(model).build()
         assert configured.model() is model
         assert configured.model().provider == "provider"
@@ -1145,9 +1153,7 @@ class TestExplain:
 
 
 class TestPersistence:
-    def test_schema_three_document_round_trips_with_explicit_impl(
-        self, tmp_path,
-    ):
+    def test_schema_four_document_round_trips_by_impl_name(self, tmp_path):
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "workspace")
@@ -1159,18 +1165,20 @@ class TestPersistence:
             .harness.environment.set("NATIVE", "native")
         )
         builder.harness.options["allowedTools"] = ["run_command"]
-        config = selectModel(builder.build(), ModelConfig("provider", "model"))
+        config = selectModel(builder.build(), ModelSpec("provider", "model"))
 
         document = config.toDocument()
 
-        assert document["schemaVersion"] == 3
+        assert document["schemaVersion"] == 4
         assert "harness" in document
         assert "harnesses" not in document
         assert "activeHarness" not in document
         assert set(document["harness"]) == {
-            "executable", "gateway", "config_file", "environment", "options",
+            "impl", "executable", "gateway", "config_file",
+            "environment", "options",
         }
-        assert "impl" not in document["harness"]
+        assert document["harness"]["impl"] == "first"
+        assert isinstance(document["harness"]["impl"], str)
         assert "name" not in document["harness"]
         assert "model" not in document["harness"]
         assert set(document["exec"]) == {
@@ -1180,13 +1188,47 @@ class TestPersistence:
             "network", "persist_sessions", "retain_on_failure", "inherit_home",
         }
 
-        with pytest.raises(ValueError, match="impl"):
+        with pytest.raises(ValueError, match="implementations"):
             AgentConfig.fromDocument(document)
+        with pytest.raises(ValueError, match="not registered"):
+            AgentConfig.fromDocument(
+                document, implementations={"other": SecondHarness},
+            )
 
-        loaded = AgentConfig.fromDocument(document, impl=FirstHarness)
+        loaded = AgentConfig.fromDocument(
+            document, implementations={"first": FirstHarness},
+        )
         assert loaded.harness.impl is FirstHarness
         assert loaded.model() is None
         assert loaded.toDocument() == document
+
+        explicit = AgentConfig.fromDocument(document, impl=SecondHarness)
+        assert explicit.harness.impl is SecondHarness
+
+        explicitWithMapping = AgentConfig.fromDocument(
+            document, impl=SecondHarness,
+            implementations={"first": FirstHarness},
+        )
+        assert explicitWithMapping.harness.impl is SecondHarness
+
+    def test_version_three_document_still_requires_explicit_impl(
+        self, tmp_path,
+    ):
+        config = AgentConfigBuilder().harness(FirstHarness).build()
+        document = config.toDocument()
+        document["schemaVersion"] = 3
+        document["harness"].pop("impl")
+
+        with pytest.raises(ValueError, match="impl"):
+            AgentConfig.fromDocument(
+                document, implementations={"first": FirstHarness},
+            )
+
+        loaded = AgentConfig.fromDocument(document, impl=FirstHarness)
+        assert loaded.harness.impl is FirstHarness
+        migrated = loaded.toDocument()
+        assert migrated["schemaVersion"] == 4
+        assert migrated["harness"]["impl"] == "first"
 
     def test_version_two_document_migrates_real_fields_with_explicit_impl(
         self, tmp_path,
@@ -1207,6 +1249,7 @@ class TestPersistence:
         builder.harness.options["allowedTools"] = ["run_command"]
         document = builder.build().toDocument()
         document["schemaVersion"] = 2
+        document["harness"].pop("impl")
         document["harness"]["name"] = "legacy-name-is-ignored"
 
         with pytest.raises(ValueError, match="impl"):
@@ -1224,9 +1267,9 @@ class TestPersistence:
         assert loaded.harness.options == {"allowedTools": ["run_command"]}
 
         migrated = loaded.toDocument()
-        assert migrated["schemaVersion"] == 3
+        assert migrated["schemaVersion"] == 4
         assert "name" not in migrated["harness"]
-        assert "impl" not in migrated["harness"]
+        assert migrated["harness"]["impl"] == "second"
 
     def test_version_one_document_folds_the_active_harness(self, tmp_path):
         builder = (
@@ -1295,11 +1338,11 @@ class TestPersistence:
         assert loaded.exec.read_only_paths == (tmp_path / "read",)
 
         migrated = loaded.toDocument()
-        assert migrated["schemaVersion"] == 3
+        assert migrated["schemaVersion"] == 4
         assert "harnesses" not in migrated
         assert "activeHarness" not in migrated
         assert "name" not in migrated["harness"]
-        assert "impl" not in migrated["harness"]
+        assert migrated["harness"]["impl"] == "first"
 
         with pytest.raises(ValueError, match="is not configured"):
             AgentConfig.fromDocument(
@@ -1320,13 +1363,15 @@ class TestPersistence:
         for name, value in values.items():
             getattr(builder.exec, name)(value)
 
-        config = selectModel(builder.build(), ModelConfig("provider", "model"))
+        config = selectModel(builder.build(), ModelSpec("provider", "model"))
         before = config.revision
         target = tmp_path / "adapter" / "config.json"
         assert config.save(target) == target
         assert config.revision == before
 
-        loaded = AgentConfig.load(target, impl=FirstHarness)
+        loaded = AgentConfig.load(
+            target, implementations={"first": FirstHarness},
+        )
 
         assert loaded.revision == config.revision
         assert loaded.paths.workspace == config.paths.workspace
@@ -1339,7 +1384,7 @@ class TestPersistence:
         assert loaded.exec.bindings == config.exec.bindings
 
         document = json.loads(target.read_text(encoding="utf-8"))
-        assert document["schemaVersion"] == 3
+        assert document["schemaVersion"] == 4
         assert "harnesses" not in document
         assert set(document["exec"]) == {
             "mode", "backend_executable", "temp_root", "artifact_directory",
@@ -1348,7 +1393,7 @@ class TestPersistence:
             "network", "persist_sessions", "retain_on_failure", "inherit_home",
         }
         assert "name" not in document["harness"]
-        assert "impl" not in document["harness"]
+        assert document["harness"]["impl"] == "first"
 
     def test_load_without_inherit_home_keeps_the_safe_default(self, tmp_path):
         config = (
@@ -1383,11 +1428,11 @@ class TestPersistence:
         document = config.toDocument()
         group = document["harness"]
         assert set(group) == {
-            "executable", "gateway", "config_file",
+            "impl", "executable", "gateway", "config_file",
             "environment", "options",
         }
         assert "model" not in group
-        assert "impl" not in group
+        assert group["impl"] == "first"
         assert group["executable"] == str(executable)
         assert group["gateway"] == {
             "base_url": "https://example.com/v1", "api_key_env": "REMOTE_KEY",
@@ -1398,7 +1443,7 @@ class TestPersistence:
         assert group["environment"] == {"HARNESS_KEY": "value"}
 
         restored = AgentConfig.fromDocument(
-            document, impl=FirstHarness,
+            document, implementations={"first": FirstHarness},
         ).harness
         assert restored.impl is FirstHarness
         assert restored.executable == str(executable)
@@ -1471,11 +1516,15 @@ class TestPersistence:
         with pytest.raises(ValueError, match="before build"):
             builder.build()
 
-    def test_save_uses_private_permissions_and_default_adapter(self, tmp_path):
+    def test_save_uses_private_permissions_and_default_adapter(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
+        monkeypatch.setattr(
+            AgentConfig, "DEFAULT_ADAPTER", tmp_path / "default-agent",
+        )
         config = AgentConfigBuilder().harness(FirstHarness).build()
-        assert config.paths.adapter == (
-            Path.home() / ".agents" / "adapter"
-        ).resolve()
+        assert config.paths.adapter == (tmp_path / "default-agent").resolve()
         assert config.paths.workspace == Path.cwd().resolve()
         assert config.exec == EnvironmentPolicy(mode="host", inherit_home=True)
 
@@ -1485,13 +1534,36 @@ class TestPersistence:
         assert modeOf(target.parent) == 0o700
         assert modeOf(target) == 0o600
 
+    def test_builder_default_adapter_delegates_to_the_agent_directory(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setattr(
+            AgentConfig, "DEFAULT_ADAPTER", tmp_path / "default-agent",
+        )
+        monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
+        assert AgentConfigBuilder().paths.adapter() == (
+            tmp_path / "default-agent"
+        ).resolve()
+
+        monkeypatch.setenv(
+            AgentConfig.ENVIRONMENT, str(tmp_path / "from-env"),
+        )
+        assert AgentConfigBuilder().paths.adapter() == (
+            tmp_path / "from-env"
+        ).resolve()
+
+        explicit = AgentConfigBuilder().paths.adapter(
+            tmp_path / "explicit",
+        ).paths.adapter()
+        assert explicit == (tmp_path / "explicit").resolve()
+
     def test_load_rejects_missing_files_bad_schemas_and_missing_keys(
         self, tmp_path,
     ):
         with pytest.raises(FileNotFoundError):
             AgentConfig.load(tmp_path / "missing.json")
 
-        for schema in (0, 4, "3", None):
+        for schema in (0, 5, "3", "4", None):
             invalid = tmp_path / "invalid.json"
             invalid.write_text(
                 json.dumps({"schemaVersion": schema}), encoding="utf-8",
@@ -1500,6 +1572,7 @@ class TestPersistence:
                 AgentConfig.load(invalid)
 
         for document in (
+            {"schemaVersion": 4},
             {"schemaVersion": 3},
             {"schemaVersion": 2},
             {"schemaVersion": 1},
@@ -1514,6 +1587,74 @@ class TestPersistence:
         document["harness"].pop("options")
         with pytest.raises(ValueError, match="Missing"):
             AgentConfig.fromDocument(document, impl=FirstHarness)
+
+        document = config.toDocument()
+        document["harness"].pop("impl")
+        with pytest.raises(ValueError, match="Missing"):
+            AgentConfig.fromDocument(document, impl=FirstHarness)
+
+    def test_save_rejects_a_stale_revision_and_advances_the_published_one(
+        self, tmp_path,
+    ):
+        target = tmp_path / "adapter" / "config.json"
+        first = (
+            AgentConfigBuilder()
+            .paths.workspace(tmp_path / "first")
+            .paths.adapter(tmp_path / "adapter")
+            .harness(FirstHarness)
+            .build()
+        )
+
+        assert first.save(target, expectedRevision=None) == target
+        loaded = AgentConfig.load(
+            target, implementations={"first": FirstHarness},
+        )
+        assert loaded.revision == 1
+        with pytest.raises(ValueError, match="changed since it was read"):
+            first.save(target, expectedRevision=None)
+
+        updated = (
+            loaded.toBuilder().paths.workspace(tmp_path / "second").build()
+        )
+        updated.save(target, expectedRevision=loaded.revision)
+        reloaded = AgentConfig.load(
+            target, implementations={"first": FirstHarness},
+        )
+        assert reloaded.revision == 2
+        assert reloaded.paths.workspace == (tmp_path / "second").resolve()
+
+        with pytest.raises(ValueError, match="changed since it was read"):
+            updated.save(target, expectedRevision=loaded.revision)
+        assert AgentConfig.load(
+            target, implementations={"first": FirstHarness},
+        ).paths.workspace == (tmp_path / "second").resolve()
+
+    def test_relative_config_file_is_anchored_to_the_agent_directory(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        builder = (
+            AgentConfigBuilder()
+            .paths.adapter(tmp_path / "agent")
+            .harness(FirstHarness)
+            .harness.config_file("configs/opencode.json")
+        )
+
+        assert builder.harness.config_file() == (
+            tmp_path / "agent" / "configs" / "opencode.json"
+        ).resolve()
+
+        document = builder.build().toDocument()
+        document["harness"]["config_file"] = "configs/native.json"
+        loaded = AgentConfig.fromDocument(
+            document, implementations={"first": FirstHarness},
+        )
+        assert loaded.harness.config_file == (
+            tmp_path / "agent" / "configs" / "native.json"
+        ).resolve()
+
+        with pytest.raises(ValueError, match="relative to the Agent directory"):
+            HarnessConfig(FirstHarness, config_file="configs/relative.json")
 
 
 class TestValueValidation:

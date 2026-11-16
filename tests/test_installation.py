@@ -98,7 +98,7 @@ def installation(tmp_path):
     git.chmod(0o755)
     env = {**os.environ, "HOME": str(home), "SHELL": "/bin/bash", "PATH": str(tools),
            "PYTHON": str(python), "PIP_LOG": str(log), "PYTHONPATH": str(ROOT)}
-    for key in ("OLD_PYTHON", "PIP_FAIL", "PACKAGE_MISSING", "ZDOTDIR"):
+    for key in ("OLD_PYTHON", "PIP_FAIL", "PACKAGE_MISSING", "ZDOTDIR", "OPENLIBR_AGENT_DIR"):
         env.pop(key, None)
     return root, home, scripts, tools, log, env
 
@@ -134,8 +134,8 @@ def test_install_initializes_config_and_new_shell_finds_command(installation):
     assert ["install", "-e", str(root)] in calls(installation)
     config_path = home / ".config/openlibr/config.json"
     value = json.loads(config_path.read_text())
-    assert value["harnesses"]["opencode"]["model"] is None
-    assert "timeout" not in value["harnesses"]["opencode"]
+    assert value["model"] is None
+    assert "harnesses" not in value
     assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
     assert not (home / ".config/openlibr/library").exists()
     launcher = home / ".local/bin/openlibr"
@@ -145,14 +145,28 @@ def test_install_initializes_config_and_new_shell_finds_command(installation):
     assert shell.returncode == 0, shell.stderr
     assert str(launcher) in shell.stdout
     assert "OpenLibr fixture entry" in shell.stdout
-    assert "Agent configuration incomplete" in result.stdout
+    assert "Agent configuration missing" in result.stdout
+    assert str(home / ".agents" / "adapter" / "config.json") in result.stdout
+
+
+def test_install_reports_the_configured_agent_directory(installation):
+    home = installation[1]
+    agentRoot = home / "custom-agent"
+
+    result = invoke(
+        installation, "install.sh", OPENLIBR_AGENT_DIR=str(agentRoot),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Agent configuration missing" in result.stdout
+    assert str(agentRoot / "config.json") in result.stdout
 
 
 def test_existing_config_and_shell_settings_survive_repeat_install(installation):
     home = installation[1]
     path = home / ".config/openlibr/config.json"
     path.parent.mkdir(parents=True)
-    original = '{"harnesses":{"opencode":{"model":"custom/model"}},"paths":{"library":"knowledge"}}\n'
+    original = '{"model":"custom/model","paths":{"library":"knowledge"}}\n'
     path.write_text(original)
     for _ in range(2):
         result = invoke(installation, "install.sh")
@@ -171,7 +185,9 @@ def test_existing_invalid_config_is_not_overwritten(installation):
     original = path.read_bytes()
     result = invoke(installation, "install.sh")
     assert result.returncode != 0
-    assert "timeout" in result.stderr
+    assert "Agent-owned configuration sections" in result.stderr
+    assert str(home / ".agents" / "adapter" / "config.json") in result.stderr
+    assert "not rewritten automatically" in result.stderr
     assert path.read_bytes() == original
     assert not (home / ".local/bin/openlibr").exists()
 

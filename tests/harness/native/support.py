@@ -9,7 +9,7 @@ from openlibr.agent import Agent
 from openlibr.agent import AgentConfigBuilder
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import GatewayConfig, ModelConfig
+from openlibr.agent.utils import GatewayConfig, ModelSpec
 
 
 def hostPolicy(
@@ -72,8 +72,8 @@ def nativeConfig(
     )
     if model is not None:
         builder.model(
-            model if isinstance(model, ModelConfig)
-            else ModelConfig("native", model)
+            model if isinstance(model, ModelSpec)
+            else ModelSpec("native", model)
         )
     return builder.build()
 
@@ -96,8 +96,8 @@ def nativeAgent(
     )
     if model is not None:
         builder.model(
-            model if isinstance(model, ModelConfig)
-            else ModelConfig("native", model)
+            model if isinstance(model, ModelSpec)
+            else ModelSpec("native", model)
         )
     return Agent(builder)
 

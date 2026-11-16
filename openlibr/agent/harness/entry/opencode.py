@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.config import ModelConfig
+from ...utils.config import ModelSpec
 
 if TYPE_CHECKING:
     from ...utils.configbuilder import AgentConfigBuilder
@@ -105,7 +105,7 @@ class OpenCodeHarness(Harness):
         return Path(value).expanduser().resolve()
 
     @classmethod
-    def parseModel(cls, value: object) -> ModelConfig:
+    def parseModel(cls, value: object) -> ModelSpec:
         if not isinstance(value, str) or "/" not in value:
             raise ValueError("model must use provider/name")
         return super().parseModel(value)
@@ -274,7 +274,7 @@ class OpenCodeHarness(Harness):
             environment=self._environment(),
         )
 
-    def listModels(self) -> list[ModelConfig]:
+    def listModels(self) -> list[ModelSpec]:
         if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Cannot list models while the harness is running")
         try:
@@ -283,7 +283,7 @@ class OpenCodeHarness(Harness):
             self._runLock.release()
 
     def _applyGatewayOverlay(
-        self, overlay: dict, environment: dict, model: ModelConfig | None,
+        self, overlay: dict, environment: dict, model: ModelSpec | None,
     ) -> None:
         if self._gateway is None:
             return
@@ -325,7 +325,7 @@ class OpenCodeHarness(Harness):
             providerOptions["apiKey"] = apiKey
             environment.pop(self._gateway.api_key_env, None)
 
-    def _listModels(self) -> list[ModelConfig]:
+    def _listModels(self) -> list[ModelSpec]:
         with self._execution.open() as scope:
             environment = scope.environment(self._environment())
             environment["PWD"] = str(scope.workDirectory)
@@ -371,7 +371,7 @@ class OpenCodeHarness(Harness):
                 "OpenCode model listing exited with code "
                 f"{process.returncode}"
             )
-        models: list[ModelConfig] = []
+        models: list[ModelSpec] = []
         seen: set[tuple[str, str]] = set()
         for line in process.stdout.splitlines():
             value = line.strip()
@@ -391,7 +391,7 @@ class OpenCodeHarness(Harness):
             if identity in seen:
                 continue
             seen.add(identity)
-            models.append(ModelConfig(provider, name))
+            models.append(ModelSpec(provider, name))
         return models
 
     def _executeNative(self) -> None:

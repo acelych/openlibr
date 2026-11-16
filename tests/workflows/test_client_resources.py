@@ -8,8 +8,14 @@ import pytest
 
 from openlibr import Config
 from openlibr import pipeline
+from openlibr.agent import (
+    AgentConfig,
+    EnvironmentPolicy,
+    HarnessConfig,
+    PathConfig,
+)
+from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.assembly.protection import WorkflowPolicyAssembler
-from openlibr.assembly.snapshot import ConfigSnapshot
 from openlibr.assembly.target import WorkflowTarget
 
 
@@ -18,13 +24,25 @@ pytestmark = pytest.mark.unit
 
 def test_workflow_policy_declares_python_libraries_and_packages_only(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({
-        "paths": {"library": "library"},
-        "executionEnvironment": {"mode": "sandbox"},
-    })
-    snapshot = ConfigSnapshot(config)
-    policy = WorkflowPolicyAssembler(snapshot).assemble(
-        WorkflowTarget(snapshot, materialPaths=()),
+    config.update({"paths": {"library": "library"}})
+    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
+    AgentConfig(
+        PathConfig(tmp_path, directory),
+        harness=HarnessConfig(OpenCodeHarness, {}),
+        exec=EnvironmentPolicy(mode="sandbox", inherit_home=False),
+    ).saveTo(directory)
+    policy = WorkflowPolicyAssembler(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            directory, implementations={OpenCodeHarness.name: OpenCodeHarness},
+        ),
+    ).assemble(
+        WorkflowTarget(
+            libraryRoot=config.getPath("library"), materialPaths=(),
+        ),
     )
     declared = set(policy.read_only_paths)
     for name in ("openlibr", "openlibr.agent", "yaml"):

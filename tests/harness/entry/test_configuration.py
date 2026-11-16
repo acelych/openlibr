@@ -9,7 +9,7 @@ from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.agent.utils import (
-    AgentConfig, AgentContext, GatewayConfig, HarnessConfig, ModelConfig,
+    AgentConfig, AgentContext, GatewayConfig, HarnessConfig, ModelSpec,
     PathConfig,
 )
 
@@ -56,6 +56,21 @@ def test_static_validation_does_not_fall_back_to_ambient_path(tmp_path, monkeypa
         Harness.validate(cfg)
 
 
+def test_static_validation_fails_when_no_path_is_configured(tmp_path, monkeypatch):
+    ambient = tmp_path / "ambient"
+    ambient.mkdir()
+    binary = ambient / "custom-opencode"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(ambient))
+    cfg = AgentConfig(
+        PathConfig(tmp_path, tmp_path / "adapter"),
+        harness=HarnessConfig(OpenCodeHarness, executable="custom-opencode"),
+    )
+    with pytest.raises(FileNotFoundError, match="requires PATH"):
+        Harness.validate(cfg)
+
+
 def policy(tmp_path):
     return EnvironmentPolicy(
         mode="host",
@@ -66,10 +81,10 @@ def policy(tmp_path):
 
 
 def modelConfig(value, harness):
-    if value is None or isinstance(value, ModelConfig):
+    if value is None or isinstance(value, ModelSpec):
         return value
     provider, name = value.split("/", 1) if "/" in value else (harness, value)
-    return ModelConfig(provider, name)
+    return ModelSpec(provider, name)
 
 
 def config(
@@ -79,7 +94,7 @@ def config(
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
     selected = (
-        ModelConfig("native", model) if name == "native" and model is not None
+        ModelSpec("native", model) if name == "native" and model is not None
         else modelConfig(model, name)
     )
     harness = {"opencode": OpenCodeHarness, "native": NativeHarness}[name]

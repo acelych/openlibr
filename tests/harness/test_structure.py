@@ -11,7 +11,7 @@ import pytest
 
 from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
-from openlibr.agent.utils import HarnessConfig, ModelConfig
+from openlibr.agent.utils import HarnessConfig, ModelSpec
 
 
 pytestmark = pytest.mark.unit
@@ -65,7 +65,7 @@ def test_subclasses_may_implement_hooks():
             return super()._supports(feature)
 
         def listModels(self):
-            return [ModelConfig("hook", "model")]
+            return [ModelSpec("hook", "model")]
 
         def _requirements(self):
             return super()._requirements()
@@ -91,8 +91,8 @@ def test_adapter_extension_defaults_are_product_neutral():
     assert Harness.protectedPaths(group) == ()
     assert Harness.protectedPaths(group, environment={}) == ()
     Harness.validateExecutionPolicy(object())
-    assert Harness.formatModel(ModelConfig("vendor", "model")) == "vendor/model"
-    assert NativeHarness.formatModel(ModelConfig("native", "model")) == "model"
+    assert Harness.formatModel(ModelSpec("vendor", "model")) == "vendor/model"
+    assert NativeHarness.formatModel(ModelSpec("native", "model")) == "model"
     assert ("HTTP worker", NativeHarness.transportPath()) in (
         NativeHarness.prerequisitePaths(group)
     )

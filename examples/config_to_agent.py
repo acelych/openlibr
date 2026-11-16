@@ -10,6 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from openlibr import Config
+from openlibr.agent import (
+    AgentConfig,
+    AgentConfigBuilder,
+    EnvironmentPolicy,
+)
 from openlibr.pipeline import createAgent
 
 from .dummy_harness import DummyHarness
@@ -38,18 +43,30 @@ class ConfigToAgentExample:
         self._root = root
         work = root / "work"
         work.mkdir()
+        directory = AgentConfig.adapterDirectory(root / "agent")
+        self._implementations = {
+            FlakyDummyHarness.name: FlakyDummyHarness,
+            DummyHarness.name: DummyHarness,
+        }
+        builder = AgentConfigBuilder()
+        builder.paths.workspace(work)
+        builder.paths.adapter(directory)
+        builder.exec.policy(EnvironmentPolicy(mode="host", inherit_home=True))
+        builder.harness(FlakyDummyHarness)
+        builder.build().saveTo(directory, expectedRevision=None)
+        self._directory = directory
         self._config = Config.load(root / "config.json")
         self._config.update({
-            "defaultHarness": FlakyDummyHarness.name,
-            "harnesses": {
-                FlakyDummyHarness.name: {"model": "dummy-model"},
-            },
+            "model": "dummy-model",
             "paths": {"workDirectory": str(work)},
-            "executionEnvironment": {"mode": "host"},
         })
 
     def run(self) -> None:
-        agent = createAgent(self._config)
+        agent = createAgent(
+            self._config,
+            agentDirectory=self._directory,
+            implementations=self._implementations,
+        )
         context = agent.newContext()
         context.setAlwaysOnText(
             "Keep this durable instruction for every turn.", mode="replace",

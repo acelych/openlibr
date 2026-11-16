@@ -282,7 +282,6 @@ class CliParser:
         self._addTraceArguments(commands.choices["trace"])
 
         chat = commands.choices["chat"]
-        chat.add_argument("--harness")
         context = chat.add_mutually_exclusive_group()
         context.add_argument("--always-on")
         context.add_argument("--always-on-file", type=Path)
@@ -766,7 +765,7 @@ class ChatInvocation:
             except json.JSONDecodeError:
                 overrides[key] = value
         self.agent = self.agentFactory(
-            self.config, self.args.harness, projectDirectory=self.args.work_dir,
+            self.config, projectDirectory=self.args.work_dir,
             overrides=overrides,
         )
         context = self.agent.newContext()

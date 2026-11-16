@@ -5,7 +5,7 @@ from threading import Event, Thread
 
 import pytest
 
-from openlibr.agent import Agent, AgentConfig, AgentConfigBuilder, ModelConfig
+from openlibr.agent import Agent, AgentConfig, AgentConfigBuilder, ModelSpec
 from openlibr.agent.exec.environment import EnvironmentRequirements
 from openlibr.agent.harness import ContextSerializer, Harness
 from openlibr.agent.utils.context import AgentContext, ToolCall
@@ -21,7 +21,7 @@ def test_unnamed_adapter_needs_no_catalog_or_implicit_default(tmp_path):
             raise AssertionError("A constructor must not apply a template")
 
         def listModels(self):
-            return [ModelConfig("local", "test")]
+            return [ModelSpec("local", "test")]
 
         def _executeNative(self):
             return None

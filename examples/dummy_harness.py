@@ -6,7 +6,7 @@ task channel. ``scopedEnvironment`` lets the same adapter run under the
 workflow's sandbox policy.
 """
 
-from openlibr.agent import Harness, ModelConfig
+from openlibr.agent import Harness, ModelSpec
 
 
 class DummyHarness(Harness):
@@ -21,10 +21,10 @@ class DummyHarness(Harness):
     def parseModel(cls, value):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("model must be a nonempty string")
-        return ModelConfig(cls.name, value)
+        return ModelSpec(cls.name, value)
 
-    def listModels(self) -> list[ModelConfig]:
-        return [ModelConfig(self.name, "dummy-model")]
+    def listModels(self) -> list[ModelSpec]:
+        return [ModelSpec(self.name, "dummy-model")]
 
     def _executeNative(self) -> None:
         if self._cancelled():

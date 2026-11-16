@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from openlibr.agent import ModelConfig
+from openlibr.agent import ModelSpec
 from openlibr.agent.exec import EnvironmentPolicy, EnvironmentUnavailable
 from openlibr.agent.utils import GatewayConfig
 from openlibr.agent.harness.native import NativeHarness
@@ -272,7 +272,7 @@ def test_sandbox_network_false_never_reaches_the_host_endpoint(
     )
     monkeypatch.setattr(
         NativeHarness, "_listModels",
-        lambda self: [ModelConfig("native", "test/model")],
+        lambda self: [ModelSpec("native", "test/model")],
     )
     try:
         agent = nativeAgent(

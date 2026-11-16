@@ -22,6 +22,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from openlibr import Config
+from openlibr.agent import (
+    AgentConfig,
+    AgentConfigBuilder,
+    EnvironmentPolicy,
+)
 from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.pipeline import createWorkflowAgent
 from openlibr.workflows.controller import (
@@ -200,15 +205,24 @@ class _ChannelAgent:
 class _AgentFactory:
     """Create one real Agent at each business state boundary."""
 
-    def __init__(self, config: Config, work: Path, controller: _ChannelController):
+    def __init__(
+        self, config: Config, work: Path, controller: _ChannelController,
+        directory: Path, implementations: dict[str, type],
+    ):
         self._config = config
         self._work = work
         self._controller = controller
+        self._directory = directory
+        self._implementations = implementations
         self.created = []
         self._first = True
 
     def __call__(self) -> _ChannelAgent:
-        agent = createWorkflowAgent(self._config, self._work)
+        agent = createWorkflowAgent(
+            self._config, self._work,
+            agentDirectory=self._directory,
+            implementations=self._implementations,
+        )
         wrapped = _ChannelAgent(agent, rejectFirst=self._first)
         self._first = False
         self.created.append(wrapped)
@@ -224,16 +238,24 @@ class WorkflowStatesExample:
         work = root / "work"
         work.mkdir()
         self._work = work
+        directory = AgentConfig.adapterDirectory(root / "agent")
+        implementations = {DummyHarness.name: DummyHarness}
+        self._directory = directory
+        self._implementations = implementations
+        builder = AgentConfigBuilder()
+        builder.paths.workspace(work)
+        builder.paths.adapter(directory)
+        builder.exec.policy(EnvironmentPolicy(mode="sandbox", inherit_home=False))
+        builder.harness(DummyHarness)
+        builder.build().saveTo(directory, expectedRevision=None)
         self._config = Config.load(root / "config.json")
         self._config.update({
-            "defaultHarness": DummyHarness.name,
-            "harnesses": {DummyHarness.name: {"model": "dummy-model"}},
+            "model": "dummy-model",
             "paths": {
                 "library": str(root / "library"),
                 "temporary": str(root / "tmp"),
                 "artifacts": str(root / "artifacts"),
             },
-            "executionEnvironment": {"mode": "sandbox"},
         })
 
     def run(self) -> None:
@@ -242,7 +264,10 @@ class WorkflowStatesExample:
             ("question_experiences", ("judge_current",)),
             ("reorganize_prior", ("reorganize_tags", "edit_derived")),
         ])
-        factory = _AgentFactory(self._config, self._work, controller)
+        factory = _AgentFactory(
+            self._config, self._work, controller,
+            self._directory, self._implementations,
+        )
         result = WorkflowRunner(
             controller, workDirectory=self._work,
         ).run(factory)

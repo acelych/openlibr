@@ -1,4 +1,4 @@
-"""Select, translate and assemble one adapter from Config settings."""
+"""Load the Agent-owned configuration and prepare one adapter for use."""
 
 from __future__ import annotations
 
@@ -6,17 +6,13 @@ from copy import deepcopy
 from pathlib import Path
 
 from openlibr.agent import (
+    AgentConfig,
     AgentConfigBuilder,
-    EnvironmentPolicy,
     GatewayConfig,
     Harness,
-    HarnessConfig,
-    ModelConfig,
+    ModelSpec,
 )
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
-
-from .execution import ExecutionPolicyAssembler
-from .snapshot import ConfigSnapshot
 
 
 class HarnessProducts:
@@ -40,9 +36,14 @@ class HarnessProducts:
     def entries(cls) -> tuple[tuple[str, type[Harness]], ...]:
         return tuple(sorted(cls._products.items()))
 
+    @classmethod
+    def mapping(cls) -> dict[str, type[Harness]]:
+        """Expose the explicit product-name mapping for config loading."""
+        return dict(cls._products)
+
 
 class HarnessOverrides:
-    """Validated explicit overrides for one harness assembly."""
+    """Validated explicit overrides for one Agent configuration."""
 
     def __init__(self, value: dict | None = None) -> None:
         options = deepcopy(value or {})
@@ -68,144 +69,60 @@ class HarnessOverrides:
         return key in self._options
 
 
-class AssembledHarness:
-    """One adapter installation assembled from the application settings."""
-
-    def __init__(
-        self, config: HarnessConfig, modelSelector: object = None,
-        environment: dict[str, str] | None = None,
-    ) -> None:
-        self._config = config
-        self._modelSelector = modelSelector
-        self._environment = dict(environment or {})
-
-    @property
-    def config(self) -> HarnessConfig:
-        return self._config
-
-    @property
-    def environment(self) -> dict[str, str]:
-        """Return the complete environment used to assemble this adapter."""
-        return dict(self._environment)
-
-    @property
-    def model(self) -> ModelConfig | None:
-        """Resolve the configured selector through the bound adapter type."""
-        if self._modelSelector is None:
-            return None
-        impl = self._config.impl
-        if impl is None:
-            raise ValueError("Harness implementation is not configured")
-        return impl.parseModel(self._modelSelector)
-
-
 class HarnessAssembler:
-    """Translate the selected harness group and prepare its installation."""
+    """Apply explicit adapter overrides to a caller-owned builder.
+
+    This object owns only the adapter-facing part of downstream composition:
+    rejecting unsupported overrides, converting their JSON values and writing
+    them into the root builder's single harness scope. Workspace, model and
+    workflow execution policy belong to the downstream decision points that
+    call it, so this is not a second Agent composition facade.
+    """
 
     _fixed = frozenset({
         "model", "environment", "workDirectory",
         "executable", "config_file", "gateway",
     })
 
-    def __init__(self, snapshot: ConfigSnapshot) -> None:
-        self._snapshot = snapshot
+    def __init__(self, config: AgentConfig) -> None:
+        self._config = config
 
-    def select(self, name: str | None = None) -> str:
-        selected = name if name is not None else self._snapshot.defaultHarness()
-        if selected not in self._snapshot.harnessNames():
-            raise ValueError(f"Unknown harness: {selected}")
-        return selected
+    def model(self, selector: object) -> ModelSpec:
+        """Resolve one downstream model selector through the bound adapter."""
+        group = self._config.harness
+        if group is None or group.impl is None:
+            raise ValueError(
+                "Agent configuration must contain one harness implementation"
+            )
+        return group.impl.parseModel(selector)
 
-    def assemble(
-        self, name: str | None = None, overrides: HarnessOverrides | None = None,
-        *, environmentPolicy: EnvironmentPolicy | None = None,
-    ) -> AssembledHarness:
-        selected = self.select(name)
-        impl = HarnessProducts.resolve(selected)
+    def apply(
+        self, builder: AgentConfigBuilder,
+        overrides: HarnessOverrides | None = None,
+    ) -> AgentConfigBuilder:
+        """Write explicit adapter overrides into the given downstream builder."""
         overrides = (
             overrides if isinstance(overrides, HarnessOverrides)
             else HarnessOverrides(overrides)
         )
-        document = self._snapshot.document()
-        environments = document["environment"]
-        settings = deepcopy(document["harnesses"][selected])
-        environment = {
-            **environments.get(selected, {}),
-            **overrides.environment,
-        }
-        model = settings.get("model")
-        executable = settings.get("executable")
-        configFile = self._configPath(settings.get("config_file"))
-        gateway = self.parseGateway(settings.get("gateway"))
-        if "environment" in settings or "workDirectory" in settings:
-            raise ValueError(
-                "environment/workDirectory must use their dedicated mappings"
-            )
-        options = {
-            key: value for key, value in settings.items()
-            if key not in self._fixed
-        }
         if "config_file" in overrides:
             raise ValueError("config_file is not a supported override")
-        if "model" in overrides:
-            model = overrides.options["model"]
         if "executable" in overrides:
-            executable = overrides.options["executable"]
+            builder.harness.executable(overrides.options["executable"])
         if "gateway" in overrides:
-            gateway = self.parseGateway(overrides.options["gateway"])
-        for key, value in overrides.options.items():
-            if key in self._fixed:
-                continue
-            options[key] = value
-
-        builder = AgentConfigBuilder()
-        builder.exec.policy(
-            environmentPolicy if environmentPolicy is not None
-            else ExecutionPolicyAssembler(self._snapshot).assemble()
-        )
-        builder.environment.update(environments.get("common", {}))
-        builder.harness(HarnessConfig(
-            impl,
-            {key: self._optionValue(value) for key, value in options.items()},
-            executable=executable,
-            gateway=gateway,
-            config_file=configFile,
-            environment=environment,
-        ))
-        cfg = Harness.prepare(
-            builder,
-            paths=document["paths"],
-            configDirectory=self._snapshot.directory,
-            settings={**settings, **overrides.options},
-        )
-        return AssembledHarness(
-            cfg.harness, model, {**cfg.environment, **cfg.harness.environment},
-        )
-
-    def _configPath(self, value):
-        if value is None:
-            return None
-        return self._snapshot.resolvePath(value)
-
-    @staticmethod
-    def parseGateway(value):
-        """Accept a configured gateway object or a bare base URL string."""
-        if value is None:
-            return None
-        if isinstance(value, GatewayConfig):
-            return value
-        if isinstance(value, str):
-            return GatewayConfig(value)
-        if not isinstance(value, dict):
-            raise ValueError("gateway must be an object or URL string")
-        allowed = {"base_url", "api_key_env"}
-        unknown = set(value) - allowed
-        if unknown:
-            raise ValueError(f"Unknown gateway keys: {sorted(unknown)}")
-        baseUrl = value.get("base_url")
-        if baseUrl is None:
-            raise ValueError("gateway.base_url is required")
-        return GatewayConfig(baseUrl, value.get("api_key_env"))
+            builder.harness.gateway(
+                AgentGateway.parse(overrides.options["gateway"]),
+            )
+        if overrides.environment:
+            builder.harness.environment.update(overrides.environment)
+        if overrides.options:
+            options = builder.harness.options
+            for key, value in overrides.options.items():
+                if key in self._fixed:
+                    continue
+                options[key] = self._optionValue(value)
+            builder.harness.options = options
+        return builder
 
     @staticmethod
     def _optionValue(value):
@@ -222,12 +139,24 @@ class HarnessAssembler:
         return value
 
 
-class HarnessModelCatalog:
-    """Discover the catalog of one already prepared harness."""
+class AgentGateway:
+    """Parse one gateway object or base URL from explicit settings."""
 
-    def discover(self, builder: AgentConfigBuilder) -> list[ModelConfig]:
-        cfg = Harness.prepare(builder)
-        harness = cfg.harness
-        if harness is None or harness.impl is None:
-            raise ValueError("Harness implementation is not configured")
-        return harness.impl(cfg).listModels()
+    @staticmethod
+    def parse(value):
+        if value is None:
+            return None
+        if isinstance(value, GatewayConfig):
+            return value
+        if isinstance(value, str):
+            return GatewayConfig(value)
+        if not isinstance(value, dict):
+            raise ValueError("gateway must be an object or URL string")
+        allowed = {"base_url", "api_key_env"}
+        unknown = set(value) - allowed
+        if unknown:
+            raise ValueError(f"Unknown gateway keys: {sorted(unknown)}")
+        baseUrl = value.get("base_url")
+        if baseUrl is None:
+            raise ValueError("gateway.base_url is required")
+        return GatewayConfig(baseUrl, value.get("api_key_env"))

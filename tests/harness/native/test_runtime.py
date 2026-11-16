@@ -9,7 +9,7 @@ import pytest
 
 from openlibr.agent.exec import ProcessExecution
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, GatewayConfig, ModelConfig
+from openlibr.agent.utils import AgentContext, GatewayConfig, ModelSpec
 
 from .support import completion, invoke, nativeConfig, toolCall
 
@@ -280,7 +280,7 @@ def test_reasoning_is_sent_as_reasoning_effort(
     server = modelServer(respond)
     config = nativeConfig(
         tmp_path, gateway=GatewayConfig(server.url + "/v1"),
-        model=ModelConfig("native", "test/model", reasoning),
+        model=ModelSpec("native", "test/model", reasoning),
     )
     harness = NativeHarness(config)
     invoke(harness, contextFor(tmp_path), "task")

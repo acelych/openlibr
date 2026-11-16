@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from openlibr.agent import EnvironmentPolicy
 from openlibr.agent.exec import BindingTargets
 
-from .snapshot import ConfigSnapshot
 from .target import WorkflowTarget
 
 
 class WorkflowIsolation:
     """Assert the isolation of one workflow target and its execution policy."""
 
-    def __init__(self, snapshot: ConfigSnapshot) -> None:
-        self._snapshot = snapshot
+    def __init__(
+        self, *, resourcePaths: Mapping[str, Path | None],
+    ) -> None:
+        self._resourcePaths = dict(resourcePaths)
 
     def verify(
         self, target: WorkflowTarget, policy: EnvironmentPolicy,
@@ -26,14 +28,10 @@ class WorkflowIsolation:
                 "host mode cannot isolate the knowledge library"
             )
         roots = policy.protected_roots or (target.libraryRoot,)
-        for name, value in self._snapshot.paths().items():
+        for name, value in self._resourcePaths.items():
             if name == "library" or value is None:
                 continue
-            self._outside(
-                "paths." + name,
-                self._snapshot.resolvePath(value),
-                target.libraryRoot,
-            )
+            self._outside("paths." + name, value, target.libraryRoot)
         for path in policy.read_only_paths:
             self._outsideRoots(
                 "readOnlyPaths entry", path, roots, target.libraryRoot,

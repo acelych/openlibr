@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from .utils.config import AgentConfig, ModelConfig
+from .utils.config import AgentConfig, ModelSpec
 from .utils.configbuilder import AgentConfigBuilder
 from .utils.context import AgentContext
 
@@ -80,9 +80,9 @@ class Agent:
         self._harness = self._cfg.harness.impl(self._cfg)
         catalog = tuple(self._harness.listModels())
         for candidate in catalog:
-            if not isinstance(candidate, ModelConfig):
+            if not isinstance(candidate, ModelSpec):
                 raise ValueError(
-                    "Harness model catalog must contain ModelConfig values"
+                    "Harness model catalog must contain ModelSpec values"
                 )
         configured = self._cfg.model()
         if configured is not None and not any(
@@ -214,11 +214,11 @@ class Agent:
         finally:
             self._runLock.release()
 
-    def model(self) -> ModelConfig | None:
+    def model(self) -> ModelSpec | None:
         return self._cfg.model()
 
     def _contextDirectory(self) -> Path:
-        return self._cfg.paths.adapter / "contexts"
+        return AgentConfig.contextDirectory(self._cfg.paths.adapter)
 
     def _validateContextId(self, identifier: str) -> str:
         return AgentContext.validateId(identifier)

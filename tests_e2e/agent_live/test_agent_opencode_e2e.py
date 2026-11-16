@@ -44,7 +44,7 @@ from openlibr.agent import (  # noqa: E402
     AgentConfigBuilder,
     EnvironmentPolicy,
     HarnessConfig,
-    ModelConfig,
+    ModelSpec,
     PathBinding,
 )
 from openlibr.agent.harness.entry import OpenCodeHarness  # noqa: E402
@@ -195,10 +195,10 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
             "permissions": "allow",
         }, config_file=config))
         .exec.policy(policy)
-        .model(ModelConfig(provider, modelId))
+        .model(ModelSpec(provider, modelId))
     )
     agent = Agent(builder)
-    assert agent.model() == ModelConfig(provider, modelId)
+    assert agent.model() == ModelSpec(provider, modelId)
     context = agent.newContext(project)
 
     nonce = f"LIVE-TOKEN-{uuid.uuid4().hex}"

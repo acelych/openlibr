@@ -5,36 +5,45 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from openlibr.agent import EnvironmentPolicy
+from openlibr.agent import AgentConfig, EnvironmentPolicy
 
 from .client import ClientResources
-from .execution import ExecutionPolicyAssembler
-from .harness import HarnessAssembler
-from .snapshot import ConfigSnapshot
 from .target import WorkflowTarget
 
 
 class ProtectedResources:
     """Collect host resources a workflow Agent must never see through a mount."""
 
-    def __init__(self, snapshot: ConfigSnapshot) -> None:
-        self._snapshot = snapshot
+    def __init__(
+        self, *, configFile: Path, statePath: Path | None,
+        logsPath: Path | None, artifactPath: Path | None,
+        agentConfig: AgentConfig,
+    ) -> None:
+        self._configFile = Path(configFile)
+        self._statePath = statePath
+        self._logsPath = logsPath
+        self._artifactPath = artifactPath
+        self._agentConfig = agentConfig
 
     def roots(self, libraryRoot: Path) -> tuple[Path, ...]:
-        harnesses = HarnessAssembler(self._snapshot)
+        config = self._agentConfig
+        group = config.harness
+        if group is None or group.impl is None:
+            raise ValueError(
+                "Agent configuration must contain one harness implementation"
+            )
+        environment = {**config.environment, **group.environment}
         roots = [
             libraryRoot,
-            self._snapshot.configFile,
-            self._snapshot.directory / "agent",
-            self._snapshot.getPath("state"),
-            self._snapshot.getPath("logs"),
-            self._snapshot.getPath("artifacts"),
+            self._configFile,
+            self._statePath,
+            self._logsPath,
+            self._artifactPath,
+            config.paths.adapter,
         ]
-        for name in self._snapshot.harnessNames():
-            assembled = harnesses.assemble(name)
-            roots.extend(assembled.config.impl.protectedPaths(
-                assembled.config, environment=assembled.environment,
-            ))
+        roots.extend(group.impl.protectedPaths(
+            group, environment=environment,
+        ))
         unique = []
         for root in roots:
             if root is None:
@@ -48,13 +57,23 @@ class ProtectedResources:
 class WorkflowPolicyAssembler:
     """Derive the read-only, protected execution policy of a workflow."""
 
-    def __init__(self, snapshot: ConfigSnapshot) -> None:
-        self._policies = ExecutionPolicyAssembler(snapshot)
-        self._protected = ProtectedResources(snapshot)
+    def __init__(
+        self, *, configFile: Path, statePath: Path | None,
+        logsPath: Path | None, artifactPath: Path | None,
+        agentConfig: AgentConfig,
+    ) -> None:
+        self._agentConfig = agentConfig
+        self._protected = ProtectedResources(
+            configFile=configFile,
+            statePath=statePath,
+            logsPath=logsPath,
+            artifactPath=artifactPath,
+            agentConfig=agentConfig,
+        )
         self._client = ClientResources()
 
     def assemble(self, target: WorkflowTarget) -> EnvironmentPolicy:
-        policy = self._policies.assemble()
+        policy = self._agentConfig.exec
         writablePaths = policy.writable_paths
         if target.taskDirectory is not None:
             writablePaths = (*writablePaths, target.taskDirectory)

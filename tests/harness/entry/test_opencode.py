@@ -16,7 +16,7 @@ from openlibr.agent.utils import (
     AgentContext,
     GatewayConfig,
     HarnessConfig,
-    ModelConfig,
+    ModelSpec,
     PathConfig,
 )
 
@@ -99,10 +99,10 @@ def executionPolicy(tmp_path, *, persist_sessions=True):
 
 
 def modelConfig(value, harness="opencode"):
-    if value is None or isinstance(value, ModelConfig):
+    if value is None or isinstance(value, ModelSpec):
         return value
     provider, name = value.split("/", 1) if "/" in value else (harness, value)
-    return ModelConfig(provider, name)
+    return ModelSpec(provider, name)
 
 
 def config(tmp_path, *, persistent=True, environment=None, **options):
@@ -380,7 +380,7 @@ def test_gateway_without_a_model_is_rejected(tmp_path):
 
 def test_model_reasoning_maps_to_the_native_variant(tmp_path):
     instance = OpenCodeHarness(groupConfig(
-        tmp_path, model=ModelConfig("vendor", "model", "high"),
+        tmp_path, model=ModelSpec("vendor", "model", "high"),
     ))
     runner = FakeRunner()
     runner.events = [{"type": "text", "part": {"text": "reply"}}]

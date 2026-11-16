@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Iterable
 
@@ -10,14 +11,13 @@ from openlibr.agent import (
     AgentConfig,
     EnvironmentPolicy,
     HarnessConfig,
-    ModelConfig,
+    ModelSpec,
 )
 
-from .assembly.agent import AgentConfiguration
 from .assembly.client import ClientResources
-from .assembly.execution import ExecutionPolicyAssembler
-from .assembly.harness import HarnessAssembler
-from .assembly.snapshot import ConfigSnapshot
+from .assembly.harness import (
+    AgentGateway, HarnessAssembler, HarnessOverrides, HarnessProducts,
+)
 from .assembly.workflow import WorkflowAssembly
 from .config import Config
 
@@ -36,46 +36,104 @@ __all__ = [
 
 
 def createAgent(
-    config: Config, name: str | None = None, *, projectDirectory: Path | None = None,
+    config: Config, *, projectDirectory: Path | None = None,
     overrides: dict | None = None, environmentPolicy: EnvironmentPolicy | None = None,
+    agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
 ) -> Agent:
-    """Bootstrap one Agent from the application Config."""
-    return AgentConfiguration(ConfigSnapshot(config)).create(
-        name,
-        projectDirectory=projectDirectory,
-        overrides=overrides,
-        environmentPolicy=environmentPolicy,
+    """Bootstrap one standalone Agent from the Agent-owned configuration."""
+    overrides = HarnessOverrides(overrides)
+    agentConfig = AgentConfig.open(
+        agentDirectory,
+        implementations=(
+            HarnessProducts.mapping()
+            if implementations is None else implementations
+        ),
     )
+    builder = agentConfig.toBuilder()
+    workspace = (
+        projectDirectory if projectDirectory is not None
+        else overrides.options.get("workDirectory")
+        if "workDirectory" in overrides
+        else config.getPath("workDirectory")
+    )
+    if workspace is not None:
+        builder.paths.workspace(workspace)
+    if environmentPolicy is not None:
+        builder.exec.policy(environmentPolicy)
+    harness = HarnessAssembler(agentConfig)
+    harness.apply(builder, overrides)
+    selector = (
+        overrides.options["model"] if "model" in overrides else config.model
+    )
+    if selector is not None:
+        builder.model(harness.model(selector))
+    return Agent(builder)
 
 
 def assembleHarnessConfig(
-    config: Config, name: str | None = None,
+    config: Config, *, agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
 ) -> HarnessConfig:
-    """Prepare one adapter through the shared installation contract."""
-    return HarnessAssembler(ConfigSnapshot(config)).assemble(name).config
+    """Return the single adapter loaded from the Agent configuration."""
+    group = AgentConfig.open(
+        agentDirectory,
+        implementations=(
+            HarnessProducts.mapping()
+            if implementations is None else implementations
+        ),
+    ).harness
+    if group is None:
+        raise ValueError(
+            "Agent configuration must contain one harness implementation"
+        )
+    return group
 
 
 def agentConfigFromConfig(
-    config: Config, name: str | None = None,
+    config: Config, *, agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
 ) -> AgentConfig:
-    """Return the complete static configuration for one adapter.
+    """Return the Agent-owned static configuration.
 
-    The result is prepared for installation inspection but is not Agent-ready:
-    it carries no discovered model catalog and opens no execution resources.
+    The result carries no discovered model catalog and opens no execution
+    resources.  OpenLibr's default model selection is not written back.
     """
-    return AgentConfiguration(ConfigSnapshot(config)).builder(name).build()
+    return AgentConfig.open(
+        agentDirectory,
+        implementations=(
+            HarnessProducts.mapping()
+            if implementations is None else implementations
+        ),
+    )
 
 
 def listHarnessModels(
-    config: Config, name: str | None = None,
-) -> list[ModelConfig]:
-    """Discover one harness catalog through the same static configuration."""
-    return AgentConfiguration(ConfigSnapshot(config)).discover(name)
+    config: Config, *, agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
+) -> list[ModelSpec]:
+    """Discover the Agent configuration catalog and refresh its cache."""
+    return list(AgentConfig.open(
+        agentDirectory,
+        implementations=(
+            HarnessProducts.mapping()
+            if implementations is None else implementations
+        ),
+    ).refreshModels().specs)
 
 
-def environmentPolicyFromConfig(config: Config) -> EnvironmentPolicy:
-    """Convert OpenLibr execution settings into an upstream build-time policy."""
-    return ExecutionPolicyAssembler(ConfigSnapshot(config)).assemble()
+def environmentPolicyFromConfig(
+    config: Config, *, agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
+) -> EnvironmentPolicy:
+    """Return the Agent-owned execution policy."""
+    return AgentConfig.open(
+        agentDirectory,
+        implementations=(
+            HarnessProducts.mapping()
+            if implementations is None else implementations
+        ),
+    ).exec
 
 
 def clientPythonPath() -> str:
@@ -85,16 +143,28 @@ def clientPythonPath() -> str:
 
 def gatewayValue(value):
     """Accept a configured gateway object or a bare base URL string."""
-    return HarnessAssembler.parseGateway(value)
+    return AgentGateway.parse(value)
 
 
 def validateWorkflowResources(
     config: Config,
     materialPaths: Iterable[Path] = (),
     libraryRoot: Path | None = None,
+    *,
+    agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
 ) -> None:
     """Preflight one workflow invocation before opening its run resources."""
-    WorkflowAssembly(config).prepare(
+    WorkflowAssembly(
+        config,
+        AgentConfig.open(
+            agentDirectory,
+            implementations=(
+                HarnessProducts.mapping()
+                if implementations is None else implementations
+            ),
+        ),
+    ).prepare(
         materialPaths=materialPaths, libraryRoot=libraryRoot,
     )
 
@@ -105,9 +175,21 @@ def createWorkflowAgent(
     materialPaths: Iterable[Path] = (),
     taskDirectory: Path | None = None,
     libraryRoot: Path | None = None,
+    *,
+    agentDirectory: Path | str | None = None,
+    implementations: Mapping[str, type] | None = None,
 ) -> Agent:
     """Create one Agent with the protected workflow environment."""
-    return WorkflowAssembly(config).create(
+    return WorkflowAssembly(
+        config,
+        AgentConfig.open(
+            agentDirectory,
+            implementations=(
+                HarnessProducts.mapping()
+                if implementations is None else implementations
+            ),
+        ),
+    ).create(
         workDirectory=workDirectory,
         materialPaths=materialPaths,
         taskDirectory=taskDirectory,

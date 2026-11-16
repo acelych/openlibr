@@ -131,8 +131,25 @@ else:
         print(f"Created {launcher}; add {local_bin} to PATH using your shell's ({shell}) syntax.")
     print("Direct command: " + shlex.quote(str(launcher)))
 
-settings = config.getHarnessSettings("opencode")
-if config.getExecutionEnvironment().get("mode") == "sandbox" and settings.get("model") is None and config.getPath("opencodeConfig") is None:
-    print("Agent configuration incomplete: sandbox requires an explicit model or paths.opencodeConfig; OpenCode manages gateway and authentication.")
+from openlibr.agent import AgentConfig
+from openlibr.assembly.harness import HarnessProducts
+
+agentConfigFile = AgentConfig.configPath()
+try:
+    agent = AgentConfig.loadFrom(implementations=HarnessProducts.mapping())
+except FileNotFoundError:
+    print(
+        "Agent configuration missing: create it in LibView -> Agent 配置 "
+        f"(POST /api/admin/agent) or explicitly at {agentConfigFile} before "
+        "running a workflow."
+    )
+else:
+    selected = agent.harness
+    if (
+        agent.exec.mode == "sandbox"
+        and config.model is None
+        and (selected is None or selected.config_file is None)
+    ):
+        print("Agent configuration incomplete: sandbox requires an OpenLibr model or an Agent config_file.")
 print("Installation complete. Configuration: openlibr config; usage: openlibr --help")
 PY

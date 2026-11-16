@@ -12,7 +12,7 @@ from openlibr.agent import (
     AgentContext,
     AgentResult,
     Harness,
-    ModelConfig,
+    ModelSpec,
 )
 from openlibr.agent.exec.environment import EnvironmentRequirements
 from openlibr.agent.utils.context import ResourceRef
@@ -38,7 +38,7 @@ class ExecEchoHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("exec", "echo")]
+        return [ModelSpec("exec", "echo")]
 
     def _supports(self, feature: str) -> bool:
         self.seenFeatures.append(feature)
@@ -70,7 +70,7 @@ class ExecBlockHarness(Harness):
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
     def listModels(self):
-        return [ModelConfig("exec", "block")]
+        return [ModelSpec("exec", "block")]
 
     def _executeNative(self) -> None:
         serialized = self._serializer.serialize(self._context)

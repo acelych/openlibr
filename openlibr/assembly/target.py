@@ -5,28 +5,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from .snapshot import ConfigSnapshot
-
 
 class WorkflowTarget:
     """Own the knowledge library, materials, workspace and task directories."""
 
     def __init__(
-        self, snapshot: ConfigSnapshot, *,
+        self, *, libraryRoot: Path | str | None,
         workDirectory: Path | None = None,
         materialPaths: Iterable[Path] = (),
         taskDirectory: Path | None = None,
-        libraryRoot: Path | None = None,
     ) -> None:
-        value = (
-            libraryRoot if libraryRoot is not None
-            else snapshot.getPath("library")
-        )
-        if value is None:
+        if libraryRoot is None:
             raise ValueError(
                 "Workflow execution requires a configured knowledge library"
             )
-        self._libraryRoot = Path(value).expanduser().resolve()
+        self._libraryRoot = Path(libraryRoot).expanduser().resolve()
         self._materials = tuple(
             Path(path).expanduser().resolve() for path in materialPaths
         )

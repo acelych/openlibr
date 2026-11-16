@@ -1,14 +1,18 @@
-"""Configuration value contracts shared by Agent, harness and exec.
+"""Configuration value contracts and the Agent-owned persistence boundary.
 
 Construction-time builders live in :mod:`openlibr.agent.utils.configbuilder`;
-this module owns only the frozen value snapshots they compose.
+this module owns the frozen value snapshots they compose and the ``AgentConfig``
+directory layout, ``config.json`` revisions and the discovered-model cache.
+Document encoding lives in :mod:`openlibr.agent.utils.configcodec`; the model
+cache state and its ``models.json`` codec are owned by :class:`ModelConfig`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -18,6 +22,17 @@ import tempfile
 from urllib.parse import urlsplit
 
 from .values import JsonValue
+
+
+_EXPECTED_REVISION_UNSET = object()
+
+
+class AgentConfigConflict(ValueError):
+    """The requested Agent configuration change conflicts with current state."""
+
+
+class AgentConfigRequestError(ValueError):
+    """An Agent configuration request has an invalid shape or placeholder value."""
 
 
 @dataclass(frozen=True)
@@ -173,7 +188,7 @@ class GatewayConfig:
         return self._api_key_env
 
 
-class ModelConfig:
+class ModelSpec:
     """Immutable provider/model identity with an optional reasoning variant."""
 
     def __init__(
@@ -204,7 +219,7 @@ class ModelConfig:
         return self._reasoning
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ModelConfig):
+        if not isinstance(other, ModelSpec):
             return NotImplemented
         return (
             self._provider, self._name, self._reasoning,
@@ -217,7 +232,7 @@ class ModelConfig:
 
     def __repr__(self) -> str:
         return (
-            f"ModelConfig(provider={self._provider!r}, name={self._name!r}, "
+            f"ModelSpec(provider={self._provider!r}, name={self._name!r}, "
             f"reasoning={self._reasoning!r})"
         )
 
@@ -234,6 +249,7 @@ class HarnessConfig:
         gateway: GatewayConfig | None = None,
         config_file: str | Path | None = None,
         environment: Mapping[str, str] | None = None,
+        base: Path | None = None,
     ) -> None:
         if impl is not None and not isinstance(impl, type):
             raise ValueError("Harness impl must be a type or None")
@@ -247,20 +263,31 @@ class HarnessConfig:
         self._options = self._validateOptions(options)
         self._executable = executable
         self._gateway = gateway
-        self._config_file = self._validateConfigFile(config_file)
+        self._config_file = self._validateConfigFile(config_file, base=base)
         self._environment = self._validateEnvironment(environment)
 
     @staticmethod
-    def _validateConfigFile(value: str | Path | None) -> Path | None:
+    def _validateConfigFile(
+        value: str | Path | None, *, base: Path | None = None,
+    ) -> Path | None:
         if value is None:
             return None
         if isinstance(value, str):
             if not value.strip():
                 raise ValueError("Harness config_file must be a path or None")
-            return Path(value).expanduser().resolve()
-        if isinstance(value, Path):
-            return value.expanduser().resolve()
-        raise ValueError("Harness config_file must be a path or None")
+            path = Path(value).expanduser()
+        elif isinstance(value, Path):
+            path = value.expanduser()
+        else:
+            raise ValueError("Harness config_file must be a path or None")
+        if not path.is_absolute():
+            if base is None:
+                raise ValueError(
+                    "Harness config_file must be absolute or relative to the "
+                    "Agent directory"
+                )
+            path = Path(base).expanduser() / path
+        return path.resolve()
 
     @classmethod
     def _validateEnvironment(
@@ -365,8 +392,250 @@ class HarnessConfig:
         return deepcopy(self._options)
 
 
+class ModelConfig:
+    """The discovered-model cache owned by one Agent directory.
+
+    The value holds the discovered model specifications, their discovery
+    timestamp, staleness and the harness that produced them.  It also owns the
+    ``models.json`` document contract and the atomic cache-file lifecycle; no
+    separate cache aggregate or codec exists.
+    """
+
+    SCHEMA_VERSION = 1
+
+    def __init__(
+        self, specs: Iterable[ModelSpec] = (), discoveredAt: str | None = None,
+        stale: bool = False, harness: str | None = None,
+    ) -> None:
+        self._specs = tuple(specs)
+        if not all(isinstance(spec, ModelSpec) for spec in self._specs):
+            raise ValueError("ModelConfig specs must contain ModelSpec values")
+        if discoveredAt is not None and (
+            not isinstance(discoveredAt, str) or not discoveredAt
+        ):
+            raise ValueError(
+                "ModelConfig discoveredAt must be nonempty text or None"
+            )
+        if not isinstance(stale, bool):
+            raise ValueError("ModelConfig stale flag must be a boolean")
+        if harness is not None and (
+            not isinstance(harness, str) or not harness
+        ):
+            raise ValueError("ModelConfig harness must be text or None")
+        self._discoveredAt = discoveredAt
+        self._stale = stale
+        self._harness = harness
+
+    @property
+    def specs(self) -> tuple[ModelSpec, ...]:
+        return self._specs
+
+    @property
+    def discoveredAt(self) -> str | None:
+        return self._discoveredAt
+
+    @property
+    def stale(self) -> bool:
+        return self._stale
+
+    @property
+    def harness(self) -> str | None:
+        return self._harness
+
+    @property
+    def discovered(self) -> bool:
+        return self._discoveredAt is not None
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ModelConfig):
+            return NotImplemented
+        return (
+            self._specs, self._discoveredAt, self._stale, self._harness,
+        ) == (
+            other._specs, other._discoveredAt, other._stale, other._harness,
+        )
+
+    def __hash__(self) -> int:
+        return hash((self._specs, self._discoveredAt, self._stale, self._harness))
+
+    def __repr__(self) -> str:
+        return (
+            f"ModelConfig(specs={self._specs!r}, "
+            f"discoveredAt={self._discoveredAt!r}, stale={self._stale!r}, "
+            f"harness={self._harness!r})"
+        )
+
+    @staticmethod
+    def timestamp() -> str:
+        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+    def _requireDiscovered(self) -> None:
+        if self._discoveredAt is None:
+            raise ValueError(
+                "Agent model cache requires a discovery timestamp before it "
+                "can be serialized"
+            )
+
+    @classmethod
+    def load(cls, path: str | Path) -> "ModelConfig | None":
+        target = Path(path).expanduser()
+        if not target.exists():
+            return None
+        try:
+            document = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError(f"Agent model cache is invalid: {target}") from error
+        return cls.fromDocument(document)
+
+    def save(self, path: str | Path) -> Path:
+        self._requireDiscovered()
+        target = Path(path).expanduser()
+        directory = target.parent
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+        self._write(target)
+        return target
+
+    @classmethod
+    def invalidate(
+        cls, path: str | Path, *, harness: str | None = None,
+    ) -> "ModelConfig | None":
+        """Mark the cache stale, repairing a corrupt file by atomic replacement."""
+        target = Path(path).expanduser()
+        try:
+            snapshot = cls.load(target)
+        except ValueError:
+            snapshot = None
+            corrupt = True
+        else:
+            corrupt = False
+        if snapshot is None and not corrupt:
+            return None
+        invalidated = cls(
+            snapshot.specs if snapshot is not None else (),
+            (
+                snapshot.discoveredAt
+                if snapshot is not None else cls.timestamp()
+            ),
+            True,
+            snapshot.harness if snapshot is not None else harness,
+        )
+        invalidated.save(target)
+        return invalidated
+
+    @classmethod
+    def requireFresh(cls, path: str | Path) -> "ModelConfig":
+        target = Path(path).expanduser()
+        snapshot = cls.load(target)
+        if snapshot is None:
+            raise FileNotFoundError(
+                f"Agent model cache not found: {target}"
+            )
+        if snapshot.stale:
+            raise ValueError(f"Agent model cache is stale: {target}")
+        return snapshot
+
+    def toDocument(self) -> dict[str, object]:
+        self._requireDiscovered()
+        return {
+            "schemaVersion": self.SCHEMA_VERSION,
+            "harness": self._harness,
+            "discoveredAt": self._discoveredAt,
+            "stale": self._stale,
+            "models": [
+                {
+                    "provider": spec.provider,
+                    "name": spec.name,
+                    "reasoning": spec.reasoning,
+                }
+                for spec in self._specs
+            ],
+        }
+
+    @classmethod
+    def fromDocument(cls, document: object) -> "ModelConfig":
+        if not isinstance(document, Mapping):
+            raise ValueError("Agent model cache must be a JSON object")
+        allowed = {"schemaVersion", "models", "discoveredAt", "stale", "harness"}
+        unknown = set(document) - allowed
+        if unknown:
+            raise ValueError(f"Unknown agent model cache keys: {sorted(unknown)}")
+        if document.get("schemaVersion") != cls.SCHEMA_VERSION:
+            raise ValueError(
+                f"Agent model cache schemaVersion must be {cls.SCHEMA_VERSION}"
+            )
+        rawModels = document.get("models")
+        if not isinstance(rawModels, list):
+            raise ValueError("Agent model cache models must be a list")
+        specs = [cls._spec(item) for item in rawModels]
+        discoveredAt = document.get("discoveredAt")
+        if not isinstance(discoveredAt, str) or not discoveredAt:
+            raise ValueError(
+                "Agent model cache requires a discovery timestamp"
+            )
+        stale = document.get("stale", False)
+        if not isinstance(stale, bool):
+            raise ValueError("Agent model cache stale flag must be a boolean")
+        harness = document.get("harness")
+        if harness is not None and not isinstance(harness, str):
+            raise ValueError("Agent model cache harness must be text or null")
+        return cls(specs, discoveredAt, stale, harness)
+
+    @staticmethod
+    def _spec(value: object) -> ModelSpec:
+        if not isinstance(value, Mapping):
+            raise ValueError("Agent model cache entries must be objects")
+        unknown = set(value) - {"provider", "name", "reasoning"}
+        if unknown:
+            raise ValueError(f"Unknown agent model cache entry keys: {sorted(unknown)}")
+        provider = value.get("provider")
+        name = value.get("name")
+        reasoning = value.get("reasoning")
+        if not isinstance(provider, str) or not isinstance(name, str):
+            raise ValueError("Agent model cache entries require provider and name")
+        if reasoning is not None and not isinstance(reasoning, str):
+            raise ValueError("Agent model reasoning must be text or null")
+        return ModelSpec(provider, name, reasoning)
+
+    def _write(self, target: Path) -> None:
+        payload = json.dumps(
+            self.toDocument(), ensure_ascii=False, indent=2, allow_nan=False,
+        ) + "\n"
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".models-", suffix=".tmp", dir=target.parent,
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                os.chmod(temporary, 0o600)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+            os.chmod(target, 0o600)
+            directoryDescriptor = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(directoryDescriptor)
+            finally:
+                os.close(directoryDescriptor)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise
+
+
 class AgentConfig:
-    """Shared configuration: paths, environment, exec policy and one harness."""
+    """Shared configuration and the Agent-owned directory it persists in.
+
+    This object owns the ``~/.agents/adapter`` layout: directory resolution,
+    ``config.json`` with optimistic revisions, the discovered-model snapshot in
+    ``models.json`` and the ``contexts/`` location.  OpenLibr's business
+    configuration lives elsewhere and never supplies this directory.
+    """
+
+    ENVIRONMENT = "OPENLIBR_AGENT_DIR"
+    DEFAULT_ADAPTER = Path(".agents") / "adapter"
 
     def __init__(
         self,
@@ -375,15 +644,15 @@ class AgentConfig:
         exec: EnvironmentPolicy | None = None,
         harness: HarnessConfig | None = None,
         revision: int = 0,
-        model: ModelConfig | None = None,
+        model: ModelSpec | None = None,
     ) -> None:
         self._paths = deepcopy(paths)
         self._environment = self._mapping(deepcopy(environment), "environment")
         self._exec = deepcopy(exec) if exec is not None else EnvironmentPolicy()
         self._harness = deepcopy(harness) if harness is not None else None
         self._revision = revision
-        if model is not None and not isinstance(model, ModelConfig):
-            raise ValueError("AgentConfig model must be a ModelConfig or None")
+        if model is not None and not isinstance(model, ModelSpec):
+            raise ValueError("AgentConfig model must be a ModelSpec or None")
         self._model = model
         self.validateStatic()
 
@@ -400,6 +669,252 @@ class AgentConfig:
         from .configbuilder import AgentConfigBuilder
 
         return AgentConfigBuilder()
+
+    @classmethod
+    def adapterDirectory(cls, root: str | Path | None = None) -> Path:
+        """Resolve the Agent-owned directory from an explicit root or the environment."""
+        if root is None:
+            configured = os.environ.get(cls.ENVIRONMENT)
+            root = (
+                Path(configured) if configured
+                else Path.home() / cls.DEFAULT_ADAPTER
+            )
+        if not isinstance(root, (str, Path)):
+            raise TypeError("Agent directory root must be a path")
+        if isinstance(root, str) and not root.strip():
+            raise ValueError("Agent directory root must not be empty")
+        return Path(root).expanduser().resolve()
+
+    @classmethod
+    def configPath(cls, root: str | Path | None = None) -> Path:
+        return cls.adapterDirectory(root) / "config.json"
+
+    @classmethod
+    def modelsPath(cls, root: str | Path | None = None) -> Path:
+        return cls.adapterDirectory(root) / "models.json"
+
+    @classmethod
+    def contextDirectory(cls, root: str | Path | None = None) -> Path:
+        return cls.adapterDirectory(root) / "contexts"
+
+    @classmethod
+    def ensureDirectory(cls, root: str | Path | None = None) -> Path:
+        directory = cls.adapterDirectory(root)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+        return directory
+
+    @classmethod
+    def contexts(cls, root: str | Path | None = None) -> list[str]:
+        """List the saved context identifiers owned by the Agent directory."""
+        directory = cls.contextDirectory(root)
+        if not directory.exists():
+            return []
+        return sorted(
+            entry.stem for entry in directory.iterdir()
+            if entry.is_file() and not entry.is_symlink()
+            and entry.suffix == ".json"
+        )
+
+    @classmethod
+    def products(
+        cls, implementations: Mapping[str, type] | None,
+    ) -> list[dict[str, str]]:
+        """Project the explicit product mapping for the Agent view."""
+        products: list[dict[str, str]] = []
+        for name, impl in sorted((implementations or {}).items()):
+            description = getattr(impl, "__doc__", None) or name
+            products.append({
+                "name": name,
+                "description": description.strip().splitlines()[0],
+            })
+        return products
+
+    @classmethod
+    def modelLabel(
+        cls, harness: str | None, model: ModelSpec,
+        implementations: Mapping[str, type] | None = None,
+    ) -> str:
+        """Render one model through its configured product, if it is known."""
+        impl = None if implementations is None else implementations.get(harness)
+        return (
+            f"{model.provider}/{model.name}"
+            if impl is None else impl.formatModel(model)
+        )
+
+    @classmethod
+    def createFrom(
+        cls, root: str | Path, sections: Mapping[str, object], *,
+        implementations: Mapping[str, type] | None = None,
+    ) -> "AgentConfig":
+        """Validate one creation request and publish it as a new configuration."""
+        directory = cls.adapterDirectory(root)
+        base = cls(
+            PathConfig(Path.cwd(), directory),
+            harness=HarnessConfig(None, {}),
+        )
+        candidate = base.withSections(
+            sections, implementations=implementations, requireHarness=True,
+        )
+        candidate.saveTo(directory, expectedRevision=None)
+        return cls.loadFrom(directory, implementations=implementations)
+
+    @classmethod
+    def updateFrom(
+        cls, root: str | Path, patch: Mapping[str, object], *,
+        expectedRevision: int, implementations: Mapping[str, type] | None = None,
+    ) -> "AgentConfig":
+        """Validate one update request and publish it against ``expectedRevision``."""
+        directory = cls.adapterDirectory(root)
+        expected = cls._expectedRevision(expectedRevision)
+        current = cls.loadFrom(directory, implementations=implementations)
+        if expected is not None and current.revision != expected:
+            raise cls._revisionConflict(expected, current.revision)
+        candidate = current.withSections(
+            patch, implementations=implementations, requireHarness=True,
+        )
+        candidate.saveTo(directory, expectedRevision=expected)
+        return cls.loadFrom(directory, implementations=implementations)
+
+    def withSections(
+        self, sections: Mapping[str, object], *,
+        implementations: Mapping[str, type] | None = None,
+        requireHarness: bool = False,
+    ) -> "AgentConfig":
+        """Return a validated candidate carrying the requested section patch."""
+        if not isinstance(sections, Mapping):
+            raise AgentConfigRequestError("The Agent configuration patch must be a mapping")
+        unknown = set(sections) - {"paths", "environment", "exec", "harness"}
+        if unknown:
+            raise AgentConfigRequestError(
+                f"Unsupported Agent configuration fields: {sorted(unknown)}"
+            )
+        document = self.toDocument()
+        self._mergePaths(document, sections.get("paths"))
+        self._mergeEnvironment(document, sections.get("environment"))
+        self._mergeExec(document, sections.get("exec"))
+        self._mergeHarness(document, sections.get("harness"))
+        if requireHarness:
+            harness = document.get("harness")
+            impl = harness.get("impl") if isinstance(harness, dict) else None
+            if not isinstance(impl, str) or not impl.strip():
+                raise ValueError(
+                    "harness.impl is required when creating the Agent configuration"
+                )
+        candidate = self.fromDocument(
+            document, implementations=implementations,
+        )
+        candidate.toBuilder().build()
+        candidate._validateProtectedPaths()
+        return candidate
+
+    def protectedPaths(self) -> tuple[Path, ...]:
+        """Return the adapter-owned resources this configuration protects."""
+        group = self.harness
+        if group is None or group.impl is None:
+            return ()
+        environment = {**self.environment, **group.environment}
+        return tuple(group.impl.protectedPaths(group, environment=environment))
+
+    @property
+    def models(self) -> ModelConfig:
+        """Return this configuration's model cache, empty when undiscovered."""
+        snapshot = self.loadModels(self.paths.adapter)
+        return ModelConfig(stale=True) if snapshot is None else snapshot
+
+    def refreshModels(self) -> ModelConfig:
+        """Discover this configuration's models and atomically refresh the cache."""
+        group = self.harness
+        if group is None or group.impl is None:
+            raise ValueError(
+                "Harness impl must be bound before model discovery"
+            )
+        specs = group.impl(self).listModels()
+        snapshot = ModelConfig(
+            specs, ModelConfig.timestamp(), False, group.impl.name,
+        )
+        snapshot.save(self.modelsPath(self.paths.adapter))
+        return ModelConfig.requireFresh(self.modelsPath(self.paths.adapter))
+
+    def _validateProtectedPaths(self) -> None:
+        try:
+            self.protectedPaths()
+        except Exception as error:
+            raise ValueError(
+                f"Agent protected paths failed: {error}"
+            ) from None
+
+    def _mergePaths(self, document: dict, value: object) -> None:
+        if value is None:
+            return
+        if not isinstance(value, Mapping):
+            raise AgentConfigRequestError("paths must be a JSON object")
+        unknown = set(value) - {"workspace"}
+        if unknown:
+            raise AgentConfigRequestError(
+                f"Unsupported Agent path fields: {sorted(unknown)}"
+            )
+        if "workspace" in value:
+            workspace = value["workspace"]
+            if not isinstance(workspace, str) or not workspace.strip():
+                raise ValueError("paths.workspace must be a nonempty string")
+            document["paths"]["workspace"] = workspace
+
+    def _mergeExec(self, document: dict, value: object) -> None:
+        if value is None:
+            return
+        if not isinstance(value, Mapping):
+            raise AgentConfigRequestError("exec must be a JSON object")
+        document["exec"].update(deepcopy(dict(value)))
+
+    def _mergeHarness(self, document: dict, value: object) -> None:
+        if value is None:
+            return
+        if not isinstance(value, Mapping):
+            raise AgentConfigRequestError("harness must be a JSON object")
+        harness = document.get("harness")
+        if not isinstance(harness, dict):
+            raise AgentConfigConflict("The Agent configuration has no harness")
+        for key, item in value.items():
+            if key == "environment":
+                self._mergeEnvironment(
+                    harness, item, "harness.environment", fullKey="environment",
+                )
+            elif key == "options":
+                if not isinstance(item, dict):
+                    raise ValueError("harness.options must be a JSON object")
+                harness[key] = deepcopy(item)
+            else:
+                harness[key] = deepcopy(item)
+
+    def _mergeEnvironment(
+        self, document: dict, value: object, label: str = "environment",
+        *, fullKey: str | None = None,
+    ) -> None:
+        if value is None:
+            return
+        if not isinstance(value, Mapping):
+            raise AgentConfigRequestError(f"{label} must be a JSON object")
+        key = "environment" if fullKey is None else fullKey
+        target = document.get(key)
+        if not isinstance(target, dict):
+            target = {}
+            document[key] = target
+        for name, item in value.items():
+            if (
+                item is None
+                or (
+                    isinstance(item, str)
+                    and item.strip().lower() in {"***", "<redacted>"}
+                )
+            ):
+                raise AgentConfigRequestError(
+                    f"{label}.{name} must be omitted, not sent as a redacted "
+                    "placeholder"
+                )
+            if not isinstance(item, str):
+                raise ValueError(f"{label}.{name} must be a string")
+            target[name] = item
 
     def toBuilder(self):
         from .configbuilder import AgentConfigBuilder
@@ -426,7 +941,7 @@ class AgentConfig:
     def revision(self) -> int:
         return self._revision
 
-    def model(self) -> ModelConfig | None:
+    def model(self) -> ModelSpec | None:
         return self._model
 
     def validateStatic(self) -> None:
@@ -464,6 +979,14 @@ class AgentConfig:
                 group.config_file, Path,
             ):
                 raise ValueError("Harness config_file must be a Path or None")
+            if (
+                group.config_file is not None
+                and not group.config_file.is_absolute()
+            ):
+                raise ValueError(
+                    "Harness config_file must be anchored to the Agent "
+                    "directory or an absolute path"
+                )
             if not isinstance(group.environment, Mapping):
                 raise ValueError("Harness environment must be a mapping")
             for key, value in group.environment.items():
@@ -543,19 +1066,90 @@ class AgentConfig:
             raise KeyError(key)
         return {"key": key, "value": value, "source": "current"}
 
-    def save(self, path: Path | str | None = None) -> Path:
+    @staticmethod
+    def _expectedRevision(value: object) -> int | None:
+        if value is None:
+            return None
+        if type(value) is not int or value < 0:
+            raise ValueError(
+                "AgentConfig expectedRevision must be a nonnegative integer "
+                "or None"
+            )
+        return value
+
+    @staticmethod
+    def _documentRevision(path: Path) -> int | None:
+        """Return the published revision, or None when the file is absent."""
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return None
+        try:
+            document = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError(
+                f"Existing Agent configuration is invalid and was not "
+                f"overwritten: {path}"
+            ) from error
+        if not isinstance(document, Mapping):
+            raise ValueError(
+                f"Existing Agent configuration is invalid and was not "
+                f"overwritten: {path}"
+            )
+        revision = document.get("revision")
+        if type(revision) is not int or revision < 0:
+            raise ValueError(
+                f"Existing Agent configuration is invalid and was not "
+                f"overwritten: {path}"
+            )
+        return revision
+
+    @staticmethod
+    def _revisionConflict(expected: int | None, actual: int | None) -> ValueError:
+        expectedLabel = "an absent file" if expected is None else expected
+        actualLabel = "an absent file" if actual is None else actual
+        return AgentConfigConflict(
+            "Agent configuration changed since it was read: "
+            f"expected revision {expectedLabel}, found {actualLabel}"
+        )
+
+    def save(
+        self, path: Path | str | None = None, *,
+        expectedRevision: int | None | object = _EXPECTED_REVISION_UNSET,
+    ) -> Path:
+        """Persist the configuration with atomic replacement.
+
+        Passing ``expectedRevision`` enables optimistic conflict checking:
+        ``None`` requires the target to be absent, while a nonnegative integer
+        requires the current document revision to match. On success the written
+        revision becomes ``expectedRevision + 1`` (or ``1`` on first creation).
+        Without ``expectedRevision`` the save is an explicit overwrite that
+        keeps the current revision, matching the historical contract.
+        """
         self.validateStatic()
         target = (
             Path(path).expanduser() if path is not None
-            else self._paths.adapter / "config.json"
+            else self.configPath(self._paths.adapter)
         )
         target = Path(os.path.abspath(target))
+        provided = expectedRevision is not _EXPECTED_REVISION_UNSET
+        if provided:
+            expected = self._expectedRevision(expectedRevision)
+            actual = self._documentRevision(target)
+            if actual != expected:
+                raise self._revisionConflict(expected, actual)
+            revision = 1 if expected is None else expected + 1
+        else:
+            actual = self._documentRevision(target)
+            revision = self._revision if actual is None else actual
         directory = target.parent
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
+        from .configcodec import AgentConfigCodec
+
         payload = json.dumps(
-            self._document(self._revision), ensure_ascii=False, indent=2,
-            allow_nan=False,
+            AgentConfigCodec.encode(self, revision), ensure_ascii=False,
+            indent=2, allow_nan=False,
         ) + "\n"
         descriptor, temporary = tempfile.mkstemp(
             prefix=".config-", suffix=".tmp", dir=directory,
@@ -566,6 +1160,10 @@ class AgentConfig:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if provided:
+                current = self._documentRevision(target)
+                if current != expected:
+                    raise self._revisionConflict(expected, current)
             os.replace(temporary, target)
             os.chmod(target, 0o600)
             directoryDescriptor = os.open(directory, os.O_RDONLY)
@@ -579,11 +1177,151 @@ class AgentConfig:
             except FileNotFoundError:
                 pass
             raise
+        if target == Path(os.path.abspath(self.configPath(self._paths.adapter))):
+            group = self.harness
+            harness = None if group is None or group.impl is None else getattr(
+                group.impl, "name", None,
+            )
+            try:
+                self.invalidateModels(
+                    root=self._paths.adapter,
+                    harness=(
+                        harness
+                        if isinstance(harness, str) and harness else None
+                    ),
+                )
+            except Exception:
+                pass
         return target
+
+    def reanchoredTo(self, root: str | Path) -> "AgentConfig":
+        """Return a copy whose adapter and relative config_file use ``root``.
+
+        The persisted revision belongs to the document, not to the mutable
+        builder, so re-anchoring keeps the current revision until a guarded
+        save either publishes the next one or explicitly overwrites it.
+        """
+        directory = self.adapterDirectory(root)
+        builder = self.toBuilder()
+        builder.paths.adapter(directory)
+        group = self.harness
+        if group is not None and group.config_file is not None:
+            try:
+                configFile = group.config_file.relative_to(self.paths.adapter)
+            except ValueError:
+                configFile = group.config_file
+            builder.harness.config_file(configFile)
+        reanchored = builder.build()
+        return AgentConfig(
+            reanchored.paths,
+            reanchored.environment,
+            reanchored.exec,
+            reanchored.harness,
+            self._revision,
+            reanchored.model(),
+        )
+
+    def saveTo(
+        self, root: str | Path, *,
+        expectedRevision: int | None | object = _EXPECTED_REVISION_UNSET,
+    ) -> Path:
+        """Persist this configuration in the Agent-owned directory ``root``.
+
+        The authoritative configuration is published first; the discovered-model
+        cache is derived state and is invalidated by ``save`` on a best-effort
+        basis because a stale cache must never roll back a published config.
+        """
+        directory = self.adapterDirectory(root)
+        prepared = self.reanchoredTo(directory)
+        return prepared.save(
+            prepared.configPath(directory), expectedRevision=expectedRevision,
+        )
+
+    @classmethod
+    def open(
+        cls, directory: str | Path | None = None, *,
+        implementations: Mapping[str, type] | None = None,
+    ) -> "AgentConfig":
+        """Open the configuration owned by one Agent directory.
+
+        This is the complete downstream opening use case: the directory is
+        resolved through ``adapterDirectory`` and the stored implementation
+        name is resolved through the caller's explicit mapping. Callers do not
+        compose those two steps themselves.
+        """
+        return cls.loadFrom(directory, implementations=implementations)
+
+    @classmethod
+    def loadFrom(
+        cls, root: str | Path | None = None, *, impl: type | None = None,
+        implementations: Mapping[str, type] | None = None,
+    ) -> "AgentConfig":
+        """Load the configuration owned by the Agent directory ``root``."""
+        directory = cls.adapterDirectory(root)
+        path = directory / "config.json"
+        try:
+            config = cls.load(
+                path, impl=impl, implementations=implementations,
+            )
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"Agent configuration not found: {path}"
+            ) from None
+        if config.paths.adapter != directory:
+            raise ValueError(
+                "Agent configuration paths.adapter must match the Agent "
+                f"directory: expected {directory}, found {config.paths.adapter}"
+            )
+        return config
+
+    @classmethod
+    def revisionOf(cls, root: str | Path | None = None) -> int | None:
+        """Return the published revision, or None when no configuration exists.
+
+        Reading the revision never resolves the persisted harness name, so it
+        also works before the caller supplies an implementation mapping.
+        """
+        return cls._documentRevision(cls.configPath(root))
+
+    @classmethod
+    def loadModels(
+        cls, root: str | Path | None = None,
+    ) -> ModelConfig | None:
+        """Read the discovered-model cache owned by the Agent directory."""
+        return ModelConfig.load(cls.modelsPath(root))
+
+    @classmethod
+    def saveModels(
+        cls, specs: Iterable[ModelSpec], *, root: str | Path | None = None,
+        harness: str | None = None, discoveredAt: str | None = None,
+        stale: bool = False,
+    ) -> Path:
+        """Persist one discovered model cache under the Agent directory."""
+        snapshot = ModelConfig(
+            specs,
+            ModelConfig.timestamp() if discoveredAt is None else discoveredAt,
+            stale,
+            harness,
+        )
+        return snapshot.save(cls.modelsPath(root))
+
+    @classmethod
+    def invalidateModels(
+        cls, *, root: str | Path | None = None, harness: str | None = None,
+    ) -> ModelConfig | None:
+        """Mark the cache stale, repairing a corrupt file by atomic replacement."""
+        return ModelConfig.invalidate(cls.modelsPath(root), harness=harness)
+
+    @classmethod
+    def requireFreshModels(
+        cls, root: str | Path | None = None,
+    ) -> ModelConfig:
+        return ModelConfig.requireFresh(cls.modelsPath(root))
 
     @classmethod
     def load(
         cls, path: Path | str, *, impl: type | None = None,
+        implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
         target = Path(path).expanduser()
         try:
@@ -598,467 +1336,22 @@ class AgentConfig:
             document = json.loads(text)
         except json.JSONDecodeError as error:
             raise ValueError("Configuration file is not valid JSON") from error
-        return cls.fromDocument(document, impl=impl)
+        return cls.fromDocument(
+            document, impl=impl, implementations=implementations,
+        )
 
     def toDocument(self) -> dict[str, object]:
-        return self._document(self._revision)
+        from .configcodec import AgentConfigCodec
 
-    def _document(self, revision: int) -> dict[str, object]:
-        group = self._harness
-        harness = None if group is None else {
-            "executable": group.executable,
-            "gateway": (
-                None if group.gateway is None else {
-                    "base_url": group.gateway.base_url,
-                    "api_key_env": group.gateway.api_key_env,
-                }
-            ),
-            "config_file": (
-                None if group.config_file is None else str(group.config_file)
-            ),
-            "environment": group.environment,
-            "options": group.options,
-        }
-        return {
-            "schemaVersion": 3,
-            "paths": {
-                "workspace": str(self._paths.workspace),
-                "adapter": str(self._paths.adapter),
-            },
-            "environment": dict(self._environment),
-            "exec": self._policyDocument(self._exec),
-            "harness": harness,
-            "revision": revision,
-        }
-
-    @staticmethod
-    def _policyDocument(policy: EnvironmentPolicy) -> dict[str, object]:
-        return {
-            "mode": policy.mode,
-            "backend_executable": policy.backend_executable,
-            "temp_root": str(policy.temp_root),
-            "artifact_directory": str(policy.artifact_directory),
-            "workspace_access": policy.workspace_access,
-            "inherit_environment": list(policy.inherit_environment),
-            "read_only_paths": [str(path) for path in policy.read_only_paths],
-            "writable_paths": [str(path) for path in policy.writable_paths],
-            "bindings": [
-                {
-                    "source": str(binding.source),
-                    "target": binding.target,
-                    "writable": binding.writable,
-                }
-                for binding in policy.bindings
-            ],
-            "protected_roots": [str(path) for path in policy.protected_roots],
-            "runtime_paths": [str(path) for path in policy.runtime_paths],
-            "network": policy.network,
-            "persist_sessions": policy.persist_sessions,
-            "retain_on_failure": policy.retain_on_failure,
-            "inherit_home": policy.inherit_home,
-        }
+        return AgentConfigCodec.encode(self, self._revision)
 
     @classmethod
     def fromDocument(
         cls, document: Mapping[str, object], *, impl: type | None = None,
+        implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
-        if not isinstance(document, Mapping):
-            raise ValueError("Configuration document must be a mapping")
-        schema = document.get("schemaVersion")
-        if type(schema) is not int or schema not in {1, 2, 3}:
-            raise ValueError("Configuration schemaVersion must be 1, 2 or 3")
-        if schema == 1:
-            return cls._fromVersionOne(document, impl)
-        if schema == 2:
-            return cls._fromVersionTwo(document, impl)
-        return cls._fromVersionThree(document, impl)
+        from .configcodec import AgentConfigCodec
 
-    @classmethod
-    def _fromVersionThree(
-        cls, document: Mapping[str, object], impl: type | None,
-    ) -> "AgentConfig":
-        allowed = {
-            "schemaVersion", "paths", "environment", "exec", "harness",
-            "revision",
-        }
-        unknown = set(document) - allowed
-        if unknown:
-            raise ValueError(f"Unknown configuration keys: {sorted(unknown)}")
-        missing = allowed - set(document)
-        if missing:
-            raise ValueError(f"Missing configuration keys: {sorted(missing)}")
-
-        paths = cls._requireMapping(document.get("paths"), "paths")
-        pathsUnknown = set(paths) - {"workspace", "adapter"}
-        if pathsUnknown:
-            raise ValueError(f"Unknown path keys: {sorted(pathsUnknown)}")
-        pathsMissing = {"workspace", "adapter"} - set(paths)
-        if pathsMissing:
-            raise ValueError(f"Missing path keys: {sorted(pathsMissing)}")
-        workspace = cls._text(paths.get("workspace"), "paths.workspace")
-        adapter = cls._text(paths.get("adapter"), "paths.adapter")
-        pathConfig = PathConfig(workspace, adapter)
-
-        environment = cls._requireMapping(
-            document.get("environment"), "environment",
+        return AgentConfigCodec.decode(
+            document, impl=impl, implementations=implementations,
         )
-        for key, value in environment.items():
-            cls._text(key, "environment name")
-            if not isinstance(value, str):
-                raise ValueError("Environment values must be strings")
-
-        execDocument = cls._requireMapping(document.get("exec"), "exec")
-        policy = cls._policyFromDocument(execDocument, 3)
-
-        revision = document.get("revision")
-        if type(revision) is not int or revision < 0:
-            raise ValueError("Configuration revision must be a nonnegative integer")
-
-        harnessDocument = document.get("harness")
-        if harnessDocument is None:
-            harness = None
-        else:
-            harness = cls._harnessFromDocument(
-                cls._requireMapping(harnessDocument, "harness"),
-                "harness", 3, impl,
-            )
-        return cls(pathConfig, environment, policy, harness, revision)
-
-    @classmethod
-    def _fromVersionTwo(
-        cls, document: Mapping[str, object], impl: type | None,
-    ) -> "AgentConfig":
-        allowed = {
-            "schemaVersion", "paths", "environment", "exec", "harness",
-            "revision",
-        }
-        unknown = set(document) - allowed
-        if unknown:
-            raise ValueError(f"Unknown configuration keys: {sorted(unknown)}")
-        missing = allowed - set(document)
-        if missing:
-            raise ValueError(f"Missing configuration keys: {sorted(missing)}")
-
-        paths = cls._requireMapping(document.get("paths"), "paths")
-        pathsUnknown = set(paths) - {"workspace", "adapter"}
-        if pathsUnknown:
-            raise ValueError(f"Unknown path keys: {sorted(pathsUnknown)}")
-        pathsMissing = {"workspace", "adapter"} - set(paths)
-        if pathsMissing:
-            raise ValueError(f"Missing path keys: {sorted(pathsMissing)}")
-        workspace = cls._text(paths.get("workspace"), "paths.workspace")
-        adapter = cls._text(paths.get("adapter"), "paths.adapter")
-        pathConfig = PathConfig(workspace, adapter)
-
-        environment = cls._requireMapping(
-            document.get("environment"), "environment",
-        )
-        for key, value in environment.items():
-            cls._text(key, "environment name")
-            if not isinstance(value, str):
-                raise ValueError("Environment values must be strings")
-
-        execDocument = cls._requireMapping(document.get("exec"), "exec")
-        policy = cls._policyFromDocument(execDocument, 2)
-
-        revision = document.get("revision")
-        if type(revision) is not int or revision < 0:
-            raise ValueError("Configuration revision must be a nonnegative integer")
-
-        harnessDocument = cls._requireMapping(
-            document.get("harness"), "harness",
-        )
-        harness = cls._harnessFromDocument(
-            harnessDocument, "harness", 2, impl,
-        )
-        return cls(pathConfig, environment, policy, harness, revision)
-
-    @classmethod
-    def _fromVersionOne(
-        cls, document: Mapping[str, object], impl: type | None,
-    ) -> "AgentConfig":
-        allowed = {
-            "schemaVersion", "paths", "environment", "exec", "activeHarness",
-            "harnesses", "revision",
-        }
-        unknown = set(document) - allowed
-        if unknown:
-            raise ValueError(f"Unknown configuration keys: {sorted(unknown)}")
-        missing = allowed - set(document)
-        if missing:
-            raise ValueError(f"Missing configuration keys: {sorted(missing)}")
-
-        paths = cls._requireMapping(document.get("paths"), "paths")
-        pathsUnknown = set(paths) - {"workspace", "adapter"}
-        if pathsUnknown:
-            raise ValueError(f"Unknown path keys: {sorted(pathsUnknown)}")
-        pathsMissing = {"workspace", "adapter"} - set(paths)
-        if pathsMissing:
-            raise ValueError(f"Missing path keys: {sorted(pathsMissing)}")
-        workspace = cls._text(paths.get("workspace"), "paths.workspace")
-        adapter = cls._text(paths.get("adapter"), "paths.adapter")
-        pathConfig = PathConfig(workspace, adapter)
-
-        environment = cls._requireMapping(
-            document.get("environment"), "environment",
-        )
-        for key, value in environment.items():
-            cls._text(key, "environment name")
-            if not isinstance(value, str):
-                raise ValueError("Environment values must be strings")
-
-        execDocument = cls._requireMapping(document.get("exec"), "exec")
-        policy = cls._policyFromDocument(execDocument, 1)
-
-        activeHarness = cls._text(document.get("activeHarness"), "activeHarness")
-        revision = document.get("revision")
-        if type(revision) is not int or revision < 0:
-            raise ValueError("Configuration revision must be a nonnegative integer")
-
-        harnessesDocument = cls._requireMapping(
-            document.get("harnesses"), "harnesses",
-        )
-        if not harnessesDocument:
-            raise ValueError("Configuration must contain at least one harness group")
-        if activeHarness not in harnessesDocument:
-            raise ValueError(
-                f"Active harness {activeHarness!r} is not configured"
-            )
-        group = cls._requireMapping(
-            harnessesDocument[activeHarness], f"harnesses.{activeHarness}",
-        )
-        harness = cls._harnessFromDocument(
-            group, f"harnesses.{activeHarness}", 1, impl,
-        )
-        return cls(pathConfig, environment, policy, harness, revision)
-
-    @classmethod
-    def _harnessFromDocument(
-        cls, document: Mapping[str, object], label: str, schema: int,
-        impl: type | None,
-    ) -> HarnessConfig:
-        configFileKey = "configFile" if schema == 1 else "config_file"
-        allowed = {
-            "executable", "gateway", configFileKey,
-            "environment", "options",
-        }
-        if schema == 1:
-            allowed.update({"harness", "model"})
-        elif schema == 2:
-            allowed.add("name")
-        unknown = set(document) - allowed
-        if unknown:
-            raise ValueError(f"Unknown {label} keys: {sorted(unknown)}")
-        if "options" not in document:
-            raise ValueError(f"Missing {label} keys: ['options']")
-        if impl is None:
-            raise ValueError(
-                f"Configuration {label} impl type is required; "
-                "pass impl=... to load a bound harness"
-            )
-        executable = cls._optionalText(
-            document.get("executable"), f"{label}.executable",
-        )
-        gateway = cls._gatewayFromDocument(
-            document.get("gateway"), f"{label}.gateway", schema,
-        )
-        configFile = cls._optionalText(
-            document.get(configFileKey), f"{label}.{configFileKey}",
-        )
-        if "environment" in document:
-            groupEnvironment = cls._requireMapping(
-                document.get("environment"), f"{label}.environment",
-            )
-            for key, value in groupEnvironment.items():
-                HarnessConfig._validateEnvironmentName(key)
-                if not isinstance(value, str):
-                    raise ValueError("Harness environment values must be strings")
-        else:
-            groupEnvironment = {}
-        options = cls._requireMapping(
-            document.get("options"), f"{label}.options",
-        )
-        return HarnessConfig(
-            impl, options,
-            executable=executable, gateway=gateway,
-            config_file=configFile, environment=groupEnvironment,
-        )
-
-    @staticmethod
-    def _requireMapping(value: object, label: str) -> dict:
-        if not isinstance(value, Mapping):
-            raise ValueError(f"Configuration {label} must be a mapping")
-        return dict(value)
-
-    @staticmethod
-    def _text(value: object, label: str) -> str:
-        if not isinstance(value, str) or not value:
-            raise ValueError(f"Configuration {label} must be a nonempty string")
-        return value
-
-    @classmethod
-    def _optionalText(cls, value: object, label: str) -> str | None:
-        if value is None:
-            return None
-        return cls._text(value, label)
-
-    @staticmethod
-    def _gatewayFromDocument(
-        value: object, label: str, schema: int,
-    ) -> GatewayConfig | None:
-        if value is None:
-            return None
-        if not isinstance(value, Mapping):
-            raise ValueError(f"Configuration {label} must be a mapping or null")
-        baseUrlKey = "baseUrl" if schema == 1 else "base_url"
-        apiKeyEnvKey = "apiKeyEnv" if schema == 1 else "api_key_env"
-        unknown = set(value) - {baseUrlKey, apiKeyEnvKey}
-        if unknown:
-            raise ValueError(
-                f"Unknown gateway keys for {label}: {sorted(unknown)}"
-            )
-        if baseUrlKey not in value:
-            raise ValueError(f"Configuration {label}.{baseUrlKey} is required")
-        baseUrl = value.get(baseUrlKey)
-        if not isinstance(baseUrl, str):
-            raise ValueError(f"Configuration {label}.{baseUrlKey} must be text")
-        apiKeyEnv = value.get(apiKeyEnvKey)
-        if apiKeyEnv is not None and not isinstance(apiKeyEnv, str):
-            raise ValueError(
-                f"Configuration {label}.{apiKeyEnvKey} must be text or null"
-            )
-        return GatewayConfig(baseUrl, apiKeyEnv)
-
-    @classmethod
-    def _policyFromDocument(
-        cls, document: Mapping[str, object], schema: int,
-    ) -> EnvironmentPolicy:
-        names = {
-            "mode": "mode",
-            "backend_executable": "backend_executable",
-            "temp_root": "temp_root",
-            "artifact_directory": "artifact_directory",
-            "workspace_access": "workspace_access",
-            "inherit_environment": "inherit_environment",
-            "read_only_paths": "read_only_paths",
-            "writable_paths": "writable_paths",
-            "bindings": "bindings",
-            "protected_roots": "protected_roots",
-            "runtime_paths": "runtime_paths",
-            "network": "network",
-            "persist_sessions": "persist_sessions",
-            "retain_on_failure": "retain_on_failure",
-            "inherit_home": "inherit_home",
-        }
-        if schema == 1:
-            names.update({
-                "backend_executable": "backendExecutable",
-                "temp_root": "tempRoot",
-                "artifact_directory": "artifactDirectory",
-                "workspace_access": "workspaceAccess",
-                "inherit_environment": "inheritEnvironment",
-                "read_only_paths": "readOnlyPaths",
-                "writable_paths": "writablePaths",
-                "protected_roots": "protectedRoots",
-                "runtime_paths": "runtimePaths",
-                "persist_sessions": "persistSessions",
-                "retain_on_failure": "retainOnFailure",
-                "inherit_home": "inheritHome",
-            })
-        allowed = set(names.values())
-        unknown = set(document) - allowed
-        if unknown:
-            raise ValueError(f"Unknown execution keys: {sorted(unknown)}")
-        missing = set(names.values()) - set(document) - {names["inherit_home"]}
-        if missing:
-            raise ValueError(f"Missing execution keys: {sorted(missing)}")
-
-        bindingValues = document.get(names["bindings"])
-        if not isinstance(bindingValues, list):
-            raise ValueError("exec.bindings must be a list")
-        bindings: list[PathBinding] = []
-        for index, item in enumerate(bindingValues):
-            if not isinstance(item, Mapping):
-                raise ValueError(f"exec.bindings[{index}] must be a mapping")
-            itemUnknown = set(item) - {"source", "target", "writable"}
-            if itemUnknown:
-                raise ValueError(
-                    f"Unknown binding keys at exec.bindings[{index}]: "
-                    f"{sorted(itemUnknown)}"
-                )
-            source = cls._text(
-                item.get("source"), f"exec.bindings[{index}].source",
-            )
-            target = item.get("target")
-            if target is not None and not isinstance(target, str):
-                raise ValueError(f"exec.bindings[{index}].target must be text or None")
-            writable = item.get("writable")
-            if not isinstance(writable, bool):
-                raise ValueError(f"exec.bindings[{index}].writable must be a boolean")
-            bindings.append(PathBinding(Path(source), target, writable))
-
-        inherit = document.get(names["inherit_environment"])
-        if not isinstance(inherit, list) or any(
-            not isinstance(name, str) or not name for name in inherit
-        ):
-            raise ValueError("exec.inherit_environment must contain variable names")
-
-        return EnvironmentPolicy(
-            mode=cls._text(document.get(names["mode"]), "exec.mode"),
-            backend_executable=cls._text(
-                document.get(names["backend_executable"]),
-                "exec.backend_executable",
-            ),
-            temp_root=Path(cls._text(
-                document.get(names["temp_root"]), "exec.temp_root",
-            )),
-            artifact_directory=Path(cls._text(
-                document.get(names["artifact_directory"]),
-                "exec.artifact_directory",
-            )),
-            workspace_access=cls._text(
-                document.get(names["workspace_access"]),
-                "exec.workspace_access",
-            ),
-            inherit_environment=tuple(inherit),
-            read_only_paths=cls._pathSequence(
-                document.get(names["read_only_paths"]), "exec.read_only_paths",
-            ),
-            writable_paths=cls._pathSequence(
-                document.get(names["writable_paths"]), "exec.writable_paths",
-            ),
-            bindings=tuple(bindings),
-            protected_roots=cls._pathSequence(
-                document.get(names["protected_roots"]), "exec.protected_roots",
-            ),
-            runtime_paths=cls._pathSequence(
-                document.get(names["runtime_paths"]), "exec.runtime_paths",
-            ),
-            network=cls._switch(
-                document.get(names["network"]), "exec.network",
-            ),
-            persist_sessions=cls._switch(
-                document.get(names["persist_sessions"]), "exec.persist_sessions",
-            ),
-            retain_on_failure=cls._switch(
-                document.get(names["retain_on_failure"]), "exec.retain_on_failure",
-            ),
-            inherit_home=cls._switch(
-                document.get(names["inherit_home"], False), "exec.inherit_home",
-            ),
-        )
-
-    @classmethod
-    def _pathSequence(cls, value: object, label: str) -> tuple[Path, ...]:
-        if not isinstance(value, list):
-            raise ValueError(f"{label} must be a list")
-        result: list[Path] = []
-        for item in value:
-            result.append(Path(cls._text(item, label)))
-        return tuple(result)
-
-    @staticmethod
-    def _switch(value: object, label: str) -> bool:
-        if not isinstance(value, bool):
-            raise ValueError(f"{label} must be a boolean")
-        return value

@@ -5,24 +5,39 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from openlibr.agent import Agent, EnvironmentPolicy
+from openlibr.agent import Agent, AgentConfig, EnvironmentPolicy
 
 from ..config import Config
-from .agent import AgentConfiguration
+from .harness import HarnessAssembler
 from .isolation import WorkflowIsolation
 from .protection import WorkflowPolicyAssembler
-from .snapshot import ConfigSnapshot
 from .target import WorkflowTarget
 
 
 class WorkflowAssembly:
-    """Own one frozen Config snapshot for a whole workflow invocation."""
+    """Own the explicit OpenLibr values of one workflow invocation."""
 
-    def __init__(self, config: Config) -> None:
-        self._snapshot = ConfigSnapshot(config)
-        self._configuration = AgentConfiguration(self._snapshot)
-        self._policies = WorkflowPolicyAssembler(self._snapshot)
-        self._isolation = WorkflowIsolation(self._snapshot)
+    def __init__(
+        self, config: Config, agentConfig: AgentConfig,
+    ) -> None:
+        paths = {
+            name: (
+                None if value is None else config.resolvePath(value)
+            )
+            for name, value in config.toDict()["paths"].items()
+        }
+        self._paths = paths
+        self._model = config.model
+        self._agentConfig = agentConfig
+        self._harness = HarnessAssembler(agentConfig)
+        self._policies = WorkflowPolicyAssembler(
+            configFile=config.configFile,
+            statePath=paths.get("state"),
+            logsPath=paths.get("logs"),
+            artifactPath=paths.get("artifacts"),
+            agentConfig=agentConfig,
+        )
+        self._isolation = WorkflowIsolation(resourcePaths=paths)
 
     def prepare(
         self, workDirectory: Path | None = None,
@@ -31,11 +46,13 @@ class WorkflowAssembly:
         libraryRoot: Path | None = None,
     ) -> tuple[WorkflowTarget, EnvironmentPolicy]:
         target = WorkflowTarget(
-            self._snapshot,
+            libraryRoot=(
+                libraryRoot if libraryRoot is not None
+                else self._paths.get("library")
+            ),
             workDirectory=workDirectory,
             materialPaths=materialPaths,
             taskDirectory=taskDirectory,
-            libraryRoot=libraryRoot,
         )
         policy = self._policies.assemble(target)
         self._isolation.verify(target, policy)
@@ -53,7 +70,9 @@ class WorkflowAssembly:
             taskDirectory=taskDirectory,
             libraryRoot=libraryRoot,
         )
-        return self._configuration.create(
-            projectDirectory=target.workDirectory,
-            environmentPolicy=policy,
-        )
+        builder = self._agentConfig.toBuilder()
+        builder.paths.workspace(target.workDirectory)
+        builder.exec.policy(policy)
+        if self._model is not None:
+            builder.model(self._harness.model(self._model))
+        return Agent(builder)

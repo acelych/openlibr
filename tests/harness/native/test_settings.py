@@ -9,7 +9,7 @@ import pytest
 
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, GatewayConfig, ModelConfig
+from openlibr.agent.utils import AgentContext, GatewayConfig, ModelSpec
 
 from .support import nativeConfig
 
@@ -56,7 +56,7 @@ def test_gateway_is_required_but_a_missing_model_fails_the_run(tmp_path):
 @pytest.mark.parametrize("reasoning", ["", "   ", 5, ["high"]])
 def test_invalid_model_reasoning_is_rejected(reasoning):
     with pytest.raises(ValueError, match="Model reasoning"):
-        ModelConfig("native", "test/model", reasoning=reasoning)
+        ModelSpec("native", "test/model", reasoning=reasoning)
 
 
 def test_endpoint_appends_one_completion_path(tmp_path):

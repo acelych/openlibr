@@ -12,12 +12,55 @@ import sys
 import pytest
 import yaml
 
-from openlibr.agent import AgentResult, ProcessExecution, ProcessRunner
+from openlibr.agent import (
+    AgentConfig,
+    AgentConfigBuilder,
+    AgentResult,
+    EnvironmentPolicy,
+    ProcessExecution,
+    ProcessRunner,
+)
+from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
+from openlibr.assembly.harness import AgentGateway, HarnessProducts
 from openlibr import Config
 from openlibr.cli.main import main
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def agentHome(monkeypatch, tmp_path):
+    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+
+
+def writeAgentConfig(
+    tmp_path, *, harness=OpenCodeHarness, executable=None,
+    gateway=None, options=None, environment=None, configFile=None,
+    policy=None,
+):
+    directory = AgentConfig.adapterDirectory()
+    builder = AgentConfigBuilder()
+    builder.paths.workspace(tmp_path / "work")
+    builder.paths.adapter(directory)
+    builder.exec.policy(
+        policy if policy is not None
+        else EnvironmentPolicy(mode="host", inherit_home=True)
+    )
+    builder.harness(harness)
+    if executable is not None:
+        builder.harness.executable(str(executable))
+    if gateway is not None:
+        builder.harness.gateway(AgentGateway.parse(gateway))
+    if configFile is not None:
+        builder.harness.config_file(str(configFile))
+    if options is not None:
+        builder.harness.options = options
+    if environment is not None:
+        builder.harness.environment.update(environment)
+    config = builder.build()
+    config.saveTo(directory)
+    return directory
 
 
 def test_entry_point_initializes_default_user_config(capsys, monkeypatch, tmp_path):
@@ -65,6 +108,24 @@ def test_bad_config_returns_error_without_overwriting(capsys, tmp_path):
     assert path.read_text() == "broken"
 
 
+@pytest.mark.parametrize("legacy", [
+    {"harnesses": {"opencode": {"executable": "opencode"}}},
+    {"paths": {"opencodeDatabase": "sessions/opencode.db"}},
+])
+def test_legacy_agent_config_is_rejected_with_a_migration_hint(
+    capsys, tmp_path, legacy,
+):
+    path = tmp_path / "config.json"
+    original = json.dumps({"paths": {"library": "library"}, **legacy})
+    path.write_text(original)
+    assert main(["--config", str(path), "config"]) == 1
+    error = capsys.readouterr().err
+    assert "Agent-owned" in error
+    assert str(AgentConfig.configPath()) in error
+    assert "not rewritten automatically" in error
+    assert path.read_text() == original
+
+
 @pytest.mark.parametrize("removed", [["--timeout", "5"], ["--require-submission"]])
 def test_chat_rejects_removed_arguments(capsys, tmp_path, removed):
     path = tmp_path / "config.json"
@@ -80,15 +141,25 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
     native.write_text("{}")
     context = tmp_path / "always-on.txt"
     context.write_text("Configured always-on text")
+    (tmp_path / "work").mkdir()
+    (tmp_path / "db").mkdir()
+    writeAgentConfig(
+        tmp_path,
+        executable=sys.executable,
+        configFile=native,
+        options={
+            "agent": "openlibr",
+            "promptMode": "append",
+            "database": str((tmp_path / "db" / "history.db").resolve()),
+        },
+        environment={"OPENCODE_DISABLE_PROJECT_CONFIG": "true"},
+    )
     config = Config.load(tmp_path / "config.json")
     config.update({
-        "paths": {"opencodeConfig": "native.jsonc", "workDirectory": "work", "opencodeDatabase": "db/history.db", "alwaysOn": "always-on.txt"},
-        "environment": {"opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}},
-        "harnesses": {"opencode": {"model": "custom/model"}},
-        "executionEnvironment": {"mode": "host"},
+        "model": "custom/model",
+        "paths": {"workDirectory": "work", "alwaysOn": "always-on.txt"},
     })
     config.save()
-    (tmp_path / "work").mkdir()
     seen = {}
 
     def start(self, command, **kwargs):
@@ -137,10 +208,16 @@ def test_chat_consumes_shared_configuration_without_repeating_cli_settings(capsy
 def test_chat_prompt_mode_replace_targets_agent_base_prompt(capsys, tmp_path, monkeypatch):
     native = tmp_path / "native.jsonc"
     native.write_text("{}")
-    config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"opencodeConfig": "native.jsonc", "workDirectory": "work"}, "executionEnvironment": {"mode": "host"}})
-    config.save()
     (tmp_path / "work").mkdir()
+    writeAgentConfig(
+        tmp_path,
+        executable=sys.executable,
+        configFile=native,
+        options={"agent": "openlibr", "promptMode": "append"},
+    )
+    config = Config.load(tmp_path / "config.json")
+    config.update({"paths": {"workDirectory": "work"}})
+    config.save()
     seen = {}
 
     def start(self, command, **kwargs):
@@ -310,6 +387,11 @@ def test_chat_initialization_error_closes_its_run(tmp_path, monkeypatch, capsys)
 def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, capsys, status, outcome):
     from openlibr.workflows.runner import WorkflowResult
 
+    writeAgentConfig(
+        tmp_path,
+        executable=sys.executable,
+        policy=EnvironmentPolicy(mode="sandbox", inherit_home=False),
+    )
     config = Config.load(tmp_path / "config.json")
     monkeypatch.setattr(
         "openlibr.cli.main.WorkflowInvocation.runAdd",
@@ -406,21 +488,23 @@ def test_chat_native_uses_configured_http_endpoint_and_yaml_output(
     try:
         work = tmp_path / "native-work"
         work.mkdir()
+        writeAgentConfig(
+            tmp_path,
+            harness=NativeHarness,
+            gateway={
+                "base_url": f"http://127.0.0.1:{server.server_port}",
+            },
+            options={"allowedTools": []},
+        )
         config = Config.load(tmp_path / "config.json")
         config.update({
+            "model": "stub/model",
             "paths": {"workDirectory": str(work)},
-            "harnesses": {"native": {
-                "model": "stub/model",
-                "gateway": {
-                    "base_url": f"http://127.0.0.1:{server.server_port}",
-                },
-            }},
-            "executionEnvironment": {"mode": "host"},
         })
         config.save()
         assert main([
             "--config", str(config.configFile),
-            "chat", "--harness", "native", "--message", "hello",
+            "chat", "--message", "hello",
         ]) == 0
         output = yaml.safe_load(capsys.readouterr().out)
         assert output["status"] == "succeeded"

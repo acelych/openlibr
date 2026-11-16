@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .agent.utils.config import AgentConfig
+
 
 _REVISION_UNSET = object()
 
@@ -29,41 +31,25 @@ class Config:
         self._values = self._validate(self._merge(self.defaults(), values))
 
     @staticmethod
+    def _agentConfigFile() -> Path:
+        """Resolve the Agent configuration hint through its single owner."""
+        return AgentConfig.configPath()
+
+    @staticmethod
     def defaults() -> dict:
         """Return independent defaults, also written in full on first startup."""
         return {
-            "defaultHarness": "opencode",
+            "model": None,
             "paths": {
                 "library": "library",
                 "workDirectory": None,
                 "alwaysOn": None,
-                "opencodeAlwaysOn": None,
-                "opencodeConfig": None,
-                "opencodeDatabase": "sessions/opencode.db",
                 "temporary": "tmp",
                 "artifacts": "artifacts",
                 "logs": "logs",
                 "state": "state.json",
             },
             "logging": {"level": "INFO"},
-            "environment": {"common": {}, "opencode": {"OPENCODE_DISABLE_PROJECT_CONFIG": "true"}},
-            "executionEnvironment": {
-                "mode": "sandbox", "backendExecutable": "bwrap",
-                "workspaceAccess": "read-only",
-                "inheritEnvironment": ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"],
-                "readOnlyPaths": [], "writablePaths": [], "bindings": [],
-                "runtimePaths": ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl/certs", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime"],
-                "network": True, "persistSessions": True, "retainOnFailure": False,
-            },
-            "harnesses": {
-                "opencode": {
-                    "executable": "opencode",
-                    "model": None,
-                    "agent": "openlibr",
-                    "promptMode": "append",
-                    "permissions": None,
-                },
-            },
         }
 
     @classmethod
@@ -98,7 +84,7 @@ class Config:
         """Hold a nonblocking exclusive lock beside one configuration path."""
         path = Path(configFile).expanduser()
         lockFile = path.with_name(f".{path.name}.lock")
-        lockFile.parent.mkdir(parents=True, exist_ok=True)
+        lockFile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(lockFile, flags, 0o600)
         try:
@@ -124,8 +110,9 @@ class Config:
         return self._configFile.parent
 
     @property
-    def defaultHarness(self) -> str:
-        return self._values["defaultHarness"]
+    def model(self) -> str | None:
+        """Return the OpenLibr-owned default model selector, if any."""
+        return self._values["model"]
 
     def toDict(self) -> dict:
         return deepcopy(self._values)
@@ -148,21 +135,6 @@ class Config:
             raise ValueError(f"Resource path is not configured: paths.{name}")
         path.mkdir(parents=True, exist_ok=True)
         return path
-
-    def getEnvironment(self, scope: str = "common") -> dict[str, str]:
-        """Return configured overrides, without modifying os.environ."""
-        scopes = self._values["environment"]
-        common = scopes.get("common", {})
-        return {**common, **scopes.get(scope, {})}
-
-    def getHarnessSettings(self, name: str | None = None) -> dict:
-        name = name if name is not None else self.defaultHarness
-        if name not in self._values["harnesses"]:
-            raise KeyError(f"Unknown harness: {name}")
-        return deepcopy(self._values["harnesses"][name])
-
-    def getExecutionEnvironment(self) -> dict:
-        return deepcopy(self._values["executionEnvironment"])
 
     def getLoggingSettings(self) -> dict:
         return deepcopy(self._values["logging"])
@@ -260,14 +232,41 @@ class Config:
 
     @staticmethod
     def _validate(values: dict) -> dict:
-        allowed = {"defaultHarness", "paths", "environment", "harnesses", "executionEnvironment", "logging"}
+        allowed = {"model", "paths", "logging"}
+        removed = set(values) & {
+            "defaultHarness", "harnesses", "environment", "executionEnvironment",
+        }
+        if removed:
+            raise ValueError(
+                "Agent-owned configuration sections are no longer stored in "
+                f"{sorted(removed)}; move harness, exec and environment settings "
+                f"to {Config._agentConfigFile()}, keep business paths, logging "
+                "and the default model here, then retry. The original file is "
+                "not rewritten automatically"
+            )
         if set(values) != allowed:
             raise ValueError(f"unknown or missing configuration sections: {set(values) ^ allowed}")
         # Reject non-JSON objects and non-finite numbers, including update() input.
         json.dumps(values, allow_nan=False)
-        for section in ("paths", "environment", "harnesses", "executionEnvironment", "logging"):
+        for section in ("paths", "logging"):
             if not isinstance(values[section], dict):
                 raise ValueError(f"{section} must be an object")
+        removedPaths = set(values["paths"]) & {
+            "opencodeConfig", "opencodeDatabase", "opencodeAlwaysOn",
+        }
+        if removedPaths:
+            raise ValueError(
+                "Agent-owned resource paths are no longer stored in "
+                f"paths {sorted(removedPaths)}; move them to "
+                f"{Config._agentConfigFile()} as harness config_file or "
+                "options, then retry. The original file is not rewritten "
+                "automatically"
+            )
+        model = values["model"]
+        if model is not None and (
+            not isinstance(model, str) or not model.strip() or "\0" in model
+        ):
+            raise ValueError("model must be a nonempty selector string or null")
         settings = values["logging"]
         if set(settings) != {"level"} or settings["level"] not in (
             "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL",
@@ -278,23 +277,4 @@ class Config:
                 raise ValueError("paths keys must name resources, not configuration location")
             if path is not None and (not isinstance(path, str) or not path or "\0" in path):
                 raise ValueError(f"paths.{name} must be a nonempty path string or null")
-        for scope, environment in values["environment"].items():
-            if not isinstance(scope, str) or not scope or not isinstance(environment, dict):
-                raise ValueError("environment scopes must be named objects")
-            for name, value in environment.items():
-                if (
-                    not isinstance(name, str) or not name or "=" in name or "\0" in name
-                    or not isinstance(value, str) or "\0" in value
-                ):
-                    raise ValueError(f"environment.{scope} must map variable names to strings")
-        for name, settings in values["harnesses"].items():
-            if not isinstance(name, str) or not name or not isinstance(settings, dict):
-                raise ValueError("harnesses must map names to settings objects")
-            if name == "opencode" and "timeout" in settings:
-                raise ValueError(
-                    "harnesses.opencode.timeout has been removed; remove the timeout field"
-                )
-        selected = values["defaultHarness"]
-        if not isinstance(selected, str) or not selected or selected not in values["harnesses"]:
-            raise ValueError("defaultHarness must name a configured harness")
         return values

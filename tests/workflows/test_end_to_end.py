@@ -1,5 +1,6 @@
 """End-to-end workflow through main, loopback CLI, controller and storage."""
 
+from dataclasses import replace
 from pathlib import Path
 import json
 import os
@@ -13,9 +14,10 @@ import yaml
 
 from openlibr import Config
 from openlibr.agent import (
-    AgentConfig, AgentContext, AgentResult, HarnessConfig, ModelConfig,
-    PathConfig,
+    AgentConfig, AgentConfigBuilder, AgentContext, AgentResult,
+    EnvironmentPolicy, HarnessConfig, ModelSpec, PathBinding, PathConfig,
 )
+from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.assembly.harness import HarnessProducts
 from openlibr.pipeline import environmentPolicyFromConfig
 from openlibr.cli.main import main
@@ -30,6 +32,34 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture(autouse=True)
+def agentHome(monkeypatch, tmp_path):
+    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+
+
+def writeAgentConfig(
+    tmp_path, *, policy=None, harness=OpenCodeHarness, executable=None,
+    config_file=None, options=None,
+):
+    directory = AgentConfig.adapterDirectory()
+    builder = AgentConfigBuilder()
+    builder.paths.workspace(tmp_path)
+    builder.paths.adapter(directory)
+    builder.exec.policy(
+        policy if policy is not None
+        else EnvironmentPolicy(mode="sandbox", inherit_home=False)
+    )
+    builder.harness(harness)
+    if executable is not None:
+        builder.harness.executable(str(executable))
+    if config_file is not None:
+        builder.harness.config_file(config_file)
+    if options:
+        builder.harness.options = options
+    builder.build().saveTo(directory)
+    return directory
+
+
 def configForPolicy(policy, workspace=None, harness="opencode", model=None, options=None):
     """Build the AgentConfig an ExecutionEnvironment needs around a policy."""
     base = Path(policy.temp_root).parent
@@ -37,7 +67,7 @@ def configForPolicy(policy, workspace=None, harness="opencode", model=None, opti
     selected = None
     if model is not None:
         provider, name = model.split("/", 1) if "/" in model else (harness, model)
-        selected = ModelConfig(provider, name)
+        selected = ModelSpec(provider, name)
     return AgentConfig(
         PathConfig(work, base / "adapter"),
         {},
@@ -139,10 +169,11 @@ class CliDrivingAgent:
         raise AssertionError(f"Unexpected action: {action}")
 
 
-def configured(tmp_path):
+def configured(tmp_path, **agent):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}, "executionEnvironment": {"mode": "sandbox"}})
+    config.update({"paths": {"library": "library"}})
     config.save()
+    writeAgentConfig(tmp_path, **agent)
     return config
 
 
@@ -168,13 +199,13 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
     agents = []
     shared = {"factualId": None}
 
-    def build(*args, **kwargs):
-        policies.append(kwargs["environmentPolicy"])
+    def build(builder, *args, **kwargs):
+        policies.append(builder.exec.policy())
         created = CliDrivingAgent(tmp_path / "work", shared=shared)
         agents.append(created)
         return created
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", build)
 
     assert main(["--config", str(config.configFile), "add", "raw material", *paths]) == 0
     added = yaml.safe_load(capsys.readouterr().out)
@@ -253,26 +284,48 @@ def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, 
     def must_not_build(*args, **kwargs):
         raise AssertionError("Agent must not be built when a material overlaps the library")
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", must_not_build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
     assert main(["--config", str(config.configFile), operation, "raw", str(tmp_path)]) == 1
     assert "must not overlap the knowledge library" in capsys.readouterr().err
     assert main(["--config", str(config.configFile), operation, "raw", str(inside)]) == 1
     assert "must not overlap the knowledge library" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("section", [
-    {"executionEnvironment": {"readOnlyPaths": ["library"]}},
-    {"executionEnvironment": {"writablePaths": ["library"]}},
-    {"executionEnvironment": {"bindings": [{"source": "library"}]}},
-    {"executionEnvironment": {"runtimePaths": ["."]}},
-    {"paths": {"state": "library/state.json"}},
-    {"paths": {"opencodeDatabase": "library/sessions.db"}},
-    {"paths": {"temporary": "library/tmp"}},
-    {"paths": {"artifacts": "library/artifacts"}},
+@pytest.mark.parametrize("resource", [
+    "read-only", "writable", "binding", "runtime",
+    "state", "temporary", "artifacts",
 ])
-def test_workflow_rejects_mounts_or_resource_paths_overlapping_the_library(tmp_path, section):
+def test_workflow_rejects_mounts_or_resource_paths_overlapping_the_library(
+    tmp_path, resource,
+):
     config = configured(tmp_path)
-    config.update(section)
+    library = config.getPath("library")
+    if resource == "read-only":
+        writeAgentConfig(tmp_path, policy=replace(
+            EnvironmentPolicy(mode="sandbox", inherit_home=False),
+            read_only_paths=(library,),
+        ))
+    elif resource == "writable":
+        writeAgentConfig(tmp_path, policy=replace(
+            EnvironmentPolicy(mode="sandbox", inherit_home=False),
+            writable_paths=(library,),
+        ))
+    elif resource == "binding":
+        writeAgentConfig(tmp_path, policy=replace(
+            EnvironmentPolicy(mode="sandbox", inherit_home=False),
+            bindings=(PathBinding(library),),
+        ))
+    elif resource == "runtime":
+        writeAgentConfig(tmp_path, policy=replace(
+            EnvironmentPolicy(mode="sandbox", inherit_home=False),
+            runtime_paths=(tmp_path,),
+        ))
+    elif resource == "state":
+        config.update({"paths": {"state": "library/state.json"}})
+    elif resource == "temporary":
+        config.update({"paths": {"temporary": "library/tmp"}})
+    else:
+        config.update({"paths": {"artifacts": "library/artifacts"}})
     with pytest.raises(ValueError, match="must not overlap the knowledge library"):
         runAdd(config, WorkflowRequest("add", text="raw"), None)
 
@@ -298,10 +351,12 @@ def test_workflow_preflight_rejects_temporary_before_creating_it(tmp_path, libra
 
 def test_workflow_rejects_binding_targets_that_cover_the_library(tmp_path):
     config = configured(tmp_path)
-    (tmp_path / "outside").mkdir()
-    config.update({"executionEnvironment": {"bindings": [{
-        "source": "outside", "target": str(config.getPath("library")),
-    }]}})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    writeAgentConfig(tmp_path, policy=replace(
+        EnvironmentPolicy(mode="sandbox", inherit_home=False),
+        bindings=(PathBinding(outside, str(config.getPath("library"))),),
+    ))
     with pytest.raises(ValueError, match="binding target must not overlap"):
         runAdd(config, WorkflowRequest("add", text="raw"), None)
 
@@ -313,42 +368,48 @@ def test_workflow_rejects_binding_targets_that_cover_the_library(tmp_path):
 ])
 def test_workflow_rejects_binding_targets_exec_does_not_allow(tmp_path, target, message):
     config = configured(tmp_path)
-    (tmp_path / "outside").mkdir()
-    config.update({"executionEnvironment": {"bindings": [{
-        "source": "outside", "target": target,
-    }]}})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    writeAgentConfig(tmp_path, policy=replace(
+        EnvironmentPolicy(mode="sandbox", inherit_home=False),
+        bindings=(PathBinding(outside, target),),
+    ))
     with pytest.raises(ValueError, match=message):
         runAdd(config, WorkflowRequest("add", text="raw"), None)
 
 
-@pytest.mark.parametrize("section", [
-    {"executionEnvironment": {"writablePaths": ["materials/writable"]}},
-    {"executionEnvironment": {"bindings": [{
-        "source": "materials/writable", "writable": True,
-    }]}},
-])
-def test_workflow_rejects_writable_resources_overlapping_material(tmp_path, section):
+@pytest.mark.parametrize("kind", ["writable", "binding"])
+def test_workflow_rejects_writable_resources_overlapping_material(tmp_path, kind):
     config = configured(tmp_path)
     materials = tmp_path / "materials"
     materials.mkdir()
-    config.update(section)
+    writable = materials / "writable"
+    policy = EnvironmentPolicy(mode="sandbox", inherit_home=False)
+    if kind == "writable":
+        policy = replace(policy, writable_paths=(writable,))
+    else:
+        policy = replace(policy, bindings=(PathBinding(writable, writable=True),))
+    writeAgentConfig(tmp_path, policy=policy)
     with pytest.raises(ValueError, match="must not overlap material directory"):
         runAdd(
             config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
         )
 
 
-def test_workflow_rejects_temporary_directory_inside_material(tmp_path):
+def test_workflow_rejects_temporary_directory_inside_material(tmp_path, capsys):
     config = configured(tmp_path)
     materials = tmp_path / "materials"
     materials.mkdir()
-    config.update({"paths": {"temporary": "materials/tmp"}})
-    with pytest.raises(
-        ValueError, match="Temporary directory must not be inside material directory",
-    ):
-        runAdd(
-            config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
-        )
+    writeAgentConfig(tmp_path, policy=replace(
+        EnvironmentPolicy(mode="sandbox", inherit_home=False),
+        temp_root=materials / "tmp",
+    ))
+    assert main([
+        "--config", str(config.configFile), "add", "raw", str(materials),
+    ]) == 1
+    assert "Temporary directory must not be inside material directory" in (
+        capsys.readouterr().err
+    )
     assert not (materials / "tmp").exists()
 
 
@@ -366,7 +427,7 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
             return AgentResult("failed")
 
     monkeypatch.setattr(
-        "openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: StoppedAgent(),
+        "openlibr.assembly.workflow.Agent", lambda *args, **kwargs: StoppedAgent(),
     )
     result = runAdd(
         config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
@@ -399,14 +460,15 @@ def test_cli_rejects_run_record_paths_inside_library_without_pollution(
 
 
 def test_workflow_rejects_host_mode_instead_of_pretending_to_isolate(tmp_path, monkeypatch, capsys):
-    config = configured(tmp_path)
-    config.update({"executionEnvironment": {"mode": "host"}})
-    config.save()
+    config = configured(
+        tmp_path,
+        policy=EnvironmentPolicy(mode="host", inherit_home=True),
+    )
 
     def must_not_build(*args, **kwargs):
         raise AssertionError("Host mode must be rejected before building an agent")
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", must_not_build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
     assert "requires sandbox mode" in capsys.readouterr().err
 
@@ -418,7 +480,7 @@ def test_startup_carries_input_materials_and_readable_directory_index(tmp_path, 
     (materials / "run.log").write_text("observed output", encoding="utf-8")
     (materials / "data").mkdir()
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
 
     assert main([
         "--config", str(config.configFile), "add", "caller supplied wording", str(materials),
@@ -494,7 +556,7 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
 def test_run_log_tracks_consumed_tasks_without_payloads(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
@@ -650,12 +712,12 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         )
         return execution.stdout.strip()
 
-    def fakeCreateAgent(configArg, *args, projectDirectory=None, environmentPolicy=None, **kwargs):
-        captured["policy"] = environmentPolicy
-        captured["work"] = projectDirectory
+    def fakeCreateAgent(builder, *args, **kwargs):
+        captured["policy"] = builder.exec.policy()
+        captured["work"] = builder.paths.workspace()
         return SandboxCliAgent()
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", fakeCreateAgent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", fakeCreateAgent)
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 0
     answer = yaml.safe_load(capsys.readouterr().out)
     assert answer == {
@@ -675,80 +737,105 @@ def test_workflow_marks_host_resources_as_protected_execution_roots(tmp_path, mo
         def run(self, context, message):
             return AgentResult("failed")
 
-    def fakeCreateAgent(configArg, *args, projectDirectory=None, environmentPolicy=None, **kwargs):
-        captured["policy"] = environmentPolicy
+    def fakeCreateAgent(builder, *args, **kwargs):
+        captured["policy"] = builder.exec.policy()
         return FailedAgent()
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", fakeCreateAgent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", fakeCreateAgent)
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
     assert {
         config.getPath("library").resolve(),
         config.configFile.resolve(),
-        (config.configDirectory / "agent").resolve(),
         config.getPath("state").resolve(),
         config.getPath("logs").resolve(),
         config.getPath("artifacts").resolve(),
-        config.getPath("opencodeDatabase").resolve(),
+        AgentConfig.adapterDirectory(),
     } <= set(captured["policy"].protected_roots)
 
 
-@pytest.mark.parametrize("case", ["state-parent", "env-db", "env-config", "always-on", "executable"])
-def test_effective_opencode_requirements_cannot_escape_a_protected_root(tmp_path, case):
-    from dataclasses import replace
-
-    from openlibr.agent import EnvironmentUnavailable
-    from openlibr.assembly.harness import HarnessAssembler, HarnessOverrides
-    from openlibr.assembly.snapshot import ConfigSnapshot
-    from openlibr.pipeline import createAgent
+@pytest.mark.parametrize("case", ["database", "config", "always-on", "executable"])
+def test_agent_owned_opencode_resources_cannot_escape_a_protected_root(
+    tmp_path, case,
+):
+    from openlibr.agent import (
+        EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment,
+    )
+    from openlibr.assembly.protection import ProtectedResources
 
     config = Config.load(tmp_path / "config.json")
-    config.update({
-        "paths": {"library": "sessions/library"},
-        "executionEnvironment": {"mode": "sandbox"},
-        "harnesses": {"opencode": {"executable": sys.executable}},
-    })
+    config.update({"paths": {"library": "sessions/library"}})
+    config.save()
     library = config.getPath("library")
-    library.mkdir(parents=True, exist_ok=True)
-    expected = {"database": str((tmp_path / "sessions" / "opencode.db").resolve())}
-    if case == "env-db":
-        config.update({"environment": {"opencode": {"OPENCODE_DB": "sessions/custom.db"}}})
-        expected = {"database": str((tmp_path / "sessions" / "custom.db").resolve())}
-    elif case == "env-config":
-        native = library / "native.jsonc"
-        native.write_text("{}")
-        config.update({"environment": {"opencode": {"OPENCODE_CONFIG": str(native)}}})
-        expected = {"config_file": str(native.resolve())}
+    library.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    options = {}
+    config_file = None
+    executable = None
+    statePaths = {}
+    readOnlyPaths = ()
+    if case == "database":
+        database = library / "opencode.db"
+        options["database"] = str(database)
+        statePaths["database"] = database
+    elif case == "config":
+        config_file = library / "native.jsonc"
+        config_file.write_text("{}")
+        readOnlyPaths = (config_file,)
     elif case == "always-on":
-        config.update({"paths": {"opencodeAlwaysOn": "sessions/library/AGENTS.md"}})
-        expected = {"alwaysOnFile": str((library / "AGENTS.md").resolve())}
-    elif case == "executable":
+        alwaysOn = library / "AGENTS.md"
+        alwaysOn.write_text("")
+        options["alwaysOnFile"] = str(alwaysOn)
+        statePaths["alwaysOn"] = alwaysOn
+    else:
         executable = library / "bin" / "opencode"
         executable.parent.mkdir(parents=True)
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
-        config.update({"harnesses": {"opencode": {"executable": str(executable)}}})
-        expected = {"executable": str(executable)}
-    work = tmp_path / "work"
-    work.mkdir()
-    harness = HarnessAssembler(ConfigSnapshot(config)).assemble(
-        "opencode", HarnessOverrides({"model": "fake/model"}),
-    ).config
-    for name, value in expected.items():
-        if name == "config_file":
-            assert harness.config_file == Path(value)
-        elif name == "executable":
-            assert harness.executable == value
-        else:
-            assert harness.options[name] == value
-    policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
+
+    directory = writeAgentConfig(
+        tmp_path, executable=executable, config_file=config_file, options=options,
+    )
+    stored = AgentConfig.loadFrom(
+        directory, implementations=HarnessProducts.mapping(),
+    )
+    assert stored.exec.mode == "sandbox"
+    if config_file is not None:
+        assert stored.harness.config_file == config_file.resolve()
+    if executable is not None:
+        assert stored.harness.executable == str(executable)
+    for name, value in options.items():
+        assert stored.harness.options[name] == value
+
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            AgentConfig.adapterDirectory(),
+            implementations=HarnessProducts.mapping(),
+        ),
+    ).roots(library)
+    policy = replace(
+        environmentPolicyFromConfig(config), protected_roots=roots,
+        workspace_access="read-only",
+    )
+    requirements = EnvironmentRequirements(
+        workDirectory=work,
+        executable=executable if executable is not None else sys.executable,
+        readOnlyPaths=readOnlyPaths,
+        statePaths=statePaths,
+    )
     try:
-        with pytest.raises(ValueError, match="protected root"):
-            createAgent(
-                config, projectDirectory=work, overrides={"model": "fake/model"},
-                environmentPolicy=policy,
-            )
+        manager = ExecutionEnvironment(
+            configForPolicy(policy, workspace=work), requirements,
+        )
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
+    with pytest.raises(ValueError, match="protected root"):
+        with manager.open():
+            pass
 
 
 def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
@@ -870,8 +957,7 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
         ExecutionEnvironment,
     )
 
-    config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}, "executionEnvironment": {"mode": "sandbox"}})
+    config = configured(tmp_path)
     library = config.getPath("library")
     policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
     work = tmp_path / "work"
@@ -879,7 +965,6 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
     try:
         manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
-            statePaths={"database": config.getPath("opencodeDatabase")},
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
@@ -1028,7 +1113,7 @@ def _gitStatus(root):
 def test_successful_add_commits_exactly_one_library_version(tmp_path, monkeypatch, capsys):
     config = configured(tmp_path)
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
 
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
@@ -1056,7 +1141,7 @@ def test_finalization_publishes_each_phase_before_its_action(tmp_path, monkeypat
 
     config = configured(tmp_path)
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
     observed = {}
 
     def capture(phase):
@@ -1113,7 +1198,7 @@ def test_finalization_publish_failure_blocks_the_guarded_action(tmp_path, monkey
 
     config = configured(tmp_path)
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
 
     realPublish = RunLog.publish
     def failCommitting(self, status, **kwargs):
@@ -1149,7 +1234,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
 ):
     config = configured(tmp_path)
     failing = CliDrivingAgent(tmp_path / "work", failAtFirstCompletion=True)
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: failing)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
     state = json.loads(config.getPath("state").read_text())
@@ -1159,7 +1244,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     assert checkpoint["controller"]["stateEndConfirmed"] is False
 
     retry = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: retry)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: retry)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert retry.calls >= 1
@@ -1182,7 +1267,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
 
     config = configured(tmp_path)
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
     real = KnowledgeLibrary.finalizeIteration
     failed = {"once": False}
     observedRetry = {}
@@ -1232,7 +1317,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(
             }
         return realSetCheckpoint(self, checkpoint, **kwargs)
     monkeypatch.setattr(RunLog, "setCheckpoint", captureMarker)
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", must_not_build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert observedRetry["committing"] == {
@@ -1258,7 +1343,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
 
     config = configured(tmp_path)
     agent = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
 
     def crashAfterCommit(self, marker):
         raise OSError("simulated crash after commit")
@@ -1282,7 +1367,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
     def must_not_build(*args, **kwargs):
         raise AssertionError("committed retry must not run business work")
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", must_not_build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert _commitCount(library) == 1
@@ -1294,7 +1379,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
 ):
     config = configured(tmp_path)
     failing = CliDrivingAgent(tmp_path / "work", failAtFirstCompletion=True)
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: failing)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
     state = config.getPath("state")
@@ -1303,7 +1388,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
     def must_not_build(*args, **kwargs):
         raise AssertionError("conflicting request must not start an Agent")
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", must_not_build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 1
     assert "unfinished workflow checkpoint" in capsys.readouterr().err
     assert state.read_bytes() == before
@@ -1371,7 +1456,7 @@ def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(
     assert _commitCount(library.root) == 1
 
     agent = NoChangeMergeAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
     assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
     assert _commitCount(library.root) == 1
@@ -1413,7 +1498,7 @@ def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path,
 
     monkeypatch.setattr(KnowledgeLibrary, "lock", competingCommitBeforeLock)
     agent = NoChangeMergeAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
     assert main(["--config", str(config.configFile), "add", "--merge", "factual-1"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["status"] == "succeeded"
     assert _commitCount(library.root) == 2
@@ -1424,6 +1509,10 @@ def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path,
     assert ids == {"factual-1", "factual-2"}
 
 
+def _host_database(tmp_path):
+    return tmp_path / "sessions" / "opencode.db"
+
+
 def _split_host_resources(tmp_path):
     config = Config.load(tmp_path / "host" / "config.json")
     config.update({
@@ -1431,11 +1520,10 @@ def _split_host_resources(tmp_path):
             "library": "../knowledge",
             "state": "../state.json",
             "logs": "../logs",
-            "opencodeDatabase": "../sessions/opencode.db",
         },
-        "executionEnvironment": {"mode": "sandbox"},
     })
     config.save()
+    writeAgentConfig(tmp_path, options={"database": str(_host_database(tmp_path))})
     return config
 
 
@@ -1451,7 +1539,9 @@ def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, 
     elif resource == "logs":
         config.update({"paths": {"logs": str(material / "logs")}})
     elif resource == "database":
-        config.update({"paths": {"opencodeDatabase": str(material / "session.db")}})
+        writeAgentConfig(
+            tmp_path, options={"database": str(material / "session.db")},
+        )
     else:
         material = config.configFile.parent
     with pytest.raises(ValueError, match="protected resource"):
@@ -1464,7 +1554,6 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
     from dataclasses import replace
 
     from openlibr.assembly.protection import ProtectedResources
-    from openlibr.assembly.snapshot import ConfigSnapshot
     from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
@@ -1472,7 +1561,16 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
 
     config = _split_host_resources(tmp_path)
     library = config.getPath("library")
-    roots = ProtectedResources(ConfigSnapshot(config)).roots(library)
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            AgentConfig.adapterDirectory(),
+            implementations=HarnessProducts.mapping(),
+        ),
+    ).roots(library)
     policy = replace(
         environmentPolicyFromConfig(config), protected_roots=roots,
         workspace_access="read-only",
@@ -1482,7 +1580,7 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
     try:
         manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
-            statePaths={"database": config.getPath("opencodeDatabase")},
+            statePaths={"database": _host_database(tmp_path)},
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
@@ -1496,7 +1594,6 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
     from dataclasses import replace
 
     from openlibr.assembly.protection import ProtectedResources
-    from openlibr.assembly.snapshot import ConfigSnapshot
     from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
@@ -1512,7 +1609,16 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
         else:
             path.write_text("{}", encoding="utf-8")
     library = config.getPath("library")
-    roots = ProtectedResources(ConfigSnapshot(config)).roots(library)
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            AgentConfig.adapterDirectory(),
+            implementations=HarnessProducts.mapping(),
+        ),
+    ).roots(library)
     work = tmp_path / "work"
     work.mkdir()
     policy = replace(
@@ -1523,7 +1629,7 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
         manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
-            statePaths={"database": config.getPath("opencodeDatabase")},
+            statePaths={"database": _host_database(tmp_path)},
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
@@ -1560,7 +1666,7 @@ def test_cli_rejects_symlinked_material_without_reading_it(tmp_path, monkeypatch
     def must_not_build(*args, **kwargs):
         raise AssertionError("symlinked material must be rejected before the Agent starts")
 
-    monkeypatch.setattr("openlibr.assembly.agent.AgentConfiguration.create", must_not_build)
+    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
     assert main([
         "--config", str(config.configFile), "add", "raw", str(linked),
     ]) == 1
@@ -1572,7 +1678,6 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     from dataclasses import replace
 
     from openlibr.assembly.protection import ProtectedResources
-    from openlibr.assembly.snapshot import ConfigSnapshot
     from openlibr.agent import (
         EnvironmentPolicy, EnvironmentRequirements, EnvironmentUnavailable,
         ExecutionEnvironment,
@@ -1581,8 +1686,20 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     config = _split_host_resources(tmp_path)
     native = tmp_path / "native.jsonc"
     native.write_text("{}", encoding="utf-8")
-    config.update({"paths": {"opencodeConfig": str(native)}})
-    roots = ProtectedResources(ConfigSnapshot(config)).roots(
+    writeAgentConfig(
+        tmp_path, config_file=native,
+        options={"database": str(_host_database(tmp_path))},
+    )
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            AgentConfig.adapterDirectory(),
+            implementations=HarnessProducts.mapping(),
+        ),
+    ).roots(
         config.getPath("library"),
     )
     policy = replace(
@@ -1595,7 +1712,7 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
         manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(native,),
-            statePaths={"database": config.getPath("opencodeDatabase")},
+            statePaths={"database": _host_database(tmp_path)},
         ))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
@@ -1605,7 +1722,7 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     parentManager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
         workDirectory=work, executable=sys.executable,
         readOnlyPaths=(native.parent,),
-        statePaths={"database": config.getPath("opencodeDatabase")},
+        statePaths={"database": _host_database(tmp_path)},
     ))
     with pytest.raises(ValueError, match="Declared resource"):
         with parentManager.open():
