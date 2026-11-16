@@ -10,18 +10,18 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.configuration import (
-    AgentConfig,
-    HarnessConfigBuilder,
-    ModelConfig,
-)
+from ...utils.configuration import AgentConfig, ModelConfig
 from ...utils.context import ToolCall
 from .model import NativeProtocol
 from .tools import NativeTools
+
+if TYPE_CHECKING:
+    from ...configuration import AgentConfigBuilder
 
 
 class NativeHarness(Harness):
@@ -85,11 +85,10 @@ class NativeHarness(Harness):
         cls.validateConfig({**cls._readConfigFile(configFile), **options})
 
     @classmethod
-    def assembleConfig(
-        cls, cfg: HarnessConfigBuilder, *,
-        environment=None, paths=None, configDirectory=None, settings=None,
-    ) -> None:
-        return None
+    def default(cls, cfg: "AgentConfigBuilder") -> None:
+        options = cfg.harness.options
+        options.setdefault("requestTimeout", 60)
+        options.setdefault("allowedTools", [])
 
     @classmethod
     def parseModel(cls, value: object) -> ModelConfig:
@@ -195,12 +194,22 @@ class NativeHarness(Harness):
             )
         return value
 
+    @classmethod
+    def _validateFixedConfig(cls, config: AgentConfig) -> None:
+        if config.harness.gateway is None:
+            raise ValueError("Native harness requires a gateway")
+        transport = cls.transportPath()
+        if not transport.is_file():
+            raise FileNotFoundError(
+                f"Native HTTP transport resource is missing: {transport}"
+            )
+
     def __init__(self, config) -> None:
         if isinstance(config, AgentConfig):
             group = config.harness
             if group.executable is not None:
                 self._executable = self._resolveExecutable(
-                    str(group.executable)
+                    self._configuredExecutable(config)
                 )
                 self._pythonResourcePaths = self._buildPythonResources(
                     self._executable,
@@ -215,9 +224,6 @@ class NativeHarness(Harness):
         group = config.harness
         options = {**self._configOptions, **group.options}
         gateway = group.gateway
-        if gateway is None:
-            raise ValueError("Native harness requires a gateway")
-        self.validateConfig(options)
         self._baseUrl = gateway.base_url.rstrip("/")
         self._endpoint = self._baseUrl + "/chat/completions"
         self._apiKeyEnv = gateway.api_key_env
@@ -226,12 +232,6 @@ class NativeHarness(Harness):
         )
         self._allowedTools = self._toolValue(options.get("allowedTools"))
         self._toolDefinitions = NativeTools.definitions(self._allowedTools)
-        self.validateExecutionPolicy(config.exec)
-        transport = self.transportPath()
-        if not transport.is_file():
-            raise FileNotFoundError(
-                f"Native HTTP transport resource is missing: {transport}"
-            )
 
     @staticmethod
     def _lexicalPath(value: object) -> Path:

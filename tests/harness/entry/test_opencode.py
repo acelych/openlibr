@@ -7,11 +7,12 @@ from threading import Event, Thread
 
 import pytest
 
+from openlibr.agent.configuration import AgentConfigBuilder
 from openlibr.agent.exec import EnvironmentPolicy, ProcessExecution
+from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.agent.utils import (
     AgentConfig,
-    AgentConfigBuilder,
     AgentContext,
     GatewayConfig,
     HarnessConfig,
@@ -21,6 +22,41 @@ from openlibr.agent.utils import (
 
 
 pytestmark = pytest.mark.integration
+
+
+def test_prepared_null_file_survives_to_builder_and_repeated_prepare(
+    tmp_path, monkeypatch,
+):
+    product = tmp_path / "ambient" / "opencode"
+    product.mkdir(parents=True)
+    (product / "opencode.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(product.parent))
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    builder = AgentConfigBuilder().harness(OpenCodeHarness)
+    first = Harness.prepare(
+        builder, paths={"opencodeConfig": None}, configDirectory=tmp_path,
+    )
+    second = Harness.prepare(first.toBuilder())
+    assert first.harness.config_file is None
+    assert second.harness.config_file is None
+    assert first.harness.environment == second.harness.environment
+    assert first.harness.options == second.harness.options
+    assert "OPENCODE_CONFIG" not in builder.harness.environment()
+
+
+def test_plain_host_prepare_uses_ambient_defaults_without_changing_source(
+    tmp_path, monkeypatch,
+):
+    product = tmp_path / "ambient" / "opencode"
+    product.mkdir(parents=True)
+    native = product / "opencode.json"
+    native.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(product.parent))
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    builder = AgentConfigBuilder().harness(OpenCodeHarness)
+    prepared = Harness.prepare(builder)
+    assert prepared.harness.config_file == native
+    assert builder.harness.config_file() is None
 
 
 class FakeRunner:
@@ -79,7 +115,7 @@ def config(tmp_path, *, persistent=True, environment=None, **options):
         environment or {},
         executionPolicy(tmp_path, persist_sessions=persistent),
         HarnessConfig(
-            "opencode", options,
+            OpenCodeHarness, options,
             executable=executable, config_file=config_file,
         ),
     )
@@ -96,7 +132,7 @@ def groupConfig(tmp_path, *, model=None, options=None, **settings):
         PathConfig(work, tmp_path / "adapter"),
         {},
         executionPolicy(tmp_path),
-        HarnessConfig("opencode", options or {}, **settings),
+        HarnessConfig(OpenCodeHarness, options or {}, **settings),
         model=selected,
     )
 
@@ -108,8 +144,8 @@ def assembledOpenCodeConfig(tmp_path, monkeypatch, *, environment=None):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     for key, value in (environment or {}).items():
         monkeypatch.setenv(key, value)
-    builder = AgentConfigBuilder().harness.name("opencode")
-    OpenCodeHarness.assembleConfig(builder.harness)
+    builder = AgentConfigBuilder().harness(OpenCodeHarness)
+    OpenCodeHarness._configure(builder)
     return builder.build()
 
 
@@ -207,12 +243,12 @@ def test_assemble_config_keeps_an_explicit_config_file(tmp_path, monkeypatch):
 
     builder = (
         AgentConfigBuilder()
-        .harness.name("opencode")
+        .harness(OpenCodeHarness)
         .harness.config_file(str(explicit))
     )
-    OpenCodeHarness.assembleConfig(builder.harness)
+    OpenCodeHarness._configure(builder)
 
-    assert builder.harness.config_file() == explicit.resolve()
+    assert builder.build().harness.config_file == explicit.resolve()
 
 
 def test_fixed_executable_and_config_file_drive_the_process(tmp_path):

@@ -35,7 +35,9 @@ class AgentConfiguration:
             environmentPolicy if environmentPolicy is not None
             else self._policies.assemble()
         )
-        assembled = self._harness.assemble(selected, overrides)
+        assembled = self._harness.assemble(
+            selected, overrides, environmentPolicy=policy,
+        )
         builder = AgentConfigBuilder()
         builder.paths.workspace(workspace)
         builder.paths.adapter(self._snapshot.directory / "agent")

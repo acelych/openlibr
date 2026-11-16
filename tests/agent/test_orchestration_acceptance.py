@@ -34,9 +34,6 @@ def _observation(harness, serialized) -> dict:
 class AcceptanceEchoHarness(Harness):
     name = "acceptance-echo"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     contextStages = ("beforeRequest", "afterTurn")
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
@@ -69,9 +66,6 @@ class AcceptanceEchoHarness(Harness):
 class AcceptanceGateHarness(Harness):
     name = "acceptance-gate"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     contextStages = ("beforeRequest", "afterTurn")
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
@@ -110,10 +104,6 @@ class AcceptanceGateHarness(Harness):
 class AcceptanceNoModelHarness(Harness):
     name = "acceptance-no-model"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
-
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements()
 
@@ -128,10 +118,6 @@ class AcceptanceNoModelHarness(Harness):
 
 class AcceptanceInvalidHarness(Harness):
     name = "acceptance-invalid"
-
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
 
     @classmethod
     def validateConfig(cls, options) -> None:
@@ -161,7 +147,12 @@ def makeConfig(
         .exec.mode("host")
         .exec.temp_root(tmp_path / "runs")
         .exec.artifact_directory(tmp_path / "artifacts")
-        .harness.name(name)
+        .harness({
+            "acceptance-echo": AcceptanceEchoHarness,
+            "acceptance-gate": AcceptanceGateHarness,
+            "acceptance-no-model": AcceptanceNoModelHarness,
+            "acceptance-invalid": AcceptanceInvalidHarness,
+        }[name])
     )
 
 
@@ -310,9 +301,9 @@ def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
             AgentConfigBuilder(makeConfig(tmp_path, name="acceptance-echo"))
         )
         assert other.cfg is not gateCfg
-        assert gateCfg.harness.name == "acceptance-gate"
-        assert agent.cfg.harness.name == gateCfg.harness.name
-        assert agent.cfg.harness.name == "acceptance-gate"
+        assert gateCfg.harness.impl is AcceptanceGateHarness
+        assert agent.cfg.harness.impl is gateCfg.harness.impl
+        assert agent.cfg.harness.impl is AcceptanceGateHarness
         assert agent._harness is gate
     finally:
         gate.release.set()
@@ -321,7 +312,7 @@ def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
     assert failures == []
     assert results[0].text == "first"
 
-    assert other.cfg.harness.name == "acceptance-echo"
+    assert other.cfg.harness.impl is AcceptanceEchoHarness
     assert other._harness.name == "acceptance-echo"
     assert other.run(context, "second").text == "second"
     assert agent.run(context, "third").text == "third"
@@ -331,8 +322,8 @@ def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
     echoCfg = other.cfg
     with pytest.raises(ValueError, match="acceptance invalid"):
         Agent(AgentConfigBuilder(makeConfig(tmp_path, name="acceptance-invalid")))
-    assert other.cfg.harness.name == echoCfg.harness.name
-    assert other.cfg.harness.name == "acceptance-echo"
+    assert other.cfg.harness.impl is echoCfg.harness.impl
+    assert other.cfg.harness.impl is AcceptanceEchoHarness
     assert other._harness is echo
     assert other.run(context, "fourth").text == "fourth"
     assert userTexts(context) == ["first", "second", "third", "fourth"]

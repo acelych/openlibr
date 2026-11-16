@@ -103,17 +103,23 @@ remain on their dedicated paths/environment mappings. Editable `paths.*` keys
 and config-path detection come from each adapter's `pathSettings()` /
 `configPathSettings()`, so LibView never hard-codes a product. Checks, save
 validation, model discovery and protected config/database/auth resources are
-all driven by the registered Harness contract (`requiredSettings`,
-`validateConfig*`, `validateExecutable`, `validateExecutionPolicy`,
-`prerequisitePaths`, `protectedPaths`, `supportedVersion`, `formatModel`).
-`protectedPaths` receives the complete assembly environment (root common plus
-the harness-scoped values), and adapter assembly failures become check
-`unavailable` entries and rejected saves instead of silently skipping
-protection. An adapter joins the
-registry by defining a named `Harness` subclass; after the entry package loads,
-LibView discovers it through `Harness.names()`, so no LibView product branch is
-needed. A scoped adapter can be removed with `Harness.unregister(name)` so a
-temporary registration does not leak into later discovery. A registered harness
+all driven by the Harness contract (`requiredSettings`, `validateInstallation(cfg)`,
+`prerequisitePaths`, `protectedPaths`, `supportedVersion`, `formatModel`);
+product configuration preparation goes through `Harness.prepare`. `validateInstallation` is the base-class, non-overridable static validation
+entry; it dispatches product rules through `cfg.harness.impl` (including the
+protected `_validateFixedConfig` hook for gateway/transport rules), is also
+invoked automatically during construction, and must not request models.
+`HarnessSettings.validateValues` returns the validated static AgentConfig for
+version/environment checks (not an Agent and not a new protocol), and
+VersionProbe uses the same root+harness PATH environment instead of the host
+PATH. `protectedPaths` receives the
+complete assembly environment (root common plus the harness-scoped values), and
+adapter preparation or validation failures become check `unavailable` entries
+and rejected saves instead of silently skipping protection. An adapter joins by
+defining a `Harness` subclass; the application boundary enumerates products
+through `Harness.implementations()` and maps the configured `defaultHarness` to
+an explicit class for the builder. Construction uses that class directly rather
+than a name lookup, so no LibView product branch is needed. A registered harness
 with an empty catalog returns `available=false` instead of inventing
 capabilities. Top-level `writable`/`blockedReason` describe
 only the configuration file (including active-run, checkpoint and directory

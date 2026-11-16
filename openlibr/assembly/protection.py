@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from openlibr.agent import EnvironmentPolicy, Harness
+from openlibr.agent import EnvironmentPolicy
 
 from .client import ClientResources
 from .execution import ExecutionPolicyAssembler
@@ -32,7 +32,7 @@ class ProtectedResources:
         ]
         for name in self._snapshot.harnessNames():
             assembled = harnesses.assemble(name)
-            roots.extend(Harness.resolve(name).protectedPaths(
+            roots.extend(assembled.config.impl.protectedPaths(
                 assembled.config, environment=assembled.environment,
             ))
         unique = []

@@ -25,9 +25,6 @@ FEATURES = {
 class ProbeHarness(Harness):
     name = "probe"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     features = tuple(FEATURES)
 
     def __init__(self, config):
@@ -55,7 +52,7 @@ def config(tmp_path, **policy):
     )
     return AgentConfig(
         PathConfig(work, tmp_path / "adapter"), {}, execution,
-        HarnessConfig("probe"),
+        HarnessConfig(ProbeHarness),
     )
 
 
@@ -135,9 +132,9 @@ def test_construction_and_configuration_are_validated(tmp_path):
             temp_root=tmp_path / "tmp",
             artifact_directory=tmp_path / "artifacts",
         ),
-        HarnessConfig("opencode"),
+        HarnessConfig(ProbeHarness),
     ))
-    assert single.cfg.harness.name == "opencode"
+    assert single.cfg.harness.impl is ProbeHarness
     with pytest.raises(ValueError, match="mapping"):
         ProbeHarness.validateConfig([])
     assert ProbeHarness.configSchema() == ()

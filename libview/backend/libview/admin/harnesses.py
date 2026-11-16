@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from openlibr.agent import Harness
-from openlibr.agent.utils import GatewayConfig, HarnessConfig
+from openlibr.agent import AgentConfig, GatewayConfig, Harness, HarnessConfig
 from openlibr.config import Config
 from openlibr.pipeline import (
+    agentConfigFromConfig,
     assembleHarnessConfig,
     gatewayValue,
     listHarnessModels,
@@ -31,14 +31,17 @@ class HarnessSettings:
     def resolve(name: object) -> type[Harness]:
         if not isinstance(name, str) or not name:
             raise KeyError(name)
-        return Harness.resolve(name)
+        try:
+            return Harness.implementations()[name]
+        except KeyError:
+            raise KeyError(name) from None
 
     @classmethod
     def views(cls) -> list[dict]:
         return sorted(
             (
-                {"name": name, "description": cls.description(cls.resolve(name))}
-                for name in Harness.names()
+                {"name": name, "description": cls.description(harnessClass)}
+                for name, harnessClass in Harness.implementations().items()
             ),
             key=lambda item: item["name"],
         )
@@ -52,8 +55,8 @@ class HarnessSettings:
     def editablePaths(cls) -> set[str]:
         """Editable ``paths`` keys: the library plus adapter-declared mappings."""
         paths = {"library"}
-        for name in Harness.names():
-            paths.update(Harness.resolve(name).pathSettings())
+        for harnessClass in Harness.implementations().values():
+            paths.update(harnessClass.pathSettings())
         return paths
 
     @classmethod
@@ -107,8 +110,7 @@ class HarnessSettings:
     @classmethod
     def validateValues(
         cls, config: Config, name: str, harnessClass: type[Harness], settings: dict,
-        policy: object | None = None,
-    ) -> None:
+    ) -> AgentConfig:
         unsupported = set(settings) - cls.editableSettings(harnessClass)
         if unsupported:
             raise ValueError(
@@ -117,22 +119,9 @@ class HarnessSettings:
         model = settings.get("model")
         if model is not None:
             harnessClass.parseModel(model)
-        options = cls.options(harnessClass, settings)
-        executable = settings.get("executable")
-        configFile = cls.configPath(config, settings.get("config_file"))
-        HarnessConfig(
-            name,
-            options,
-            executable=executable,
-            gateway=cls.gateway(settings),
-            config_file=configFile,
-        )
-        harnessClass.validateConfig(options)
-        harnessClass.validateConfigFile(configFile, options)
-        if executable is not None:
-            harnessClass.validateExecutable(executable)
-        if policy is not None:
-            harnessClass.validateExecutionPolicy(policy)
+        cfg = agentConfigFromConfig(config, name)
+        harnessClass.validateInstallation(cfg)
+        return cfg
 
     @classmethod
     def assemble(cls, config: Config, name: str) -> HarnessConfig:
@@ -160,7 +149,7 @@ class HarnessSettings:
 
         The adapter receives the complete assembly environment (root common
         plus its scoped values) so it protects the same resources it resolved
-        during ``assembleConfig``.
+        during installation preparation.
         """
         if group is None:
             group = cls.assemble(config, name)

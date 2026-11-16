@@ -24,9 +24,6 @@ pytestmark = pytest.mark.unit
 class ExecEchoHarness(Harness):
     name = "exec-echo"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment", "loopback",
@@ -61,9 +58,6 @@ class ExecEchoHarness(Harness):
 class ExecBlockHarness(Harness):
     name = "exec-block"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     features = ("alwaysOn", "cancellation", "streaming")
     observations: list[dict] = []
 
@@ -91,10 +85,6 @@ class ExecBlockHarness(Harness):
 class ExecBrokenHarness(Harness):
     name = "exec-broken"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
-
     def __init__(self, config: AgentConfig) -> None:
         super().__init__(config)
         raise RuntimeError("candidate harness unavailable")
@@ -119,7 +109,11 @@ def makeConfig(
         .exec.mode("host")
         .exec.temp_root(tmp_path / "runs")
         .exec.artifact_directory(tmp_path / "artifacts")
-        .harness.name(name)
+        .harness({
+            "exec-echo": ExecEchoHarness,
+            "exec-block": ExecBlockHarness,
+            "exec-broken": ExecBrokenHarness,
+        }[name])
     )
 
 
@@ -324,9 +318,9 @@ def test_derived_builder_switches_harness_and_keeps_context_usable(tmp_path):
     other = Agent(AgentConfigBuilder(makeConfig(tmp_path, "exec-block")))
 
     assert other.cfg is not oldCfg
-    assert oldCfg.harness.name == "exec-echo"
-    assert other.cfg.harness.name == "exec-block"
-    assert agent.cfg.harness.name == oldCfg.harness.name
+    assert oldCfg.harness.impl is ExecEchoHarness
+    assert other.cfg.harness.impl is ExecBlockHarness
+    assert agent.cfg.harness.impl is oldCfg.harness.impl
     assert agent._harness is firstHarness
     assert other.run(context, "second").text == "second"
     assert other._harness.name == "exec-block"
@@ -354,8 +348,8 @@ def test_failed_new_agent_construction_leaves_the_old_agent_usable(tmp_path):
     with pytest.raises(RuntimeError, match="candidate harness unavailable"):
         Agent(AgentConfigBuilder(makeConfig(tmp_path, "exec-broken")))
 
-    assert agent.cfg.harness.name == oldCfg.harness.name
-    assert agent.cfg.harness.name == "exec-echo"
+    assert agent.cfg.harness.impl is oldCfg.harness.impl
+    assert agent.cfg.harness.impl is ExecEchoHarness
     assert agent._harness is oldHarness
     assert agent.run(context, "after").text == "after"
     assert [

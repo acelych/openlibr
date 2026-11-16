@@ -35,7 +35,7 @@ def main() -> None:
         builder.paths.workspace(root)
         builder.paths.adapter(Path(root) / "adapter")
         builder.exec.mode("host")
-        builder.harness.name(FlakyHarness.name)
+        builder.harness(FlakyHarness)
         agent = Agent(builder)
 
         context = agent.newContext()

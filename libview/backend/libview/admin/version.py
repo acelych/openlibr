@@ -30,12 +30,16 @@ class VersionProbe:
 
     def check(
         self, name: str, executable: str, supported: str | None = None,
+        *, environment: dict[str, str] | None = None,
     ) -> Check:
-        resolved = shutil.which(executable)
+        resolved = shutil.which(
+            os.path.expanduser(executable),
+            path=None if environment is None else environment.get("PATH"),
+        )
         if resolved is None:
             return Check(name, "missing", f"Executable not found: {executable}")
         try:
-            result = self._bounded([resolved, "--version"], 5.0)
+            result = self._bounded([resolved, "--version"], 5.0, environment)
         except subprocess.TimeoutExpired:
             return Check(name, "unavailable", "Version probe timed out")
         except (OSError, ValueError) as error:

@@ -1,7 +1,8 @@
 """Agent execution package: configured work, context and public contracts.
 
-Importing the root does not load native product entry points; the ordinary
-harness selection loads them only when a harness is constructed.
+Importing the root does not load product entry points. Builder initialization
+or explicit implementation selection may load product classes, without
+constructing a harness, opening execution resources or requesting models.
 """
 
 from .exec import (
@@ -14,20 +15,22 @@ from .exec import (
     ProcessRunner,
 )
 from .agent import Agent, AgentResult
+from .configuration import (
+    AgentConfigBuilder,
+    EnvironmentConfigBuilder,
+    ExecConfigBuilder,
+    HarnessConfigBuilder,
+    PathConfigBuilder,
+)
 from .harness import ContextSerializer, Harness
 from .utils import (
     AgentConfig,
-    AgentConfigBuilder,
     AgentContext,
-    EnvironmentConfigBuilder,
-    ExecConfigBuilder,
     GatewayConfig,
     HarnessConfig,
-    HarnessConfigBuilder,
     JsonValue,
     ModelConfig,
     PathConfig,
-    PathConfigBuilder,
 )
 
 

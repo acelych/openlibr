@@ -6,14 +6,10 @@ from threading import Event, Lock, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from openlibr.agent import Agent
+from openlibr.agent.configuration import AgentConfigBuilder
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import (
-    AgentConfigBuilder,
-    GatewayConfig,
-    HarnessConfig,
-    ModelConfig,
-)
+from openlibr.agent.utils import GatewayConfig, ModelConfig
 
 
 def hostPolicy(
@@ -42,17 +38,17 @@ def nativeBuilder(
     values.update(options)
     if gateway is None and defaults:
         gateway = GatewayConfig("http://127.0.0.1:1/v1")
-    group = HarnessConfig(
-        "native", values, executable=executable, gateway=gateway,
-        config_file=config_file,
-    )
     builder = (
         AgentConfigBuilder()
         .paths.workspace(work)
         .paths.adapter(tmp_path / "adapter")
         .exec.policy(policy or hostPolicy(tmp_path))
-        .harness(group)
+        .harness(NativeHarness)
     )
+    builder.harness.options.update(values)
+    builder.harness.executable(executable)
+    builder.harness.gateway(gateway)
+    builder.harness.config_file(config_file)
     if environment:
         builder = builder.environment.update(environment)
     return builder

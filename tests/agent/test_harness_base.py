@@ -5,23 +5,55 @@ from threading import Event, Thread
 
 import pytest
 
+from openlibr.agent import Agent, AgentConfig, AgentConfigBuilder, ModelConfig
 from openlibr.agent.exec.environment import EnvironmentRequirements
 from openlibr.agent.harness import ContextSerializer, Harness
-from openlibr.agent.utils.configuration import AgentConfig
 from openlibr.agent.utils.context import AgentContext, ToolCall
 
 
 pytestmark = pytest.mark.unit
 
 
+def test_unnamed_adapter_needs_no_registry_or_implicit_default(tmp_path, monkeypatch):
+    class UnnamedHarness(Harness):
+        @classmethod
+        def default(cls, builder):
+            raise AssertionError("A constructor must not apply a template")
+
+        def listModels(self):
+            return [ModelConfig("local", "test")]
+
+        def _executeNative(self):
+            return None
+
+    def no_directory(*args, **kwargs):
+        raise AssertionError("Explicit types must not use the product directory")
+
+    monkeypatch.setattr(Harness, "implementations", no_directory)
+    builder = AgentConfigBuilder().harness(UnnamedHarness).paths.workspace(tmp_path)
+    agent = Agent(builder)
+    assert agent.cfg.harness.impl is UnnamedHarness
+    assert agent.cfg.harness.options == {}
+
+
+def test_prepare_copies_values_without_reconstructing_a_builder_subclass():
+    class CustomBuilder(AgentConfigBuilder):
+        def __init__(self, *, instruction):
+            super().__init__()
+            self.harness(EchoHarness)
+            self.harness.options["instruction"] = instruction
+
+    builder = CustomBuilder(instruction="keep this setup")
+    prepared = Harness.prepare(builder)
+    assert prepared.harness.impl is EchoHarness
+    assert prepared.harness.options == {"instruction": "keep this setup"}
+    assert builder.harness.options == {"instruction": "keep this setup"}
+
+
 class EchoHarness(Harness):
     name = "echo-harness-test"
     contextStages = ("beforeRequest", "afterTurn")
     features = ("alwaysOn", "cancellation", "streaming")
-
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
 
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
@@ -43,7 +75,7 @@ def makeConfig(tmp_path: Path) -> AgentConfig:
         .exec.mode("host")
         .exec.temp_root(tmp_path / "runs")
         .exec.artifact_directory(tmp_path / "artifacts")
-        .harness.name("echo-harness-test")
+        .harness(EchoHarness)
     )
     return builder.build()
 
@@ -54,21 +86,83 @@ def makeContext(tmp_path: Path, text: str = "hello") -> AgentContext:
     return context
 
 
-def test_registration_resolution_and_unknown_names():
-    assert Harness.resolve("echo-harness-test") is EchoHarness
+def test_registration_catalog_and_unknown_names():
+    assert Harness.implementations()["echo-harness-test"] is EchoHarness
     assert "echo-harness-test" in Harness.names()
+    assert not hasattr(Harness, "resolve")
     with pytest.raises(KeyError):
-        Harness.resolve("missing-harness")
+        Harness.implementations()["missing-harness"]
 
 
-def test_base_assemble_config_is_a_noop():
-    builder = AgentConfig.builder().harness.name("echo-harness-test")
-    assert builder.harness.native("keep", "value") is builder
+def test_base_configure_is_a_noop():
+    builder = AgentConfig.builder().harness(EchoHarness)
+    builder.harness.options["keep"] = "value"
     before = builder.build().harness.options
 
-    assert EchoHarness.assembleConfig(builder.harness) is None
+    assert EchoHarness._configure(builder) is None
 
     assert builder.build().harness.options == before
+
+
+class PrepareHarness(Harness):
+    name = "prepare-harness-test"
+    observations: list[tuple] = []
+
+    @classmethod
+    def _configure(
+        cls, rootBuilder, *, environment=None, paths=None,
+        configDirectory=None, settings=None,
+    ) -> None:
+        cls.observations.append(
+            (dict(environment or {}), paths, configDirectory, settings)
+        )
+        rootBuilder.harness.options.setdefault("configured", True)
+
+    def _requirements(self) -> EnvironmentRequirements:
+        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+
+    def listModels(self):
+        return []
+
+    def _executeNative(self) -> None:
+        return None
+
+
+def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
+    PrepareHarness.observations.clear()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    builder = (
+        AgentConfig.builder()
+        .paths.workspace(workspace)
+        .paths.adapter(tmp_path / "adapter")
+        .exec.mode("host")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness(PrepareHarness)
+    )
+    builder.environment.update({"ROOT": "1"})
+    builder.harness.environment.update({"SCOPED": "2"})
+    settings = {"setting": True}
+
+    config = Harness.prepare(
+        builder,
+        paths={"named": "value"},
+        configDirectory=tmp_path,
+        settings=settings,
+    )
+
+    assert config.harness.impl is PrepareHarness
+    assert config.harness.options["configured"] is True
+    assert PrepareHarness.observations == [
+        (
+            {"ROOT": "1", "SCOPED": "2"},
+            {"named": "value"},
+            tmp_path,
+            settings,
+        ),
+    ]
+    assert builder.build().harness.options == {}
 
 
 def test_harness_exposes_no_public_run_entry():

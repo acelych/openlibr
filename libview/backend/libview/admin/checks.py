@@ -6,8 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from openlibr.agent import Harness
-from openlibr.agent.utils import HarnessConfig
+from openlibr.agent import Harness, HarnessConfig
 from openlibr.config import Config
 from openlibr.pipeline import environmentPolicyFromConfig
 
@@ -219,15 +218,22 @@ class ChecksService:
                 f"Required {name} settings are missing: " + ", ".join(missing),
             )
         try:
-            self._harnesses.validateValues(
-                config, name, harnessClass, settings, policy,
+            group = self._harnesses.assemble(config, name)
+        except ApiError as error:
+            return Check(label, "unavailable", error.message)
+        try:
+            validated = self._harnesses.validateValues(
+                config, name, harnessClass, settings,
             )
         except (ValueError, TypeError, OSError, RuntimeError) as error:
             return Check(
                 label, "unavailable",
                 f"Invalid {name} settings: {MessageSanitizer.sanitize(error)}",
             )
-        gateway = self._harnesses.gateway(settings)
+        environment = self._harnesses.effectiveEnvironment(config, policy, name)
+        environment.update(validated.environment)
+        environment.update(validated.harness.environment)
+        gateway = validated.harness.gateway
         if gateway is not None and not settings.get("model"):
             return Check(
                 label, "unavailable",
@@ -236,9 +242,7 @@ class ChecksService:
         if (
             gateway is not None
             and gateway.api_key_env is not None
-            and not self._harnesses.effectiveEnvironment(
-                config, policy, name,
-            ).get(gateway.api_key_env)
+            and not environment.get(gateway.api_key_env)
         ):
             return Check(
                 label, "missing",
@@ -246,7 +250,6 @@ class ChecksService:
                 + gateway.api_key_env,
             )
         try:
-            group = self._harnesses.assemble(config, name)
             self._harnesses.protectedPaths(config, name, group)
             prerequisites = harnessClass.prerequisitePaths(group)
         except ApiError as error:
@@ -261,10 +264,11 @@ class ChecksService:
                     label, "unavailable",
                     f"The {resource} resource is missing",
                 )
-        executable = settings.get("executable")
+        executable = validated.harness.executable
         if isinstance(executable, str) and executable:
             result = self._versions.check(
                 label, executable, harnessClass.supportedVersion,
+                environment=environment,
             )
             if result.status == "ready":
                 return Check(

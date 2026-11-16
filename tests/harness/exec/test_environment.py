@@ -29,7 +29,7 @@ def config(tmp_path, **kwargs):
         PathConfig(tmp_path, tmp_path),
         {},
         policy(tmp_path, **kwargs),
-        HarnessConfig("opencode"),
+        HarnessConfig(None),
     )
 
 

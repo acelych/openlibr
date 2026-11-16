@@ -8,7 +8,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 import pytest
 
-from openlibr.agent import Harness, ModelConfig
+from openlibr.agent import (
+    AgentConfig, EnvironmentPolicy, EnvironmentUnavailable, ExecutionEnvironment,
+    Harness, ModelConfig, PathConfig,
+)
 from openlibr.config import Config
 from openlibr.logging import RunLog
 
@@ -31,17 +34,47 @@ def isolatedHome(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def sandboxAvailable(tmp_path):
+    """Model discovery opens the configured real sandbox, unlike static checks."""
+    config = AgentConfig(PathConfig(tmp_path, tmp_path), exec=EnvironmentPolicy())
+    try:
+        ExecutionEnvironment(config)
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+
+
+@pytest.mark.parametrize("selector", ["bare", "home"])
+def test_checks_probe_the_executable_from_the_configured_path(
+    tmp_path, monkeypatch, selector,
+):
+    declared = Path.home() / "declared"
+    ambient = tmp_path / "ambient"
+    for directory, version in ((declared, "1.19.4"), (ambient, "0.0.0")):
+        directory.mkdir()
+        executable = directory / "probe-opencode"
+        executable.write_text(f"#!/bin/sh\necho '{version}'\n", encoding="utf-8")
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(ambient) + os.pathsep + os.environ.get("PATH", ""))
+    values = Config.defaults()
+    values["harnesses"]["opencode"]["executable"] = (
+        "probe-opencode" if selector == "bare" else "~/declared/probe-opencode"
+    )
+    values["environment"]["common"]["PATH"] = str(declared)
+    config = _writeValues(tmp_path / "config.json", values)
+    client = TestClient(create_app(config.configFile))
+    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
+    assert checks["harness.opencode"]["status"] == "ready"
+    assert "1.19.4" in checks["harness.opencode"]["detail"]
+
+
+@pytest.fixture
 def otherHarness():
-    Harness.names()
+    Harness.implementations()
 
     class OtherHarness(Harness):
         """Other adapter"""
 
         name = "other"
-
-        @classmethod
-        def assembleConfig(cls, cfg, **assembly) -> None:
-            return None
 
         @classmethod
         def configSchema(cls):
@@ -71,7 +104,7 @@ def otherHarness():
 
 @pytest.fixture
 def failingHarness():
-    Harness.names()
+    Harness.implementations()
 
     class FailingHarness(Harness):
         """Failing adapter"""
@@ -79,7 +112,7 @@ def failingHarness():
         name = "broken"
 
         @classmethod
-        def assembleConfig(cls, cfg, **assembly) -> None:
+        def _configure(cls, rootBuilder, **assembly) -> None:
             raise RuntimeError("assembly exploded")
 
         def listModels(self):
@@ -96,16 +129,12 @@ def failingHarness():
 
 @pytest.fixture
 def brokenProtectionHarness():
-    Harness.names()
+    Harness.implementations()
 
     class BrokenProtectionHarness(Harness):
         """Adapter with a broken protection contract"""
 
         name = "broken-protection"
-
-        @classmethod
-        def assembleConfig(cls, cfg, **assembly) -> None:
-            return None
 
         @classmethod
         def protectedPaths(cls, cfg, *, environment=None):
@@ -125,16 +154,12 @@ def brokenProtectionHarness():
 
 @pytest.fixture
 def docVersionHarness():
-    Harness.names()
+    Harness.implementations()
 
     class DocVersionHarness(Harness):
         """Doc version 9.9.9 adapter"""
 
         name = "doc-version"
-
-        @classmethod
-        def assembleConfig(cls, cfg, **assembly) -> None:
-            return None
 
         def listModels(self):
             return []
@@ -451,7 +476,9 @@ def test_checks_are_static_and_separate_version_from_model_request(tmp_path):
     assert all(item["status"] in {"ready", "missing", "unsupported", "unavailable"} for item in payload["checks"])
 
 
-def test_models_uses_harness_discovery_without_filtering_malformed_output(tmp_path):
+def test_models_uses_harness_discovery_without_filtering_malformed_output(
+    tmp_path, sandboxAvailable,
+):
     library = tmp_path / "library"
     script = tmp_path / "fake-opencode"
     script.write_text(
@@ -498,7 +525,7 @@ def test_models_uses_harness_discovery_without_filtering_malformed_output(tmp_pa
 
 
 def test_other_registered_harness_accepts_only_its_own_transport_options(
-    tmp_path, monkeypatch, otherHarness,
+    tmp_path, monkeypatch, otherHarness, sandboxAvailable,
 ):
     OtherHarness = otherHarness
     values = Config.defaults()
@@ -555,7 +582,9 @@ def test_other_registered_harness_accepts_only_its_own_transport_options(
     assert empty.json()["reason"] is None
 
 
-def test_native_models_render_the_configured_model_id(tmp_path, monkeypatch):
+def test_native_models_render_the_configured_model_id(
+    tmp_path, monkeypatch, sandboxAvailable,
+):
     from openlibr.agent.harness.native import NativeHarness
 
     monkeypatch.setattr(NativeHarness, "listModels", lambda self: [
@@ -593,6 +622,7 @@ def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_
     assert "library" in payload["library"]["blockedReason"].lower()
 
     native = tmp_path / "native.json"
+    native.write_text("{}", encoding="utf-8")
     for patch in (
         {"harnesses": {"opencode": {"model": "openai/gpt-5.4"}}},
         {"logging": {"level": "DEBUG"}},
@@ -605,7 +635,7 @@ def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_
         assert response.json()["library"]["writable"] is False
     assert _settings(client)["values"]["paths"]["library"] is None
     assert not (tmp_path / "library").exists()
-    assert not native.exists()
+    assert native.read_text(encoding="utf-8") == "{}"
 
     revision = _revision(client)
     cleared = client.put("/api/admin/settings", json={
@@ -950,7 +980,7 @@ def test_library_cannot_overlap_common_environment_adapter_roots(tmp_path):
     )
 
 
-def test_native_config_resource_and_model_environment(tmp_path):
+def test_native_config_resource_and_model_environment(tmp_path, sandboxAvailable):
     native = tmp_path / "native.json"
     script = tmp_path / "fake-opencode"
     script.write_text(

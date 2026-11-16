@@ -186,21 +186,21 @@ class ConfigurationEditor:
                 422, f"Invalid {field}: {MessageSanitizer.sanitize(error)}",
             ) from None
         try:
-            policy = environmentPolicyFromConfig(candidate)
+            environmentPolicyFromConfig(candidate)
         except (ValueError, TypeError, KeyError, OSError):
             raise ApiError(422, "Invalid executionEnvironment settings") from None
         names = dict(harnesses) if isinstance(harnesses, dict) else {}
         names[candidate.defaultHarness] = candidate.getHarnessSettings(
             candidate.defaultHarness,
         )
-        self._validateHarnessSettings(candidate, names, policy)
         paths = patch.get("paths")
         if isinstance(paths, dict) and editablePaths & set(paths):
             self._libraryPaths.validateChange(config, candidate)
+        self._validateHarnessSettings(candidate, names)
         return candidate
 
     def _validateHarnessSettings(
-        self, candidate: Config, names: dict, policy: object,
+        self, candidate: Config, names: dict,
     ) -> None:
         for name in names:
             try:
@@ -226,9 +226,10 @@ class ConfigurationEditor:
                     f"Invalid harnesses.{name}: missing required "
                     + ", ".join(missing),
                 )
+            self._harnesses.assemble(candidate, name)
             try:
                 self._harnesses.validateValues(
-                    candidate, name, harnessClass, settings, policy,
+                    candidate, name, harnessClass, settings,
                 )
             except (ValueError, TypeError, OSError, RuntimeError) as error:
                 raise ApiError(
@@ -236,4 +237,3 @@ class ConfigurationEditor:
                     f"Invalid harnesses.{name} settings: "
                     f"{MessageSanitizer.sanitize(error)}",
                 ) from None
-            self._harnesses.assemble(candidate, name)

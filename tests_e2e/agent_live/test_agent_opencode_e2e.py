@@ -47,6 +47,7 @@ from openlibr.agent import (  # noqa: E402
     ModelConfig,
     PathBinding,
 )
+from openlibr.agent.harness.entry import OpenCodeHarness  # noqa: E402
 
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_model]
@@ -187,7 +188,7 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
         AgentConfigBuilder()
         .paths.workspace(project)
         .paths.adapter(root / "adapter")
-        .harness(HarnessConfig("opencode", {
+        .harness(HarnessConfig(OpenCodeHarness, {
             "database": str(database),
             "promptMode": "append",
             "agent": "build",

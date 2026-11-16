@@ -7,6 +7,7 @@ from typing import Iterable
 
 from openlibr.agent import (
     Agent,
+    AgentConfig,
     EnvironmentPolicy,
     HarnessConfig,
     ModelConfig,
@@ -22,6 +23,7 @@ from .config import Config
 
 
 __all__ = [
+    "agentConfigFromConfig",
     "assembleHarnessConfig",
     "clientPythonPath",
     "createAgent",
@@ -49,8 +51,19 @@ def createAgent(
 def assembleHarnessConfig(
     config: Config, name: str | None = None,
 ) -> HarnessConfig:
-    """Assemble one adapter through its own ``assembleConfig`` contract."""
+    """Prepare one adapter through the shared installation contract."""
     return HarnessAssembler(ConfigSnapshot(config)).assemble(name).config
+
+
+def agentConfigFromConfig(
+    config: Config, name: str | None = None,
+) -> AgentConfig:
+    """Return the complete static configuration for one adapter.
+
+    The result is prepared for installation inspection but is not Agent-ready:
+    it carries no discovered model catalog and opens no execution resources.
+    """
+    return AgentConfiguration(ConfigSnapshot(config)).builder(name).build()
 
 
 def listHarnessModels(

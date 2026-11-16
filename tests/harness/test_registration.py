@@ -12,18 +12,15 @@ pytestmark = pytest.mark.unit
 
 
 def test_entry_harnesses_register_automatically():
-    assert Harness.resolve("opencode") is OpenCodeHarness
-    assert Harness.resolve("native") is NativeHarness
+    catalog = Harness.implementations()
+    assert catalog["opencode"] is OpenCodeHarness
+    assert catalog["native"] is NativeHarness
     assert {"native", "opencode"} <= set(Harness.names())
 
 
-def test_new_named_subclass_is_resolvable():
+def test_new_named_subclass_is_listed():
     class Probe(Harness):
         name = "probe-registration"
-
-        @classmethod
-        def assembleConfig(cls, cfg) -> None:
-            return None
 
         def listModels(self):
             return []
@@ -31,13 +28,14 @@ def test_new_named_subclass_is_resolvable():
         def _executeNative(self):
             pass
 
-    assert Harness.resolve("probe-registration") is Probe
+    assert Harness.implementations()["probe-registration"] is Probe
     assert "probe-registration" in Harness.names()
 
 
-def test_unknown_name_is_rejected():
+def test_resolve_is_not_a_public_entry():
+    assert not hasattr(Harness, "resolve")
     with pytest.raises(KeyError):
-        Harness.resolve("missing")
+        Harness.implementations()["missing"]
 
 
 def test_failed_entry_import_is_cached_without_a_loaded_state(monkeypatch):
@@ -65,10 +63,6 @@ def test_duplicate_name_is_rejected():
         class Duplicate(Harness):
             name = "opencode"
 
-            @classmethod
-            def assembleConfig(cls, cfg) -> None:
-                return None
-
             def listModels(self):
                 return []
 
@@ -91,16 +85,10 @@ def test_harness_config_schemas_are_explicit():
 
 def test_abstract_base_requires_the_native_step():
     assert isabstract(Harness)
-    assert Harness.__abstractmethods__ == {
-        "_executeNative", "assembleConfig", "listModels",
-    }
+    assert Harness.__abstractmethods__ == {"_executeNative", "listModels"}
     with pytest.raises(TypeError, match="Override _executeNative"):
         class Bypass(Harness):
             name = "probe-bypass"
-
-            @classmethod
-            def assembleConfig(cls, cfg) -> None:
-                return None
 
             def _runInContext(self, context, **options):
                 pass
@@ -111,6 +99,7 @@ def test_abstract_base_requires_the_native_step():
     [
         "_runInContext", "_runLocked", "_startRun", "_validateContext",
         "_validateRunArguments", "_executeWithScope", "tokenUsage",
+        "validateInstallation",
     ],
 )
 def test_shared_lifecycle_methods_cannot_be_overridden(method):

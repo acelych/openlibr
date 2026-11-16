@@ -10,7 +10,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .harness.base import Harness
-from .utils.configuration import AgentConfig, AgentConfigBuilder, ModelConfig
+from .configuration import AgentConfig, AgentConfigBuilder, ModelConfig
 from .utils.context import AgentContext
 
 
@@ -74,10 +74,10 @@ class Agent:
     def __init__(self, builder: AgentConfigBuilder) -> None:
         if not isinstance(builder, AgentConfigBuilder):
             raise TypeError("Agent requires an AgentConfigBuilder")
-        self._cfg = builder.build()
+        self._cfg = Harness.prepare(builder)
         self._runLock = Lock()
         self._contextSaveLock = Lock()
-        self._harness = Harness.resolve(self._cfg.harness.name)(self._cfg)
+        self._harness = self._cfg.harness.impl(self._cfg)
         catalog = tuple(self._harness.listModels())
         for candidate in catalog:
             if not isinstance(candidate, ModelConfig):

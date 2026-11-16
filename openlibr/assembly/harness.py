@@ -7,12 +7,14 @@ from pathlib import Path
 
 from openlibr.agent import (
     AgentConfigBuilder,
+    EnvironmentPolicy,
     GatewayConfig,
     Harness,
     HarnessConfig,
     ModelConfig,
 )
 
+from .execution import ExecutionPolicyAssembler
 from .snapshot import ConfigSnapshot
 
 
@@ -65,14 +67,17 @@ class AssembledHarness:
 
     @property
     def model(self) -> ModelConfig | None:
-        """Resolve the configured selector through the adapter contract."""
+        """Resolve the configured selector through the bound adapter type."""
         if self._modelSelector is None:
             return None
-        return Harness.resolve(self._config.name).parseModel(self._modelSelector)
+        impl = self._config.impl
+        if impl is None:
+            raise ValueError("Harness implementation is not configured")
+        return impl.parseModel(self._modelSelector)
 
 
 class HarnessAssembler:
-    """Translate the selected harness group and call its assembly contract."""
+    """Translate the selected harness group and prepare its installation."""
 
     _fixed = frozenset({
         "model", "environment", "workDirectory",
@@ -90,8 +95,13 @@ class HarnessAssembler:
 
     def assemble(
         self, name: str | None = None, overrides: HarnessOverrides | None = None,
+        *, environmentPolicy: EnvironmentPolicy | None = None,
     ) -> AssembledHarness:
         selected = self.select(name)
+        implementations = Harness.implementations()
+        if selected not in implementations:
+            raise KeyError(selected)
+        impl = implementations[selected]
         overrides = (
             overrides if isinstance(overrides, HarnessOverrides)
             else HarnessOverrides(overrides)
@@ -129,26 +139,28 @@ class HarnessAssembler:
             options[key] = value
 
         builder = AgentConfigBuilder()
+        builder.exec.policy(
+            environmentPolicy if environmentPolicy is not None
+            else ExecutionPolicyAssembler(self._snapshot).assemble()
+        )
+        builder.environment.update(environments.get("common", {}))
         builder.harness(HarnessConfig(
-            selected,
+            impl,
             {key: self._optionValue(value) for key, value in options.items()},
             executable=executable,
             gateway=gateway,
             config_file=configFile,
             environment=environment,
         ))
-        assembledEnvironment = {
-            **environments.get("common", {}),
-            **environment,
-        }
-        Harness.resolve(selected).assembleConfig(
-            builder.harness,
-            environment=assembledEnvironment,
+        cfg = Harness.prepare(
+            builder,
             paths=document["paths"],
             configDirectory=self._snapshot.directory,
             settings={**settings, **overrides.options},
         )
-        return AssembledHarness(builder.harness(), model, assembledEnvironment)
+        return AssembledHarness(
+            cfg.harness, model, {**cfg.environment, **cfg.harness.environment},
+        )
 
     def _configPath(self, value):
         if value is None:
@@ -191,9 +203,11 @@ class HarnessAssembler:
 
 
 class HarnessModelCatalog:
-    """Discover the catalog of one already assembled harness."""
+    """Discover the catalog of one already prepared harness."""
 
     def discover(self, builder: AgentConfigBuilder) -> list[ModelConfig]:
-        cfg = builder.build()
-        harness = Harness.resolve(cfg.harness.name)(cfg)
-        return harness.listModels()
+        cfg = Harness.prepare(builder)
+        harness = cfg.harness
+        if harness is None or harness.impl is None:
+            raise ValueError("Harness implementation is not configured")
+        return harness.impl(cfg).listModels()

@@ -4,22 +4,23 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping
+import os
 from pathlib import Path
+import shutil
 from threading import Event, Lock
+from typing import TYPE_CHECKING
 
 from ..exec.environment import (
     EnvironmentRequirements,
     ExecutionEnvironment,
 )
 from ..exec.process import ProcessRunner
-from ..utils.configuration import (
-    AgentConfig,
-    HarnessConfig,
-    HarnessConfigBuilder,
-    ModelConfig,
-)
+from ..utils.configuration import AgentConfig, HarnessConfig, ModelConfig
 from ..utils.context import AgentContext
 from .serializer import ContextSerializer
+
+if TYPE_CHECKING:
+    from ..configuration import AgentConfigBuilder
 
 
 class Harness(ABC):
@@ -41,7 +42,7 @@ class Harness(ABC):
     _lifecycleMethods = (
         "_runInContext", "_runLocked", "_startRun",
         "_validateContext", "_validateRunArguments", "_executeWithScope",
-        "tokenUsage",
+        "tokenUsage", "validateInstallation",
     )
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -74,12 +75,10 @@ class Harness(ABC):
         cls._entryLoaded = True
 
     @classmethod
-    def resolve(cls, name: str) -> type["Harness"]:
+    def implementations(cls) -> dict[str, type["Harness"]]:
+        """Return the named harness catalog for application configuration."""
         cls._loadEntry()
-        try:
-            return cls._registry[name]
-        except KeyError as error:
-            raise KeyError(name) from error
+        return dict(cls._registry)
 
     @classmethod
     def names(cls) -> tuple[str, ...]:
@@ -110,22 +109,101 @@ class Harness(ABC):
             raise ValueError("Harness options must be a mapping")
 
     @classmethod
-    @abstractmethod
-    def assembleConfig(
-        cls, cfg: HarnessConfigBuilder, *,
+    def default(cls, cfg: "AgentConfigBuilder") -> None:
+        """Fill product defaults into the builder; only explicit calls run this."""
+        return None
+
+    @classmethod
+    def _configure(
+        cls, rootBuilder: "AgentConfigBuilder", *,
         environment: Mapping[str, str] | None = None,
         paths: Mapping[str, object] | None = None,
         configDirectory: Path | None = None,
         settings: Mapping[str, object] | None = None,
     ) -> None:
-        """Fill in the harness installation configuration; subclasses must implement.
+        """Fill in installation configuration; the base adapter needs none.
 
         The optional arguments are the downstream application's generic
         assembly inputs: merged environment, raw named path settings and the
         directory those paths are anchored to. Product-specific interpretation
         stays inside each adapter.
         """
-        raise NotImplementedError
+        return None
+
+    @staticmethod
+    def prepare(
+        builder: "AgentConfigBuilder", *,
+        paths: Mapping[str, object] | None = None,
+        configDirectory: Path | None = None,
+        settings: Mapping[str, object] | None = None,
+    ) -> AgentConfig:
+        """Copy, prepare and freeze one configuration without executing it."""
+        cfg = builder.build()
+        copied = cfg.toBuilder()
+        impl = cfg.harness.impl
+        if not isinstance(impl, type) or not issubclass(impl, Harness):
+            raise TypeError("Harness implementation must be a Harness subclass")
+        environment = {**cfg.environment, **cfg.harness.environment}
+        impl._configure(
+            copied,
+            environment=environment,
+            paths=paths,
+            configDirectory=configDirectory,
+            settings=settings,
+        )
+        return copied.build()
+
+    @classmethod
+    def validateInstallation(cls, cfg: AgentConfig) -> None:
+        """Dispatch every static installation check through the bound adapter.
+
+        The entry stays on the base class and always uses the configured impl,
+        so calling it generically cannot fall back to the base no-op hooks.
+        """
+        harness = cfg.harness
+        if harness is None or harness.impl is None:
+            raise ValueError(
+                "Harness impl must be bound before installation validation"
+            )
+        impl = harness.impl
+        if not isinstance(impl, type) or not issubclass(impl, Harness):
+            raise ValueError(
+                "Harness impl must be a Harness subclass before validation"
+            )
+        if cls is not Harness and not issubclass(impl, cls):
+            raise ValueError(
+                f"Harness impl {impl.name!r} does not match {cls.name!r}"
+            )
+        impl.validateConfig(harness.options)
+        impl._validateFixedConfig(cfg)
+        impl.validateConfigFile(harness.config_file, harness.options)
+        if harness.executable is not None:
+            impl.validateExecutable(Harness._configuredExecutable(cfg))
+        impl.validateExecutionPolicy(cfg.exec)
+
+    @staticmethod
+    def _configuredExecutable(cfg: AgentConfig) -> str | None:
+        """Resolve an explicit command using the same PATH as execution."""
+        executable = cfg.harness.executable
+        if executable is None:
+            return None
+        environment = {**cfg.environment, **cfg.harness.environment}
+        executable = os.path.expanduser(executable)
+        resolved = shutil.which(
+            executable, path=environment.get("PATH", os.environ.get("PATH")),
+        )
+        if resolved is None:
+            if Path(executable).is_file() and not os.access(executable, os.X_OK):
+                raise PermissionError(executable)
+            raise FileNotFoundError(
+                f"Executable not found in configured PATH: {executable}"
+            )
+        return os.path.abspath(resolved)
+
+    @classmethod
+    def _validateFixedConfig(cls, cfg: AgentConfig) -> None:
+        """Check product rules spanning the fixed configuration fields."""
+        return None
 
     @classmethod
     def parseModel(cls, value: object) -> ModelConfig:
@@ -169,7 +247,7 @@ class Harness(ABC):
         here so downstream protection and overlap checks stay product-neutral.
         ``environment`` is the complete assembly environment (root common,
         harness-scoped values and this invocation's explicit overrides) so an
-        adapter resolves the same roots it used during ``assembleConfig``.
+        adapter resolves the same roots it used during ``_configure``.
         """
         return ()
 
@@ -209,7 +287,7 @@ class Harness(ABC):
             raise TypeError("Harness requires an AgentConfig")
         self._cfg = config
         self._runner = ProcessRunner()
-        self.validateConfig(config.harness.options)
+        self.validateInstallation(config)
         requirements = self._requirements()
         self._execution = ExecutionEnvironment(config, requirements)
         self._serializer = self._createSerializer()

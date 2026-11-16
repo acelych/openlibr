@@ -64,7 +64,7 @@ def test_create_agent_returns_the_configured_agent(tmp_path):
 
     assert isinstance(agent, Agent)
     cfg = agent.cfg
-    assert cfg.harness.name == "opencode"
+    assert cfg.harness.impl is OpenCodeHarness
     assert cfg.paths.workspace == work.resolve()
     assert cfg.paths.adapter == (tmp_path / "agent").resolve()
     assert cfg.exec.mode == "host"
@@ -75,6 +75,7 @@ def test_create_agent_returns_the_configured_agent(tmp_path):
     assert cfg.harness.environment == {
         "SCOPED": "selected",
         "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
+        "OPENCODE_CONFIG": "",
     }
     assert (cfg.model().provider, cfg.model().name) == ("vendor", "model")
     assert agent.model() == cfg.model()
@@ -212,7 +213,7 @@ def test_only_the_selected_product_reaches_the_agent(tmp_path):
         config, overrides={"model": "override/model", "agent": "custom-agent"},
     ).cfg
 
-    assert cfg.harness.name == "opencode"
+    assert cfg.harness.impl is OpenCodeHarness
     assert (cfg.model().provider, cfg.model().name) == ("override", "model")
     assert cfg.harness.options["agent"] == "custom-agent"
     assert cfg.harness.gateway is None
@@ -241,7 +242,7 @@ def test_native_harness_can_be_selected_as_the_single_product(
 
     cfg = createAgent(config).cfg
 
-    assert cfg.harness.name == "native"
+    assert cfg.harness.impl is NativeHarness
     assert (cfg.model().provider, cfg.model().name) == ("native", "model")
     assert cfg.harness.gateway.base_url == "http://127.0.0.1:9/v1"
     assert "gateway" not in cfg.harness.options
@@ -364,6 +365,28 @@ def test_open_code_native_paths_merge_common_and_group_environment(tmp_path):
     )
 
 
+def test_application_null_config_stays_null_when_agent_prepares_again(
+    tmp_path, monkeypatch,
+):
+    ambient = tmp_path / "ambient-config"
+    product = ambient / "opencode"
+    product.mkdir(parents=True)
+    (product / "opencode.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(ambient))
+    config = hostConfig(tmp_path)
+    assert config.getPath("opencodeConfig") is None
+    assert assembleHarnessConfig(config).config_file is None
+
+    assert createAgent(config).cfg.harness.config_file is None
+    inherited = EnvironmentPolicy(mode="host", inherit_home=True)
+    overridden = createAgent(config, environmentPolicy=inherited).cfg
+    assert overridden.exec.inherit_home is True
+    assert overridden.harness.config_file is None
+    assert listHarnessModels(config) == [
+        ModelConfig("vendor", "model"), ModelConfig("override", "model"),
+    ]
+
+
 def test_dummy_adapter_uses_the_public_assembly_paths(tmp_path):
     from examples.dummy_harness import DummyHarness
 
@@ -382,12 +405,13 @@ def test_dummy_adapter_uses_the_public_assembly_paths(tmp_path):
     )
     agent = createAgent(config)
     assert isinstance(agent, Agent)
-    assert agent.cfg.harness.name == DummyHarness.name
+    assert agent.cfg.harness.impl is DummyHarness
     assert agent.run(agent.newContext(), "hello").text == "dummy"
 
+    requireSandboxBackend()
     config.update({"executionEnvironment": {"mode": "sandbox"}})
     workflowAgent = createWorkflowAgent(config, work)
-    assert workflowAgent.cfg.harness.name == DummyHarness.name
+    assert workflowAgent.cfg.harness.impl is DummyHarness
     assert workflowAgent.cfg.exec.workspace_access == "read-only"
 
 

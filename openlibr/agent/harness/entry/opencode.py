@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING
 
 from ..base import Harness
 from ...exec.environment import EnvironmentRequirements
-from ...utils.configuration import HarnessConfigBuilder, ModelConfig
+from ...utils.configuration import ModelConfig
+
+if TYPE_CHECKING:
+    from ...configuration import AgentConfigBuilder
 
 
 class OpenCodeHarness(Harness):
@@ -71,6 +76,24 @@ class OpenCodeHarness(Harness):
                     "permissions must use OpenCode V1 permission syntax"
                 )
 
+    @classmethod
+    def validateConfigFile(cls, configFile: Path | None, options) -> None:
+        if configFile is not None and not configFile.is_file():
+            raise FileNotFoundError(configFile)
+
+    @classmethod
+    def validateExecutable(cls, value: str) -> str:
+        if os.sep in value or (os.altsep is not None and os.altsep in value):
+            candidate = Path(value).expanduser()
+            if not candidate.is_file():
+                raise FileNotFoundError(value)
+            if not os.access(candidate, os.X_OK):
+                raise PermissionError(value)
+            return str(candidate)
+        if shutil.which(value) is None:
+            raise FileNotFoundError(value)
+        return value
+
     @staticmethod
     def _pathValue(value: object, name: str) -> Path | None:
         if value is None:
@@ -88,11 +111,25 @@ class OpenCodeHarness(Harness):
         return super().parseModel(value)
 
     @classmethod
-    def assembleConfig(
-        cls, cfg: HarnessConfigBuilder, *,
+    def default(cls, cfg: "AgentConfigBuilder") -> None:
+        options = cfg.harness.options
+        options.setdefault("agent", "build")
+        options.setdefault("promptMode", "append")
+        if cfg.harness.executable() is None:
+            cfg.harness.executable("opencode")
+
+    @classmethod
+    def _configure(
+        cls, rootBuilder: "AgentConfigBuilder", *,
         environment=None, paths=None, configDirectory=None, settings=None,
     ) -> None:
-        values = dict(os.environ if environment is None else environment)
+        builder = rootBuilder.harness
+        inheritHome = (
+            rootBuilder.exec.mode() == "host"
+            and rootBuilder.exec.inherit_home()
+        )
+        values = dict(os.environ) if inheritHome else {}
+        values.update(environment or {})
         declared = dict(paths or {})
         if settings is not None:
             for name in ("database", "alwaysOnFile"):
@@ -110,12 +147,18 @@ class OpenCodeHarness(Harness):
             declared.get("opencodeAlwaysOn"), configDirectory,
         )
 
-        override = values.get("OPENCODE_CONFIG", "")
-        if override:
-            nativeConfig = cls._anchoredPath(override, configDirectory)
+        override = values.get("OPENCODE_CONFIG")
+        if "OPENCODE_CONFIG" in values:
+            nativeConfig = (
+                cls._anchoredPath(override, configDirectory) if override else None
+            )
         elif "opencodeConfig" in declared:
             nativeConfig = configFile
-        else:
+            if nativeConfig is None and builder.config_file() is None:
+                # Preserve an explicit "no file" decision in the prepared
+                # product environment, including across toBuilder()/prepare.
+                builder.environment.set("OPENCODE_CONFIG", "")
+        elif inheritHome:
             base = Path(
                 values.get("XDG_CONFIG_HOME") or Path.home() / ".config"
             ) / "opencode"
@@ -126,26 +169,28 @@ class OpenCodeHarness(Harness):
             nativeConfig = (
                 existing[0].expanduser().resolve() if len(existing) == 1 else None
             )
-        if cfg.config_file() is None and nativeConfig is not None:
-            cfg.config_file(str(nativeConfig))
+        else:
+            nativeConfig = None
+        if builder.config_file() is None and nativeConfig is not None:
+            builder.config_file(str(nativeConfig))
 
         override = values.get("OPENCODE_DB", "")
         if override:
             database = None if override == ":memory:" else (
                 cls._anchoredPath(override, configDirectory)
             )
-        elif "opencodeDatabase" not in declared:
+        elif "opencodeDatabase" not in declared and inheritHome:
             candidate = Path(
                 values.get("XDG_DATA_HOME")
                 or Path.home() / ".local" / "share"
             ) / "opencode" / "opencode.db"
             database = candidate.expanduser().resolve() if candidate.is_file() else None
         if database is not None:
-            cfg.default("database", str(database))
+            builder.options.setdefault("database", str(database))
         elif "opencodeDatabase" in declared:
-            cfg.default("database", None)
+            builder.options.setdefault("database", None)
         if "opencodeAlwaysOn" in declared:
-            cfg.default(
+            builder.options.setdefault(
                 "alwaysOnFile", None if alwaysOn is None else str(alwaysOn),
             )
 
@@ -197,19 +242,17 @@ class OpenCodeHarness(Harness):
         super().__init__(config)
         options = config.harness.options
         group = config.harness
-        self._executable = group.executable or "opencode"
+        self._executable = self._configuredExecutable(config) or "opencode"
         self._configFile = group.config_file
         self._gateway = group.gateway
         self._permissions = options.get("permissions")
         self._agent = options.get("agent", "build")
         self._promptMode = options.get("promptMode", "append")
-        if self._configFile is not None and not self._configFile.is_file():
-            raise FileNotFoundError(self._configFile)
 
     def _requirements(self) -> EnvironmentRequirements:
         options = self._cfg.harness.options
         group = self._cfg.harness
-        executable = group.executable or "opencode"
+        executable = self._configuredExecutable(self._cfg) or "opencode"
         configFile = group.config_file
         database = self._pathValue(options.get("database"), "database")
         alwaysOnFile = self._pathValue(

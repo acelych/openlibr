@@ -18,13 +18,6 @@ class DummyHarness(Harness):
     )
 
     @classmethod
-    def assembleConfig(
-        cls, cfg, *, environment=None, paths=None, configDirectory=None,
-        settings=None,
-    ) -> None:
-        return None
-
-    @classmethod
     def parseModel(cls, value):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("model must be a nonempty string")

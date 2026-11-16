@@ -21,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import assertCleanImport, preflight  # noqa: E402
 
-from openlibr.agent import Agent, AgentConfigBuilder, Harness  # noqa: E402
+from openlibr.agent import Agent, AgentConfigBuilder  # noqa: E402
+from openlibr.agent.harness.entry import OpenCodeHarness  # noqa: E402
 
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_model]
@@ -36,7 +37,7 @@ def test_agent_opencode_zero_config(tmp_path):
     project.mkdir()
 
     builder = AgentConfigBuilder().paths.workspace(project)
-    builder.harness.assembleWith(Harness.resolve("opencode").assembleConfig)
+    builder.harness(OpenCodeHarness)
     agent = Agent(builder)
     context = agent.newContext(project)
 

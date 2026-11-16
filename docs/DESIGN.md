@@ -803,15 +803,15 @@ environment 按使用范围保存字符串变量。getEnvironment(scope) 先取 
 
 executionEnvironment 在构建时绑定，声明本次运行的后端、工作区访问、只读／可写资源、运行时系统路径、网络和会话持久化。调用参数中的环境增量遵守这些访问与隔离约束。ExecutionEnvironment／RunEnvironment 位于 `openlibr/agent/exec/`，从 utils 中的 AgentConfig.exec 读取固定执行设置，每次运行由 Harness 基类打开和回收资源；`openlibr.agent` 下的执行依赖为 agent → harness → exec，通用配置与上下文位于三者依赖的 utils。上游默认临时根与产物根为 `~/.cache/agent`；实际文件投影、临时 HOME／TMP 和回收机制见 [AGENT 5.3](AGENT.md#53-exec-的独立接口)。应用配置转换、覆盖优先级与业务装配见 WORKFLOW 第 2 节。
 
-`protectedRoots` 不是用户配置项，默认 JSON 中没有该键；workflow 装配时由 `ProtectedResources` 把知识库根、config 文件、state、日志，以及各已配置 adapter 通过 `Harness.protectedPaths(cfg, *, environment)` 声明的 config／database／auth 等受保护安装资源注入 AgentConfig.exec.protectedRoots；`environment` 是 root common → harness → 本次显式 override 合并后的完整装配环境，与 adapter 的 `assembleConfig` 一致。任一已配置 adapter 无法完成装配或保护根解析时直接失败关闭，不跳过其保护根。RunEnvironment 在每次实际 `_bind` 时同时检查 source 与 target，拒绝任何与 protected root 重叠的用户投影、素材目录、workspace 或 task 元数据目录；checkpoint 含三份 JSONL 全文，不能通过素材或普通只读挂载泄露早期派生。原生执行明确需要的 session／config 文件可以由产品 requirements 在其精确声明路径上授权读取；授权范围仅限该路径，配置、日志或会话目录不得整体挂载。workflow 只接受 sandbox 模式，只投影本次素材和显式声明的客户端资源，不挂载整个仓库；host 模式在装配前直接拒绝。
+`protectedRoots` 不是用户配置项，默认 JSON 中没有该键；workflow 装配时由 `ProtectedResources` 把知识库根、config 文件、state、日志，以及各已配置 adapter 通过 `Harness.protectedPaths(cfg, *, environment)` 声明的 config／database／auth 等受保护安装资源注入 AgentConfig.exec.protectedRoots；`environment` 是 root common → harness → 本次显式 override 合并后的完整装配环境，与 `Harness.prepare` 一致。任一已配置 adapter 无法完成装配或保护根解析时直接失败关闭，不跳过其保护根。RunEnvironment 在每次实际 `_bind` 时同时检查 source 与 target，拒绝任何与 protected root 重叠的用户投影、素材目录、workspace 或 task 元数据目录；checkpoint 含三份 JSONL 全文，不能通过素材或普通只读挂载泄露早期派生。原生执行明确需要的 session／config 文件可以由产品 requirements 在其精确声明路径上授权读取；授权范围仅限该路径，配置、日志或会话目录不得整体挂载。workflow 只接受 sandbox 模式，只投影本次素材和显式声明的客户端资源，不挂载整个仓库；host 模式在装配前直接拒绝。
 
 #### 8.1.1 Agent 执行系统配置与 OpenLibr 应用配置
 
-应用的执行设置与业务设置共用 config.json 和 Config 持久化入口。pipeline 将执行设置转换为上游 utils 中的 AgentConfig，公共环境和 exec 固定字段统一校验，产品扩展项由对应 Harness 校验；知识库、日志和 checkpoint 设置由 OpenLibr 管理。`openlibr.pipeline` 只保留薄公开入口，内部按所有权委托给 `openlibr.assembly`：`snapshot`／`execution` 分别拥有配置快照与执行策略，`harness`／`agent` 负责 adapter 装配、模型发现与 Agent 构造组合，`client` 声明客户端资源；workflow 保护由 `target`／`protection`／`isolation`／`workflow` 中的 `WorkflowTarget`、`ProtectedResources`、`WorkflowPolicyAssembler`、`WorkflowIsolation` 与 `WorkflowAssembly` 分工。`WorkflowAssembly` 为一次 workflow 调用持有唯一 `ConfigSnapshot` 并传给 Agent 装配；已配置 adapter 的装配失败直接失败关闭，不裁剪保护根。binding target 占位符只由 exec 的 `BindingTargets` 解析。模块级公开入口只做薄委托，不承载业务流程或平行装配。
+应用的执行设置与业务设置共用 config.json 和 Config 持久化入口。pipeline 将执行设置转换为上游 utils 中的 AgentConfig，公共环境和 exec 固定字段统一校验，产品扩展项由所选实现类的 `validateInstallation(cfg)` 统一静态校验；知识库、日志和 checkpoint 设置由 OpenLibr 管理。应用配置的 `defaultHarness` 是产品选择字符串，由应用边界映射为具体 Harness 类并写入 `HarnessConfig.impl`；AgentConfig 与 HarnessConfig 不自行查找类或按名称解析执行实现。`openlibr.pipeline` 只保留薄公开入口，内部按所有权委托给 `openlibr.assembly`：`snapshot`／`execution` 分别拥有配置快照与执行策略，`harness`／`agent` 负责 adapter 装配、模型发现与 Agent 构造组合，`client` 声明客户端资源；workflow 保护由 `target`／`protection`／`isolation`／`workflow` 中的 `WorkflowTarget`、`ProtectedResources`、`WorkflowPolicyAssembler`、`WorkflowIsolation` 与 `WorkflowAssembly` 分工。`WorkflowAssembly` 为一次 workflow 调用持有唯一 `ConfigSnapshot` 并传给 Agent 装配；已配置 adapter 的装配失败直接失败关闭，不裁剪保护根。binding target 占位符只由 exec 的 `BindingTargets` 解析。模块级公开入口只做薄委托，不承载业务流程或平行装配。
 
 | 分区 | 配置项 | 所有者与使用者 |
 | --- | --- | --- |
-| Agent 执行系统 | `defaultHarness`、`harnesses.<selected>`、`executionEnvironment`、`environment.common`／`environment.<selected>`，以及该执行系统使用的 `workDirectory`、`alwaysOn`、`opencodeAlwaysOn`、`opencodeConfig`、`opencodeDatabase`、`temporary`、`artifacts` 等运行资源路径 | 由所选 Harness 的 entry 与 Execution 使用；只影响后续调用，不在线更换正在运行的 Agent 或 workflow |
+| Agent 执行系统 | `defaultHarness`、`harnesses.<selected>`、`executionEnvironment`、`environment.common`／`environment.<selected>`，以及该执行系统使用的 `workDirectory`、`alwaysOn`、`opencodeAlwaysOn`、`opencodeConfig`、`opencodeDatabase`、`temporary`、`artifacts` 等运行资源路径 | 由应用边界映射出的显式 Harness 类与 Execution 使用；只影响后续调用，不在线更换正在运行的 Agent 或 workflow |
 | OpenLibr 应用 | `logging`，以及知识库、state、日志等业务设施路径（`paths.library`、`paths.state`、`paths.logs`） | 由 RunLog、KnowledgeLibrary、workflow 和 LibView 管理界面使用；不随 harness 选择改变，也不因通用 Agent 调用自动创建 |
 
 `paths.library` 属于 OpenLibr 知识设施，Agent 执行系统不依赖该资源。通用 createAgent 与 AgentContext 可用于非知识管理的开发任务，此时 library 可以为 None 或不可读；这类调用不加载知识库、不创建 controller、不启动 workflow，也不获得业务读写权限。需要业务保护的 workflow 使用 createWorkflowAgent，由它额外注入 protectedRoots（含 adapter 配置与对话）、只读工作区和 sandbox 限制。接口及归属见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。createAgent 返回上游 Agent；Config 读取、AgentConfig 转换和业务保护由应用完成。接入映射见 AGENT 2.5 和 WORKFLOW 2.4。
@@ -820,7 +820,7 @@ adapter 仓库由 cfg.save/saveContext 显式保存。产品会话 id 与上下�
 
 同一执行系统内，`harnesses.<selected>` 中的字段由所选产品解释：
 
-- `defaultHarness`／harness 名称选择执行产品；`executable` 指定该产品的安装路径。
+- `defaultHarness`／harness 名称是应用配置层的产品选择；应用边界把它映射为具体 Harness 实现类并写入 `HarnessConfig.impl`，值对象本身不按名称查注册表。`executable` 指定该产品的安装路径。
 - `model` 指定调用模型；configFile 中的模型服务、认证和插件配置由原生产品加载。
 - `agent` 指定 replace 模式使用的原生 Agent 配置名称；OpenLibr 的业务 Agent、业务状态和管理员身份由 workflow 调度。
 - `promptMode` 决定提示词交付方式：append 使用 AGENTS.md／instructions，replace 覆盖原生 Agent 配置的 system 字段；业务角色与权限由 controller 确定。

@@ -24,9 +24,6 @@ class EchoHarness(Harness):
     name = "echo-test"
     contextStages = ("beforeRequest", "afterTurn")
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     features = ("alwaysOn", "cancellation", "streaming")
     executed: list[str] = []
 
@@ -53,10 +50,6 @@ class NoStageHarness(Harness):
     name = "no-stage"
     contextStages = ()
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
-
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
 
@@ -70,9 +63,6 @@ class NoStageHarness(Harness):
 class EchoTwoHarness(Harness):
     name = "echo-two"
 
-    @classmethod
-    def assembleConfig(cls, cfg) -> None:
-        return None
     features = ("alwaysOn", "cancellation", "streaming")
     executed: list[str] = []
 
@@ -97,7 +87,7 @@ def makeConfig(tmp_path: Path) -> AgentConfigBuilder:
         .exec.mode("host")
         .exec.temp_root(tmp_path / "runs")
         .exec.artifact_directory(tmp_path / "artifacts")
-        .harness.name("echo-test")
+        .harness(EchoHarness)
     )
 
 
@@ -114,7 +104,7 @@ def test_agent_construction_and_minimal_result(tmp_path):
     config = makeConfig(tmp_path)
     agent = Agent(config)
 
-    assert agent.cfg.harness.name == "echo-test"
+    assert agent.cfg.harness.impl is EchoHarness
     assert agent.cfg.revision == 0
     result = agent.run(agent.newContext(), "hello")
 
@@ -250,16 +240,16 @@ def test_derived_builder_creates_a_new_agent_with_another_harness(tmp_path):
     context = agent.newContext()
     previous = agent._harness
     oldCfg = agent.cfg
-    assert oldCfg.harness.name == "echo-test"
+    assert oldCfg.harness.impl is EchoHarness
 
-    other = Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness.name("echo-two"))
+    other = Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness(EchoTwoHarness))
 
     newCfg = other.cfg
     assert newCfg is not oldCfg
-    assert newCfg.harness.name == "echo-two"
-    assert oldCfg.harness.name == "echo-test"
+    assert newCfg.harness.impl is EchoTwoHarness
+    assert oldCfg.harness.impl is EchoHarness
     assert other._harness is not previous
-    assert agent.cfg.harness.name == oldCfg.harness.name
+    assert agent.cfg.harness.impl is oldCfg.harness.impl
     assert agent._harness is previous
     result = other.run(context, "after switch")
     assert result.text == "after switch"
@@ -283,9 +273,9 @@ def test_config_to_builder_keeps_the_construction_time_model(tmp_path):
 
     assert other.cfg is not oldCfg
     assert other.cfg.revision == 0
-    assert other.cfg.harness.name == "echo-test"
+    assert other.cfg.harness.impl is EchoHarness
     assert other.model() == listed
-    assert agent.cfg.harness.name == oldCfg.harness.name
+    assert agent.cfg.harness.impl is oldCfg.harness.impl
     assert oldCfg.model() == listed
     assert other.run(context, "derived").text == "derived"
     assert agent.run(context, "original").text == "original"
@@ -307,7 +297,7 @@ def test_agent_construction_validates_the_configured_model(tmp_path):
     assert agent.cfg.model() == listed
     assert agent.cfg.toDocument() == before
     assert agent.cfg.revision == 0
-    assert agent.cfg.harness.name == "echo-test"
+    assert agent.cfg.harness.impl is EchoHarness
 
     with pytest.raises(ValueError, match="discovered"):
         Agent(makeConfig(tmp_path).model(ModelConfig("source", "model", "high")))
@@ -331,7 +321,7 @@ def test_construction_fails_when_harness_model_discovery_fails(tmp_path):
 
 def test_run_validation_failure_keeps_the_appended_turn(tmp_path):
     agent = Agent(
-        AgentConfigBuilder(makeConfig(tmp_path)).harness.name("no-stage")
+        AgentConfigBuilder(makeConfig(tmp_path)).harness(NoStageHarness)
     )
     context = agent.newContext()
     context.setAlwaysOnText("system")
@@ -350,7 +340,7 @@ def test_run_validation_failure_keeps_the_appended_turn(tmp_path):
 
 def test_validation_failure_after_success_replaces_the_last_status(tmp_path):
     agent = Agent(
-        AgentConfigBuilder(makeConfig(tmp_path)).harness.name("no-stage")
+        AgentConfigBuilder(makeConfig(tmp_path)).harness(NoStageHarness)
     )
     context = agent.newContext()
     assert agent.run(context, "first").status == "succeeded"
@@ -429,11 +419,11 @@ def test_failed_new_agent_construction_leaves_the_old_agent_usable(
 
     monkeypatch.setattr(EchoTwoHarness, "__init__", fail)
     with pytest.raises(RuntimeError, match="candidate"):
-        Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness.name("echo-two"))
+        Agent(AgentConfigBuilder(makeConfig(tmp_path)).harness(EchoTwoHarness))
 
     assert agent._harness is previous
-    assert agent.cfg.harness.name == oldCfg.harness.name
-    assert agent.cfg.harness.name == "echo-test"
+    assert agent.cfg.harness.impl is oldCfg.harness.impl
+    assert agent.cfg.harness.impl is EchoHarness
     assert agent.run(context, "still usable").text == "still usable"
     assert EchoHarness.executed == ["echo-test"]
     assert EchoTwoHarness.executed == []

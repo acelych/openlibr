@@ -19,19 +19,13 @@ pytestmark = pytest.mark.unit
 
 def test_single_abstract_harness_and_shared_lifecycle():
     assert isabstract(Harness)
-    assert Harness.__abstractmethods__ == {
-        "_executeNative", "assembleConfig", "listModels",
-    }
+    assert Harness.__abstractmethods__ == {"_executeNative", "listModels"}
     assert not isabstract(OpenCodeHarness)
     assert not isabstract(NativeHarness)
     assert OpenCodeHarness._runInContext is Harness._runInContext
     assert NativeHarness._runInContext is Harness._runInContext
     with pytest.raises(TypeError, match="Override _executeNative"):
         class Bypass(Harness):
-            @classmethod
-            def assembleConfig(cls, cfg) -> None:
-                return None
-
             def _runInContext(self, context, **options):
                 pass
 
@@ -39,10 +33,6 @@ def test_single_abstract_harness_and_shared_lifecycle():
 def test_subclasses_may_implement_hooks():
     class HookHarness(Harness):
         name = "hook-harness-test"
-
-        @classmethod
-        def assembleConfig(cls, cfg) -> None:
-            return None
 
         @classmethod
         def configSchema(cls):
@@ -67,11 +57,11 @@ def test_subclasses_may_implement_hooks():
         def _executeNative(self):
             pass
 
-    assert HookHarness.resolve("hook-harness-test") is HookHarness
+    assert Harness.implementations()["hook-harness-test"] is HookHarness
 
 
 def test_adapter_extension_defaults_are_product_neutral():
-    group = HarnessConfig("probe")
+    group = HarnessConfig(None)
     assert Harness.supportedVersion is None
     assert OpenCodeHarness.supportedVersion == "1.19.4"
     assert NativeHarness.supportedVersion is None

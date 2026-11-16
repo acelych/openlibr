@@ -17,12 +17,12 @@ require `bwrap`, but still needs the host's native OpenCode configuration/auth.
 
 ### Zero-configuration host (`test_agent_opencode_zero_config.py`)
 
-Builds `AgentConfigBuilder().paths.workspace(project)` and wires the OpenCode
-installation assembler through
-`builder.harness.assembleWith(Harness.resolve("opencode").assembleConfig)`. The
-assembler only fills in the installed config file and `database` option (from
-`OPENCODE_CONFIG`/`OPENCODE_DB` or the host XDG directories); it does not read
-or bind `auth.json`/`session.json`. Host authentication and sessions remain
+Builds `AgentConfigBuilder().paths.workspace(project)` and binds the OpenCode
+implementation explicitly with `builder.harness(OpenCodeHarness)`. Construction
+calls `Harness.prepare`, whose product `_configure` hook only fills in the
+installed config file and `database` option (from `OPENCODE_CONFIG`/`OPENCODE_DB` or the host XDG
+directories); it does not read or bind `auth.json`/`session.json`. Product
+`default` is not applied automatically. Host authentication and sessions remain
 native to OpenCode, while sandbox runs still need explicit credential bindings.
 The independent builder otherwise defaults to `mode="host", inherit_home=True`,
 so OpenCode resolves its native config/model/auth/session from the host
