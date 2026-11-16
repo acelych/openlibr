@@ -137,16 +137,16 @@ class AgentChecksService:
                 f"{MessageSanitizer.sanitize(error)}",
             ))
             return checks
-        gateway = group.gateway
+        provider = group.provider
         if (
-            gateway is not None
-            and gateway.api_key_env is not None
-            and not environment.get(gateway.api_key_env)
+            provider is not None
+            and provider.api_key_env is not None
+            and not environment.get(provider.api_key_env)
         ):
             checks.append(Check(
                 label, "missing",
                 "Declared API key environment variable is missing or empty: "
-                + gateway.api_key_env,
+                + provider.api_key_env,
             ))
             return checks
         try:

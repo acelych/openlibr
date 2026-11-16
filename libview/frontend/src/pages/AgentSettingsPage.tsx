@@ -18,6 +18,7 @@ import { queryKeys } from '../api/queryKeys';
 import type {
   AdminJsonObject,
   AdminSettingsValues,
+  AgentProduct,
   AgentSettingsView,
   JsonValue,
 } from '../api/types';
@@ -77,6 +78,158 @@ function asString(value: JsonValue | undefined, fallback = ''): string {
 
 function asBoolean(value: JsonValue | undefined, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback;
+}
+
+function providerConfigurationProblem(
+  product: AgentProduct | undefined,
+  value: AdminJsonObject,
+): string | null {
+  const providerId = asString(value.provider).trim();
+  const baseUrl = asString(value.base_url).trim();
+  const apiKeyEnv = asString(value.api_key_env).trim();
+  const configured = Boolean(providerId || baseUrl || apiKeyEnv);
+  if (!configured) {
+    if (product?.providerRequired) {
+      const fixedId = product.providerId
+        ? `，Provider ID 固定为 ${product.providerId}`
+        : '';
+      return `${product.name} 必须配置 Provider${fixedId}；请同时填写 Provider ID 与 Base URL。`;
+    }
+    return null;
+  }
+  if (!providerId || !baseUrl) {
+    return 'Provider ID 与 Base URL 必须同时填写；只填写一项时不会保存 Provider 配置。';
+  }
+  if (product?.providerId && providerId !== product.providerId) {
+    return `${product.name} 的 Provider ID 固定为 ${product.providerId}。`;
+  }
+  return null;
+}
+
+function providerFieldsHint(product: AgentProduct | undefined): string {
+  if (!product) {
+    return 'Provider 是否必填由所选 Harness 决定。配置时与 Base URL 同时填写。';
+  }
+  if (product.providerRequired) {
+    const fixedId = product.providerId
+      ? `，Provider ID 固定为 ${product.providerId}`
+      : '';
+    return `${product.name} 必须配置 Provider${fixedId}，并与 Base URL 同时填写。`;
+  }
+  return `${product.name} 的 Provider 可选；留空使用原生配置。配置时与 Base URL 同时填写。`;
+}
+
+function ProviderFields({
+  value,
+  product,
+  disabled,
+  onChange,
+}: {
+  value: AdminJsonObject;
+  product: AgentProduct | undefined;
+  disabled: boolean;
+  onChange: (next: AdminJsonObject | null) => void;
+}): JSX.Element {
+  const [provider, setProvider] = useState(asString(value.provider));
+  const [baseUrl, setBaseUrl] = useState(asString(value.base_url));
+  const [apiKeyEnv, setApiKeyEnv] = useState(asString(value.api_key_env));
+
+  useEffect(() => {
+    setProvider(asString(value.provider));
+    setBaseUrl(asString(value.base_url));
+    setApiKeyEnv(asString(value.api_key_env));
+  }, [value.provider, value.base_url, value.api_key_env]);
+
+  const commit = (
+    nextProvider: string,
+    nextBaseUrl: string,
+    nextKeyEnv: string,
+  ): void => {
+    const providerId = nextProvider.trim();
+    const baseUrlValue = nextBaseUrl.trim();
+    const keyEnvValue = nextKeyEnv.trim();
+    if (!providerId && !baseUrlValue && !keyEnvValue) {
+      onChange(null);
+      return;
+    }
+    onChange({
+      provider: providerId,
+      base_url: baseUrlValue,
+      api_key_env: keyEnvValue ? keyEnvValue : null,
+    });
+  };
+  const problem = providerConfigurationProblem(product, {
+    provider,
+    base_url: baseUrl,
+    api_key_env: apiKeyEnv,
+  });
+
+  return (
+    <>
+      <div className="form-field">
+        <FieldLabel
+          htmlFor="agent-provider-id"
+          hint={providerFieldsHint(product)}
+        >
+          Provider ID
+        </FieldLabel>
+        <TextInput
+          id="agent-provider-id"
+          value={provider}
+          onChange={(next) => {
+            setProvider(next);
+            commit(next, baseUrl, apiKeyEnv);
+          }}
+          disabled={disabled}
+          placeholder={product?.providerId ?? 'provider-id'}
+          mono
+        />
+      </div>
+      <div className="form-field">
+        <FieldLabel
+          htmlFor="agent-provider-url"
+          hint="配置 Provider 时必填；使用绝对 HTTP 或 HTTPS 端点。"
+        >
+          Base URL
+        </FieldLabel>
+        <TextInput
+          id="agent-provider-url"
+          value={baseUrl}
+          onChange={(next) => {
+            setBaseUrl(next);
+            commit(provider, next, apiKeyEnv);
+          }}
+          disabled={disabled}
+          placeholder="http://127.0.0.1:8080/v1"
+          mono
+        />
+      </div>
+      <div className="form-field">
+        <FieldLabel
+          htmlFor="agent-provider-key"
+          hint="可选。只保存环境变量名，不保存凭据。"
+        >
+          API Key 环境变量（可选）
+        </FieldLabel>
+        <TextInput
+          id="agent-provider-key"
+          value={apiKeyEnv}
+          onChange={(next) => {
+            setApiKeyEnv(next);
+            commit(provider, baseUrl, next);
+          }}
+          disabled={disabled}
+          placeholder="API_KEY_ENV"
+          mono
+        />
+      </div>
+      {problem ? (
+        <p className="form-error" role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </>
+  );
 }
 
 function EnvironmentEditor({
@@ -218,6 +371,15 @@ function EnvironmentEditor({
   );
 }
 
+function DefaultModelNotice(): JSX.Element {
+  return (
+    <InlineNotice tone="info" title="默认模型在 OpenLibr 配置页选择">
+      默认模型由 OpenLibr 业务配置保存，Agent 配置和模型缓存由本页维护。
+      请前往 <a href="#/settings">OpenLibr 配置</a> 选择默认模型。
+    </InlineNotice>
+  );
+}
+
 function AgentCreationPanel({
   agent,
   onCreated,
@@ -231,10 +393,10 @@ function AgentCreationPanel({
   const [workspace, setWorkspace] = useState('');
   const [executable, setExecutable] = useState('');
   const [configFile, setConfigFile] = useState('');
-  const [gatewayUrl, setGatewayUrl] = useState('');
-  const [gatewayKey, setGatewayKey] = useState('');
+  const [providerDraft, setProviderDraft] = useState<AdminJsonObject>({});
   const [optionsText, setOptionsText] = useState('{}');
   const [formError, setFormError] = useState<string | null>(null);
+  const product = agent.products.find((item) => item.name === harness);
 
   const createMutation = useMutation({
     mutationFn: (patch: AdminSettingsValues) =>
@@ -246,6 +408,11 @@ function AgentCreationPanel({
   const create = (): void => {
     if (!harness) {
       setFormError('请选择 harness 实现。');
+      return;
+    }
+    const providerProblem = providerConfigurationProblem(product, providerDraft);
+    if (providerProblem) {
+      setFormError(providerProblem);
       return;
     }
     let options: JsonValue = {};
@@ -271,14 +438,8 @@ function AgentCreationPanel({
     if (configFile.trim()) {
       harnessPatch.config_file = configFile.trim();
     }
-    if (gatewayUrl.trim()) {
-      harnessPatch.gateway = {
-        base_url: gatewayUrl.trim(),
-        api_key_env: gatewayKey.trim() ? gatewayKey.trim() : null,
-      };
-    } else if (gatewayKey.trim()) {
-      setFormError('填写 Gateway API key 环境变量前需要先填写 Gateway base URL。');
-      return;
+    if (Object.keys(providerDraft).length > 0) {
+      harnessPatch.provider = providerDraft;
     }
     const patch: AdminSettingsValues = { harness: harnessPatch };
     if (workspace.trim()) {
@@ -308,9 +469,11 @@ function AgentCreationPanel({
       }
     >
       <p className="muted">
-        Agent 配置尚不存在。LibView 只在本次显式创建时写入
-        <code className="mono"> {agent.configPath}</code>，不会由读取操作自动创建。
-        保存前会执行与 Agent 保存相同的 Harness 静态校验；校验失败不会留下文件。
+        还没有 Agent 配置。选择 Harness；Provider 是否必填、是否固定 Provider ID
+        由所选 Harness 决定，未要求时留空使用原生配置。配置 Provider 时
+        Provider ID 与 Base URL 同时填写；API Key 环境变量可选。LibView
+        只在本次显式创建时写入{' '}
+        <code className="mono">{agent.configPath}</code>，读取不会自动创建文件。
       </p>
       {agent.blockedReason ? (
         <InlineNotice tone="warn" title="当前不可创建">
@@ -329,8 +492,8 @@ function AgentCreationPanel({
       ) : null}
       <div className="admin-form-grid">
         <div className="form-field">
-          <FieldLabel htmlFor="agent-create-harness" hint="来自应用边界显式注册的 harness 产品">
-            Harness 实现
+          <FieldLabel htmlFor="agent-create-harness" hint="选择执行产品">
+            Harness
           </FieldLabel>
           <select
             id="agent-create-harness"
@@ -340,7 +503,7 @@ function AgentCreationPanel({
             disabled={disabled}
           >
             {agent.products.length === 0 ? (
-              <option value="">没有可用产品</option>
+              <option value="">没有可用 Harness</option>
             ) : null}
             {agent.products.map((item) => (
               <option value={item.name} key={item.name}>
@@ -349,89 +512,74 @@ function AgentCreationPanel({
             ))}
           </select>
         </div>
-        <div className="form-field">
-          <FieldLabel
-            htmlFor="agent-create-workspace"
-            hint="仅 standalone Agent 使用；留空使用服务当前工作目录，OpenLibr workflow 始终使用自己的 work directory"
-          >
-            工作区
-          </FieldLabel>
-          <TextInput
-            id="agent-create-workspace"
-            value={workspace}
-            onChange={setWorkspace}
-            disabled={disabled}
-            placeholder="绝对路径"
-            mono
-          />
-        </div>
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-create-executable" hint="留空使用 adapter 默认定位">
-            可执行程序
-          </FieldLabel>
-          <TextInput
-            id="agent-create-executable"
-            value={executable}
-            onChange={setExecutable}
-            disabled={disabled}
-            placeholder="opencode / python"
-            mono
-          />
-        </div>
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-create-config-file" hint="留空使用 adapter 原生配置">
-            原生配置文件
-          </FieldLabel>
-          <TextInput
-            id="agent-create-config-file"
-            value={configFile}
-            onChange={setConfigFile}
-            disabled={disabled}
-            placeholder="绝对路径或相对 Agent 目录"
-            mono
-          />
-        </div>
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-create-gateway-url" hint="Native harness 需要该地址">
-            Gateway base URL
-          </FieldLabel>
-          <TextInput
-            id="agent-create-gateway-url"
-            value={gatewayUrl}
-            onChange={setGatewayUrl}
-            disabled={disabled}
-            placeholder="http://127.0.0.1:8080/v1"
-            mono
-          />
-        </div>
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-create-gateway-key" hint="只保存环境变量名，不保存凭据">
-            Gateway API key 环境变量
-          </FieldLabel>
-          <TextInput
-            id="agent-create-gateway-key"
-            value={gatewayKey}
-            onChange={setGatewayKey}
-            disabled={disabled}
-            placeholder="API_KEY_ENV"
-            mono
-          />
-        </div>
-      </div>
-      <div className="form-field">
-        <FieldLabel htmlFor="agent-create-options" hint="adapter residual options，JSON 对象">
-          Harness options
-        </FieldLabel>
-        <textarea
-          id="agent-create-options"
-          className="text-input mono"
-          value={optionsText}
-          onChange={(event) => setOptionsText(event.target.value)}
+        <ProviderFields
+          value={providerDraft}
+          product={product}
           disabled={disabled}
-          rows={5}
-          spellCheck={false}
+          onChange={(next) => setProviderDraft(next ?? {})}
         />
       </div>
+      <details className="advanced-settings">
+        <summary>高级 / 自动检测</summary>
+        <div className="admin-form-grid">
+          <div className="form-field">
+            <FieldLabel htmlFor="agent-create-executable" hint="留空使用产品默认定位">
+              可执行程序
+            </FieldLabel>
+            <TextInput
+              id="agent-create-executable"
+              value={executable}
+              onChange={setExecutable}
+              disabled={disabled}
+              placeholder="opencode / python"
+              mono
+            />
+          </div>
+          <div className="form-field">
+            <FieldLabel htmlFor="agent-create-config-file" hint="留空使用产品原生配置">
+              原生配置文件
+            </FieldLabel>
+            <TextInput
+              id="agent-create-config-file"
+              value={configFile}
+              onChange={setConfigFile}
+              disabled={disabled}
+              placeholder="绝对路径或相对 Agent 目录"
+              mono
+            />
+          </div>
+          <div className="form-field">
+            <FieldLabel
+              htmlFor="agent-create-workspace"
+              hint="仅 standalone Agent 使用；OpenLibr workflow 始终使用自己的 work directory"
+            >
+              Workspace（standalone）
+            </FieldLabel>
+            <TextInput
+              id="agent-create-workspace"
+              value={workspace}
+              onChange={setWorkspace}
+              disabled={disabled}
+              placeholder="留空使用服务当前工作目录"
+              mono
+            />
+          </div>
+        </div>
+        <div className="form-field">
+          <FieldLabel htmlFor="agent-create-options" hint="Harness options（JSON 对象）">
+            Harness options
+          </FieldLabel>
+          <textarea
+            id="agent-create-options"
+            className="text-input mono"
+            value={optionsText}
+            onChange={(event) => setOptionsText(event.target.value)}
+            disabled={disabled}
+            rows={5}
+            spellCheck={false}
+          />
+        </div>
+      </details>
     </Panel>
   );
 }
@@ -605,6 +753,15 @@ export function AgentSettingsPage(): JSX.Element {
   };
 
   const fieldsDisabled = !agent?.exists || !agent.writable || saveMutation.isPending;
+  const draftHarness = edits
+    ? asObject(getValue(edits.draft, 'harness'))
+    : {};
+  const providerProblem = providerConfigurationProblem(
+    agent?.products.find(
+      (item) => item.name === asString(draftHarness.impl),
+    ),
+    asObject(draftHarness.provider),
+  );
 
   const canSave = Boolean(
     agent?.exists &&
@@ -612,6 +769,7 @@ export function AgentSettingsPage(): JSX.Element {
       edits?.revision &&
       dirty &&
       !optionsError &&
+      !providerProblem &&
       !saveMutation.isPending,
   );
 
@@ -691,10 +849,7 @@ export function AgentSettingsPage(): JSX.Element {
           title="Agent 配置"
           description="读取 Agent 自有 config.json、模型缓存与上下文。"
         />
-        <InlineNotice tone="warn" title="Agent 配置不存在">
-          未找到 <code className="mono">{agent.configPath}</code>。首次配置需要通过
-          下方显式创建入口写入；读取操作不会自动创建文件。
-        </InlineNotice>
+        <DefaultModelNotice />
         <AgentCreationPanel
           agent={agent}
           onCreated={(view) => {
@@ -750,7 +905,7 @@ export function AgentSettingsPage(): JSX.Element {
   }
 
   const harness = asObject(getValue(draft, 'harness'));
-  const gateway = asObject(harness.gateway);
+  const provider = asObject(harness.provider);
   const environment = asObject(getValue(draft, 'environment'));
   const baselineEnvironment = asObject(getValue(baseline, 'environment'));
   const harnessEnvironment = asObject(harness.environment);
@@ -775,7 +930,7 @@ export function AgentSettingsPage(): JSX.Element {
     <>
       <PageHeader
         title="Agent 配置"
-        description="管理 Agent 自有的 harness、固定字段、options、exec、environment、模型缓存和上下文。保存不会写入 OpenLibr 业务 config.json。"
+        description="管理 Agent 自有的 Harness、Provider、options、exec、environment、模型缓存和上下文。保存不会写入 OpenLibr 业务 config.json。"
         actions={
           <div className="settings-toolbar">
             <span
@@ -810,6 +965,8 @@ export function AgentSettingsPage(): JSX.Element {
           </div>
         }
       />
+
+      <DefaultModelNotice />
 
       {agentQuery.isError ? (
         <InlineNotice tone="warn" title="刷新失败，保留上次 Agent 配置">
@@ -911,11 +1068,11 @@ export function AgentSettingsPage(): JSX.Element {
         </div>
       </Panel>
 
-      <Panel eyebrow="Harness" title="Harness 与固定字段">
+      <Panel eyebrow="Harness" title="Harness 与 Provider">
         <div className="admin-form-grid">
           <div className="form-field">
-            <FieldLabel htmlFor="agent-harness-impl" hint={product?.description ?? '来自已注册的 harness 产品'}>
-              Harness 实现
+            <FieldLabel htmlFor="agent-harness-impl" hint={product?.description ?? '选择执行产品'}>
+              Harness
             </FieldLabel>
             <select
               id="agent-harness-impl"
@@ -942,100 +1099,94 @@ export function AgentSettingsPage(): JSX.Element {
               ) : null}
             </select>
           </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-executable" hint="留空使用 adapter 默认定位">
-              可执行程序
-            </FieldLabel>
-            <TextInput
-              id="agent-executable"
-              value={asString(harness.executable)}
-              onChange={(value) =>
-                updateDraft('harness.executable', value === '' ? null : value)
-              }
-              disabled={fieldsDisabled}
-              placeholder="opencode / python"
-              mono
-            />
-          </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-config-file" hint="留空使用 adapter 原生配置">
-              原生配置文件
-            </FieldLabel>
-            <TextInput
-              id="agent-config-file"
-              value={asString(harness.config_file)}
-              onChange={(value) =>
-                updateDraft(
-                  'harness.config_file',
-                  value === '' ? null : value,
-                )
-              }
-              disabled={fieldsDisabled}
-              placeholder="绝对路径或相对 Agent 目录"
-              mono
-            />
-          </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-gateway-url" hint="受控 HTTP 端点，可留空">
-              Gateway base URL
-            </FieldLabel>
-            <TextInput
-              id="agent-gateway-url"
-              value={asString(gateway.base_url)}
-              onChange={(value) =>
-                updateDraft(
-                  'harness.gateway.base_url',
-                  value === '' ? null : value,
-                )
-              }
-              disabled={fieldsDisabled}
-              placeholder="http://127.0.0.1:8080/v1"
-              mono
-            />
-          </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-gateway-key" hint="只保存环境变量名，不保存凭据">
-              Gateway API key 环境变量
-            </FieldLabel>
-            <TextInput
-              id="agent-gateway-key"
-              value={asString(gateway.api_key_env)}
-              onChange={(value) =>
-                updateDraft(
-                  'harness.gateway.api_key_env',
-                  value === '' ? null : value,
-                )
-              }
-              disabled={fieldsDisabled}
-              placeholder="API_KEY_ENV"
-              mono
-            />
-          </div>
-        </div>
-
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-options" hint="adapter residual options，JSON 对象">
-            Harness options
-          </FieldLabel>
-          <textarea
-            id="agent-options"
-            className="text-input mono"
-            value={optionsText}
-            onChange={(event) => updateOptions(event.target.value)}
+          <ProviderFields
+            value={provider}
+            product={product}
             disabled={fieldsDisabled}
-            rows={6}
-            spellCheck={false}
+            onChange={(next) =>
+              next === null
+                ? deleteDraft('harness.provider')
+                : updateDraft('harness.provider', next)
+            }
           />
-          {optionsError ? (
-            <p className="form-error" role="alert">
-              {optionsError}
-            </p>
-          ) : null}
         </div>
+
+        <details className="advanced-settings">
+          <summary>高级 / 自动检测</summary>
+          <div className="admin-form-grid">
+            <div className="form-field">
+              <FieldLabel htmlFor="agent-executable" hint="留空使用产品默认定位">
+                可执行程序
+              </FieldLabel>
+              <TextInput
+                id="agent-executable"
+                value={asString(harness.executable)}
+                onChange={(value) =>
+                  updateDraft('harness.executable', value === '' ? null : value)
+                }
+                disabled={fieldsDisabled}
+                placeholder="opencode / python"
+                mono
+              />
+            </div>
+
+            <div className="form-field">
+              <FieldLabel htmlFor="agent-config-file" hint="留空使用产品原生配置">
+                原生配置文件
+              </FieldLabel>
+              <TextInput
+                id="agent-config-file"
+                value={asString(harness.config_file)}
+                onChange={(value) =>
+                  updateDraft(
+                    'harness.config_file',
+                    value === '' ? null : value,
+                  )
+                }
+                disabled={fieldsDisabled}
+                placeholder="绝对路径或相对 Agent 目录"
+                mono
+              />
+            </div>
+
+            <div className="form-field">
+              <FieldLabel
+                htmlFor="agent-workspace"
+                hint="仅 standalone Agent 使用；OpenLibr workflow 始终使用自己的 work directory"
+              >
+                Workspace（standalone）
+              </FieldLabel>
+              <TextInput
+                id="agent-workspace"
+                value={asString(getValue(draft, 'paths.workspace'))}
+                onChange={(value) => updateDraft('paths.workspace', value)}
+                disabled={fieldsDisabled}
+                placeholder="绝对路径"
+                mono
+              />
+            </div>
+          </div>
+
+          <div className="form-field">
+            <FieldLabel htmlFor="agent-options" hint="Harness options（JSON 对象）">
+              Harness options
+            </FieldLabel>
+            <textarea
+              id="agent-options"
+              className="text-input mono"
+              value={optionsText}
+              onChange={(event) => updateOptions(event.target.value)}
+              disabled={fieldsDisabled}
+              rows={6}
+              spellCheck={false}
+            />
+            {optionsError ? (
+              <p className="form-error" role="alert">
+                {optionsError}
+              </p>
+            ) : null}
+          </div>
+        </details>
       </Panel>
 
       <Panel eyebrow="Execution environment" title="Exec 与执行策略">
@@ -1195,7 +1346,10 @@ export function AgentSettingsPage(): JSX.Element {
       >
         <p className="muted">
           缓存位于 <code className="mono">{agent.configPath.replace(/config\.json$/, 'models.json')}</code>，
-          只保存模型列表、发现时间和失效标记，不含凭据。刷新保存 Agent 配置后会将缓存标记为失效。
+          只保存模型列表、发现时间和失效标记等元数据，不含凭据。模型列表来自
+          Harness 模型发现，不能在页面手工添加。reasoning 仅用于展示和执行，
+          不参与 OpenLibr 默认 model 选择；context window 暂不提供，页面不展示。
+          刷新模型会重新发现并更新缓存；保存 Agent 配置后缓存会标记为失效。
         </p>
         <div className="admin-status-grid">
           <div>
@@ -1223,11 +1377,12 @@ export function AgentSettingsPage(): JSX.Element {
             {errorMessage(refreshMutation.error)}
           </InlineNotice>
         ) : null}
-        {models.models.length > 0 ? (
+        {models.entries.length > 0 ? (
           <div className="chip-row">
-            {models.models.map((model) => (
-              <Chip tone="neutral" key={model}>
-                {model}
+            {models.entries.map((entry) => (
+              <Chip tone="neutral" key={entry.label}>
+                {entry.label}
+                {entry.reasoning ? ` · reasoning ${entry.reasoning}` : ''}
               </Chip>
             ))}
           </div>

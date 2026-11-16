@@ -1,7 +1,7 @@
 """HTTP adaptation over the Agent-owned configuration boundary.
 
 The service translates request shapes and errors into the LibView API.  All
-directory resolution, schema v4 document handling, revisions, candidate
+directory resolution, schema v5 document handling, revisions, candidate
 validation and model-cache aggregation belong to
 :class:`openlibr.agent.AgentConfig`; this module only projects its public values
 and maps failures to HTTP status codes.
@@ -24,6 +24,7 @@ from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config, ConfigBusyError
 
 from ..monitor import ApiError
+from ..runs import loadConfig
 from .messages import MessageSanitizer
 
 
@@ -34,19 +35,37 @@ class AgentSettingsService:
     CREATE_SECTIONS = {"paths", "environment", "exec", "harness"}
     FIELD_NOTES = {
         "paths.workspace": (
-            "Used only when a standalone Agent is constructed; OpenLibr "
+            "Optional standalone-only setting in the advanced area; OpenLibr "
             "workflows always use their own work directory."
+        ),
+        "harness.provider.provider": (
+            "Whether a provider is required and whether its id is fixed is "
+            "declared by the selected harness; configure this id together with "
+            "base_url when using a provider."
+        ),
+        "harness.provider.base_url": (
+            "Required together with the Provider ID when a provider is "
+            "configured; must be an absolute HTTP or HTTPS URL."
+        ),
+        "harness.provider.api_key_env": (
+            "Optional environment variable name; credentials themselves are "
+            "never saved."
         ),
     }
 
     def __init__(
         self, directory: str | Path | None = None,
         *, implementations: Mapping[str, type] | None = None,
+        openLibrConfigPath: str | Path | None = None,
     ) -> None:
         self._directory = AgentConfig.adapterDirectory(directory)
         self._implementations = (
             HarnessProducts.mapping()
             if implementations is None else dict(implementations)
+        )
+        self._openLibrConfigPath = (
+            None if openLibrConfigPath is None
+            else Path(openLibrConfigPath).expanduser().resolve()
         )
 
     @property
@@ -316,6 +335,7 @@ class AgentSettingsService:
                 self._directory, patch,
                 expectedRevision=config.revision,
                 implementations=self._implementations,
+                validateCandidate=self._validateOpenLibrDefaultModel,
             )
         except AgentConfigRequestError as error:
             raise ApiError(400, str(error)) from None
@@ -332,6 +352,7 @@ class AgentSettingsService:
         try:
             AgentConfig.createFrom(
                 directory, body, implementations=self._implementations,
+                validateCandidate=self._validateOpenLibrDefaultModel,
             )
         except AgentConfigRequestError as error:
             raise ApiError(400, str(error)) from None
@@ -343,6 +364,40 @@ class AgentSettingsService:
                 "Agent configuration could not be created: "
                 f"{MessageSanitizer.sanitize(error)}",
             ) from None
+
+    def _validateOpenLibrDefaultModel(self, candidate: AgentConfig) -> None:
+        path = self._openLibrConfigPath
+        if path is None:
+            return
+        binding = loadConfig(path)
+        if binding.error is not None:
+            raise ApiError(
+                422,
+                "The OpenLibr default model cannot be validated: "
+                f"{MessageSanitizer.sanitize(binding.error)}",
+            )
+        config = binding.config
+        if config is None or config.model is None:
+            return
+        group = candidate.harness
+        if group is None or group.impl is None:
+            return
+        try:
+            model = group.impl.parseModel(config.model)
+        except (ValueError, TypeError) as error:
+            raise ApiError(
+                422,
+                "The OpenLibr default model is invalid: "
+                f"{MessageSanitizer.sanitize(error)}",
+            ) from None
+        provider = group.provider
+        if provider is not None and model.provider != provider.provider:
+            raise ApiError(
+                422,
+                "The OpenLibr default model provider "
+                f"{model.provider!r} does not match the configured Agent "
+                f"provider {provider.provider!r}",
+            )
 
     def _cleanupFailedCreate(
         self, *, rootExisted: bool, lockPath: Path, lockExisted: bool,
@@ -412,10 +467,11 @@ class AgentSettingsService:
             "configFile": (
                 None if group.config_file is None else str(group.config_file)
             ),
-            "gateway": (
-                None if group.gateway is None else {
-                    "base_url": group.gateway.base_url,
-                    "api_key_env": group.gateway.api_key_env,
+            "provider": (
+                None if group.provider is None else {
+                    "provider": group.provider.provider,
+                    "base_url": group.provider.base_url,
+                    "api_key_env": group.provider.api_key_env,
                 }
             ),
             "options": sorted(group.options),
@@ -460,18 +516,27 @@ class AgentSettingsService:
                 "stale": True,
                 "discoveredAt": None,
                 "models": [],
+                "entries": [],
                 "reason": "The model cache has not been discovered yet",
             }
         selected = list(snapshot.specs if models is None else models)
+        entries = [
+            {
+                "label": self.modelLabel(snapshot.harness, model),
+                "provider": model.provider,
+                "name": model.name,
+                "reasoning": model.reasoning,
+                "contextWindow": None,
+            }
+            for model in selected
+        ]
         return {
             "harness": snapshot.harness,
             "available": bool(selected),
             "stale": snapshot.stale,
             "discoveredAt": snapshot.discoveredAt,
-            "models": [
-                self.modelLabel(snapshot.harness, model)
-                for model in selected
-            ],
+            "models": [entry["label"] for entry in entries],
+            "entries": entries,
             "reason": (
                 "The model cache is stale; refresh it before selecting a model"
                 if snapshot.stale else None

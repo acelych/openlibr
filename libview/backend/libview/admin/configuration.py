@@ -165,6 +165,13 @@ class ConfigurationEditor:
             if group is None or group.impl is None:
                 raise ValueError("the Agent harness is not configured")
             model = group.impl.parseModel(selector)
+            provider = group.provider
+            if provider is not None and model.provider != provider.provider:
+                raise ValueError(
+                    "the selected model provider "
+                    f"{model.provider!r} does not match the configured Agent "
+                    f"provider {provider.provider!r}"
+                )
         except ApiError as error:
             raise ApiError(422, f"Invalid model: {error.message}") from None
         except (ValueError, TypeError, KeyError) as error:

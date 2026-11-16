@@ -85,6 +85,22 @@ const models: AdminModels = {
   stale: false,
   discoveredAt: '2026-01-01T00:00:00Z',
   models: ['openai/gpt-5', 'cannbot/GLM-5'],
+  entries: [
+    {
+      label: 'openai/gpt-5',
+      provider: 'openai',
+      name: 'gpt-5',
+      reasoning: null,
+      contextWindow: null,
+    },
+    {
+      label: 'cannbot/GLM-5',
+      provider: 'cannbot',
+      name: 'GLM-5',
+      reasoning: 'high',
+      contextWindow: null,
+    },
+  ],
   reason: null,
 };
 
@@ -171,6 +187,11 @@ describe('OpenLibr configuration page', () => {
     const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(saved);
 
     renderPage();
+    expect(
+      await screen.findByText(/模型下拉选项来自 Agent 模型缓存/),
+    ).toBeVisible();
+    expect(screen.queryByText(/adapter 契约/)).toBeNull();
+    expect(screen.queryByText(/reasoning 仅展示/)).toBeNull();
     const select = await screen.findByLabelText(/^默认 model/);
     fireEvent.change(select, { target: { value: 'openai/gpt-5' } });
     fireEvent.click(

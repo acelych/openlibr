@@ -8,7 +8,7 @@ import pytest
 from libview.admin.paths import PathSafety
 from libview.admin.settings import Redaction
 from libview.admin.version import VersionProbe
-from openlibr.assembly.harness import AgentGateway
+from openlibr.assembly.harness import AgentProvider
 
 pytestmark = pytest.mark.unit
 
@@ -20,7 +20,7 @@ def test_redaction_nulls_environment_and_credential_fields():
             "common": {"API_TOKEN": "secret", "PLAIN": "value"},
         },
         "model": "provider/model",
-        "agent": {"harness": {"gateway": {"api_key_env": "API_TOKEN"}}},
+        "agent": {"harness": {"provider": {"api_key_env": "API_TOKEN"}}},
     }
     redacted, fields = Redaction.apply(values)
     assert redacted["paths"]["library"] == "library"
@@ -32,15 +32,26 @@ def test_redaction_nulls_environment_and_credential_fields():
     assert values["environment"]["common"]["API_TOKEN"] == "secret"
 
 
-def test_agent_gateway_comes_only_from_the_fixed_shape():
-    gateway = AgentGateway.parse("http://127.0.0.1:8080/v1")
-    assert gateway is not None
-    assert gateway.base_url == "http://127.0.0.1:8080/v1"
-    assert gateway.api_key_env is None
+def test_agent_provider_requires_an_explicit_id_with_the_fixed_shape():
+    with pytest.raises(ValueError, match="bare URL"):
+        AgentProvider.parse("http://127.0.0.1:8080/v1")
 
-    with pytest.raises(ValueError, match="Unknown gateway keys"):
-        AgentGateway.parse({
-            "baseUrl": "http://127.0.0.1:8080/v1",
+    provider = AgentProvider.parse({
+        "provider": "cannbot",
+        "base_url": "http://127.0.0.1:8080/v1",
+    })
+    assert provider is not None
+    assert provider.provider == "cannbot"
+    assert provider.base_url == "http://127.0.0.1:8080/v1"
+    assert provider.api_key_env is None
+
+    with pytest.raises(ValueError, match="provider.provider is required"):
+        AgentProvider.parse({"base_url": "http://127.0.0.1:8080/v1"})
+
+    with pytest.raises(ValueError, match="Unknown provider keys"):
+        AgentProvider.parse({
+            "provider": "cannbot",
+            "base_url": "http://127.0.0.1:8080/v1",
             "apiKeyEnv": "LEGACY_KEY",
         })
 

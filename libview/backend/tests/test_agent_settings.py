@@ -26,7 +26,7 @@ class AgentSettingsHarness(Harness):
     name = "settings-test"
 
     def listModels(self):
-        return [ModelSpec("vendor", "model")]
+        return [ModelSpec("vendor", "model", "high")]
 
     def _executeNative(self) -> None:
         return None
@@ -84,6 +84,13 @@ def test_agent_models_refresh_writes_the_cache(tmp_path):
     assert view["available"] is True
     assert view["stale"] is False
     assert view["models"] == ["vendor/model"]
+    assert view["entries"] == [{
+        "label": "vendor/model",
+        "provider": "vendor",
+        "name": "model",
+        "reasoning": "high",
+        "contextWindow": None,
+    }]
     document = json.loads(service.modelsFile.read_text())
     assert document["harness"] == AgentSettingsHarness.name
     assert document["stale"] is False

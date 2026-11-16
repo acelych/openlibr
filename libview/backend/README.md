@@ -102,7 +102,7 @@ history caches.
 
 Configuration ownership is split into two directories and two services.
 `AgentConfig` is the single owner of `~/.agents/adapter/config.json`
-(AgentConfig schema v4) and its `models.json` cache entry (model list, discovery
+(AgentConfig schema v5) and its `models.json` cache entry (model list, discovery
 time, stale flag; no credentials), and it exposes the `contexts/` location;
 `AgentSettingsService` maps those public methods to HTTP, `ModelConfig` owns the
 cache state and `AgentConfig.refreshModels` performs discovery through
@@ -111,7 +111,15 @@ cache state and `AgentConfig.refreshModels` performs discovery through
 `model` selection. There is no `AgentSettings`/`AgentProfile` facade.
 `PUT /api/admin/agent` and `PUT /api/admin/settings` use
 different patches and never write into each other's file; Agent saves first
-write `config.json` and then best-effort mark the model cache stale. A failed
+write `config.json` and then best-effort mark the model cache stale. Agent
+saves also read the OpenLibr default `model` at the application boundary: when
+one is configured, the candidate harness parses it and its provider must match
+the candidate `ProviderConfig`, otherwise the save returns 422 without writing
+the Agent configuration. That cross-configuration check enters
+`AgentConfig.createFrom`/`updateFrom` as a generic `validateCandidate`
+callback, so `AgentConfig` never depends on the OpenLibr Config. Harness
+products declare `providerRequired`/`providerId`; the `products` DTO exposes
+both and the frontend does not branch on product names. A failed
 config write leaves the cache unchanged, and a failed invalidation does not roll
 back the published config. `AgentConfig.saveTo` without `expectedRevision`
 keeps the published revision; the HTTP revision is the decimal text of the
@@ -129,8 +137,15 @@ differs from that directory, so a relative `harness.config_file` can never be
 anchored outside the Agent directory.
 OpenLibr model saves require the selected provider/name to be present in the
 fresh Agent model cache only when the patch actually changes the default
-`model`; a missing, stale, corrupt or other-harness cache fails closed then but
-does not block unrelated `logging`/`paths` saves. Agent checks and Agent saves
+`model`. When the Agent configuration has a `ProviderConfig`, the parsed model
+provider must equal `harness.provider.provider`; Native's provider id is fixed
+to `native` by Agent static validation, while OpenCode without a provider keeps
+the native-config semantics. A missing, stale, corrupt or other-harness cache,
+or a provider/model mismatch, fails closed then but does not block unrelated
+`logging`/`paths` saves. Model options come only from Harness discovery (manual
+add is not offered); `reasoning` is a display/execution parameter and does not
+participate in default-model selection, and `contextWindow` stays null because
+it is not provided. Agent checks and Agent saves
 also consume `protectedPaths(cfg, environment=<complete root+harness
 environment>)`: a failing adapter is `unavailable` in checks and rejected with
 422 before any write. An Agent configuration lock held by another writer returns

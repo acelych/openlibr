@@ -616,8 +616,8 @@ export function SettingsPage(): JSX.Element {
 
       <Panel eyebrow="Model selection" title="默认模型">
         <p className="muted">
-          模型下拉选项来自 Agent 模型发现缓存；保存结果写回 OpenLibr 业务配置。Agent 配置和
-          模型缓存本身在“Agent 配置”页维护。
+          模型下拉选项来自 Agent 模型缓存，保存结果写回 OpenLibr 业务配置。
+          Agent 配置和模型缓存本身在“Agent 配置”页维护。
         </p>
         {modelsUnavailable ? (
           <InlineNotice tone="warn" title="Agent 模型缓存不可用">
@@ -631,7 +631,7 @@ export function SettingsPage(): JSX.Element {
           <div className="form-field">
             <FieldLabel
               htmlFor="admin-default-model"
-              hint="留空使用产品原生默认模型"
+              hint="留空使用产品原生默认模型；选项来自 Agent 模型缓存。"
             >
               默认 model
             </FieldLabel>

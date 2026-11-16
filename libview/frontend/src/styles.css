@@ -2673,6 +2673,27 @@ code {
   margin-top: 14px;
 }
 
+.advanced-settings {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.advanced-settings > summary {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-settings[open] > summary {
+  margin-bottom: 12px;
+  color: var(--text);
+}
+
 .form-field {
   display: grid;
   align-content: start;

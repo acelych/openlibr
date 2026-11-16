@@ -11,10 +11,10 @@ import pytest
 from openlibr.agent import (
     AgentConfig,
     EnvironmentPolicy,
-    GatewayConfig,
     HarnessConfig,
     ModelSpec,
     PathConfig,
+    ProviderConfig,
 )
 from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config
@@ -49,7 +49,7 @@ def writeAgent(
     exec: EnvironmentPolicy | None = None,
     executable: str | None = None,
     config_file: Path | None = None,
-    gateway: GatewayConfig | None = None,
+    provider: ProviderConfig | None = None,
 ) -> AgentSettingsService:
     settings = AgentSettingsService()
     config = AgentConfig(
@@ -61,7 +61,7 @@ def writeAgent(
             options or {},
             executable=executable,
             config_file=config_file,
-            gateway=gateway,
+            provider=provider,
         ),
     )
     config.saveTo(settings.directory, expectedRevision=None)
@@ -233,13 +233,84 @@ def test_missing_agent_configuration_can_be_created_explicitly(tmp_path):
 
     settings = AgentSettingsService()
     document = json.loads(settings.configFile.read_text(encoding="utf-8"))
-    assert document["schemaVersion"] == 4
+    assert document["schemaVersion"] == 5
     assert document["harness"]["impl"] == "opencode"
 
     duplicate = client.post("/api/admin/agent", json={
         "harness": {"impl": "opencode"},
     })
     assert duplicate.status_code == 409
+
+
+def test_agent_view_exposes_the_required_provider_id(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    writeAgent(
+        tmp_path,
+        provider=ProviderConfig(
+            "http://127.0.0.1:8080/v1", provider="vendor",
+        ),
+    )
+    client = TestClient(create_app(config.configFile))
+
+    view = _agent(client)
+
+    assert view["harness"]["provider"] == {
+        "provider": "vendor",
+        "base_url": "http://127.0.0.1:8080/v1",
+        "api_key_env": None,
+    }
+    assert view["fieldNotes"]["harness.provider.provider"]
+    assert view["fieldNotes"]["harness.provider.base_url"]
+    assert view["fieldNotes"]["harness.provider.api_key_env"]
+    products = {product["name"]: product for product in view["products"]}
+    assert products["native"]["providerRequired"] is True
+    assert products["native"]["providerId"] == "native"
+    assert products["opencode"]["providerRequired"] is False
+    assert products["opencode"]["providerId"] is None
+
+
+def test_agent_provider_update_must_match_the_openlibr_default_model(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    config.update({"model": "vendor/gpt-5"})
+    config.save()
+    agent = writeAgent(
+        tmp_path,
+        provider=ProviderConfig(
+            "http://127.0.0.1:8080/v1", provider="vendor",
+        ),
+    )
+    client = TestClient(create_app(config.configFile))
+    view = _agent(client)
+    original = agent.configFile.read_bytes()
+
+    rejected = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {
+            "harness": {
+                "provider": {
+                    "provider": "other",
+                    "base_url": "http://127.0.0.1:9090/v1",
+                },
+            },
+        },
+    })
+    assert rejected.status_code == 422
+    assert "default model provider" in rejected.json()["error"]
+    assert agent.configFile.read_bytes() == original
+
+    saved = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {
+            "harness": {
+                "provider": {
+                    "provider": "vendor",
+                    "base_url": "http://127.0.0.1:9090/v1",
+                },
+            },
+        },
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["harness"]["provider"]["provider"] == "vendor"
 
 
 def test_agent_configuration_creation_fails_closed_without_writing(tmp_path):
@@ -259,11 +330,32 @@ def test_agent_configuration_creation_fails_closed_without_writing(tmp_path):
     assert "not registered" in unknownHarness.json()["error"]
     assert not settings.configFile.exists()
 
-    nativeWithoutGateway = client.post("/api/admin/agent", json={
+    nativeWithoutProvider = client.post("/api/admin/agent", json={
         "harness": {"impl": "native"},
     })
-    assert nativeWithoutGateway.status_code == 422
-    assert "gateway" in nativeWithoutGateway.json()["error"]
+    assert nativeWithoutProvider.status_code == 422
+    assert "provider" in nativeWithoutProvider.json()["error"]
+    assert not settings.configFile.exists()
+
+
+def test_agent_creation_must_match_the_openlibr_default_model(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    config.update({"model": "vendor/gpt-5"})
+    config.save()
+    client = TestClient(create_app(config.configFile))
+    settings = AgentSettingsService()
+
+    rejected = client.post("/api/admin/agent", json={
+        "harness": {
+            "impl": "opencode",
+            "provider": {
+                "provider": "other",
+                "base_url": "http://127.0.0.1:9090/v1",
+            },
+        },
+    })
+    assert rejected.status_code == 422
+    assert "default model provider" in rejected.json()["error"]
     assert not settings.configFile.exists()
 
 
@@ -282,6 +374,13 @@ def test_agent_model_cache_display_refresh_and_stale(tmp_path, monkeypatch):
     cached = client.get("/api/admin/models")
     assert cached.status_code == 200, cached.text
     assert cached.json()["models"] == ["openai/gpt-5"]
+    assert cached.json()["entries"] == [{
+        "label": "openai/gpt-5",
+        "provider": "openai",
+        "name": "gpt-5",
+        "reasoning": None,
+        "contextWindow": None,
+    }]
     assert cached.json()["stale"] is False
     assert cached.json()["harness"] == "opencode"
 
@@ -398,6 +497,60 @@ def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
     })
     assert rejected.status_code == 422
     assert "Invalid model" in rejected.json()["error"]
+
+
+def test_openlibr_model_selection_requires_the_configured_agent_provider(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(
+        tmp_path,
+        provider=ProviderConfig(
+            "http://127.0.0.1:8080/v1", provider="vendor",
+        ),
+    )
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5"), ModelSpec("vendor", "gpt-5")],
+        root=agent.directory, harness="opencode",
+    )
+    client = TestClient(create_app(config.configFile))
+
+    mismatch = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert mismatch.status_code == 422
+    assert "does not match the configured Agent provider" in mismatch.json()["error"]
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+
+    saved = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "vendor/gpt-5"},
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["values"]["model"] == "vendor/gpt-5"
+
+
+def test_openlibr_model_selection_requires_a_native_provider_identity(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(
+        tmp_path,
+        harness="native",
+        provider=ProviderConfig(
+            "http://127.0.0.1:8080/v1", provider="native",
+        ),
+    )
+    document = json.loads(agent.configFile.read_text(encoding="utf-8"))
+    document["harness"]["provider"]["provider"] = "vendor"
+    agent.configFile.write_text(json.dumps(document), encoding="utf-8")
+    client = TestClient(create_app(config.configFile))
+
+    rejected = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "gpt-5"},
+    })
+    assert rejected.status_code == 422
+    assert "Invalid model" in rejected.json()["error"]
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+    assert agent.modelsFile.exists() is False
 
 
 def test_openlibr_model_selection_rejects_stale_or_foreign_model_cache(tmp_path):

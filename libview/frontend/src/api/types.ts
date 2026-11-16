@@ -248,6 +248,8 @@ export type AdminSettingsValues = AdminJsonObject;
 export interface AgentProduct {
   name: string;
   description: string;
+  providerRequired: boolean;
+  providerId: string | null;
 }
 
 export interface AdminLibrary {
@@ -283,12 +285,21 @@ export interface AdminChecks {
   checks: AdminCheck[];
 }
 
+export interface AgentModelEntry {
+  label: string;
+  provider: string;
+  name: string;
+  reasoning: string | null;
+  contextWindow: number | null;
+}
+
 export interface AdminModels {
   harness: string | null;
   available: boolean;
   stale: boolean;
   discoveredAt: string | null;
   models: string[];
+  entries: AgentModelEntry[];
   reason: string | null;
 }
 
@@ -296,7 +307,11 @@ export interface AgentHarnessView {
   name: string;
   executable: string | null;
   configFile: string | null;
-  gateway: { base_url: string; api_key_env: string | null } | null;
+  provider: {
+    provider: string;
+    base_url: string;
+    api_key_env: string | null;
+  } | null;
   options: string[];
   environment: string[];
 }

@@ -22,6 +22,7 @@ from .admin import (
 )
 from .layout import LayoutService
 from .monitor import ApiError, MonitorService
+from .runs import defaultConfigPath
 
 
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -98,7 +99,11 @@ def _invalidConstant(token: str):
 def create_app(config_path: str | Path | None = None, frontend_dist: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="LibView", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     monitor = MonitorService(config_path)
-    agentAdmin = AgentSettingsService()
+    openLibrConfigPath = (
+        defaultConfigPath() if config_path is None
+        else Path(config_path).expanduser().resolve()
+    )
+    agentAdmin = AgentSettingsService(openLibrConfigPath=openLibrConfigPath)
     agentChecks = AgentChecksService(agentAdmin)
     admin = OpenLibrAdminService(monitor, agentAdmin)
     app.state.monitor = monitor
