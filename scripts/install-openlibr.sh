@@ -74,9 +74,13 @@ from openlibr.config import Config
 
 home = Path.home()
 config_path = home / ".config/openlibr/config.json"
-existed = config_path.exists()
-config = Config.load(config_path)
-print(("Preserved existing configuration: " if existed else "Created default configuration: ") + str(config.configFile))
+if config_path.exists():
+    config = None
+    print("OpenLibr configuration exists; left unchanged: " + str(config_path))
+else:
+    config = Config(config_path, Config.defaults())
+    config.save()
+    print("Created default configuration: " + str(config.configFile))
 entry = Path(sysconfig.get_path("scripts")) / "openlibr"
 if not entry.is_file() or not os.access(entry, os.X_OK):
     raise SystemExit(f"Installed command not found: {entry}")
@@ -143,10 +147,14 @@ except FileNotFoundError:
         f"(POST /api/admin/agent) or explicitly at {agentConfigFile} before "
         "running a workflow."
     )
+except Exception as error:
+    print("Agent configuration was not loaded; the original file was left unchanged.")
+    print(str(error))
 else:
     selected = agent.harness
     if (
-        agent.exec.mode == "sandbox"
+        config is not None
+        and agent.exec.mode == "sandbox"
         and config.model is None
         and (selected is None or selected.config_file is None)
     ):

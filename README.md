@@ -10,7 +10,7 @@ Run from the repository root:
 ./scripts/setup.sh
 ```
 
-The English-language manager uses the current Python environment (Python 3.11+), without creating a virtual environment. By default it manages **both OpenLibr and LibView** and displays the installation status of each. If neither is installed, it installs both automatically. If either is already installed, it displays the checkout commit, the last successfully installed commits and their relationships, then offers **update, reinstall, uninstall or exit**. Missing components are installed when update or reinstall is selected.
+The English-language manager uses the current Python environment (Python 3.11+), without creating a virtual environment. By default it manages **both OpenLibr and LibView** and displays the installation status of each. If neither is installed, it installs both automatically. If either is already installed, it displays the checkout commit, the last successfully installed commits and their relationships, then offers **update, reinstall, reinstall and delete configuration, uninstall or exit**. Missing components are installed when update or reinstall is selected.
 
 Select the scope with `--component all` (default), `--component openlibr`, or `--component libview`. LibView setup also installs OpenLibr if missing; uninstalling both removes LibView first. OpenLibr-only uninstallation is rejected while LibView is installed. Managing LibView requires Node.js 20.19+ and npm for installation/build; OpenLibr-only setup does not require them.
 
@@ -20,7 +20,7 @@ Git ancestry determines whether the checkout is newer, older or diverged; commit
 
 When tags are available, current and last-installed commits from this checkout also show `git describe --tags` labels, such as `v0.1.0` or `v0.1.0-3-gabcdef0`, alongside their full hashes. Missing tags or unavailable history fall back to hashes. Tags aid comparison; they do not change ancestry-based update decisions or the installation receipt format.
 
-`--action install` also acts as an explicit reinstall when the selected component is already installed.
+`--action install` also acts as an explicit reinstall when the selected component is already installed. `--action reinstall-reset` or menu option 3 reinstalls and deletes the OpenLibr and Agent `config.json` files (and their lock files); knowledge, contexts, logs and Git history are preserved.
 
 Installation is editable: source edits take effect immediately. The receipt records the commit and working-tree modified flag at the last successful setup, not an immutable copy of the application. Modified files are reported separately and are not represented by the commit hash. Installations made outside this manager have an unknown installed commit until successfully reinstalled here.
 
@@ -33,6 +33,7 @@ For unattended use, select an action explicitly. An installed application with n
 ./scripts/setup.sh --action install
 ./scripts/setup.sh --action update
 ./scripts/setup.sh --action reinstall
+./scripts/setup.sh --action reinstall-reset
 ./scripts/setup.sh --component all --action uninstall
 ```
 

@@ -98,13 +98,35 @@ def publish(path: Path, receipts: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def reset_configurations(python: str) -> None:
+    """Delete OpenLibr and Agent configuration files, preserving contexts/library."""
+    candidates = [Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "openlibr" / "config.json"]
+    try:
+        result = subprocess.run(
+            [python, "-c", "from openlibr.agent import AgentConfig; print(AgentConfig.configPath())"],
+            capture_output=True, text=True, check=True,
+        )
+        agent_path = Path(result.stdout.strip()) if result.stdout.strip() else None
+    except (OSError, subprocess.CalledProcessError):
+        agent_path = Path.home() / ".agents" / "adapter" / "config.json"
+    if agent_path is not None:
+        candidates.append(agent_path)
+    for path in candidates:
+        for target in (path, path.with_name("." + path.name + ".lock")):
+            try:
+                target.unlink()
+                print(f"Removed configuration: {target}")
+            except FileNotFoundError:
+                pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="scripts/setup.sh",
                                      description="Install, update, reinstall or uninstall from this checkout.")
     parser.add_argument("--python", help="Existing Python interpreter (also accepts PYTHON)")
     parser.add_argument("--component", choices=("openlibr", "libview", "all"), default="all",
                         help="Components to manage (default: all)")
-    parser.add_argument("--action", choices=("install", "update", "reinstall", "uninstall", "status"),
+    parser.add_argument("--action", choices=("install", "update", "reinstall", "reinstall-reset", "uninstall", "status"),
                         help="Explicit action for non-interactive use")
     parser.add_argument("--check", action="store_true", help="Check requirements without changing anything")
     args = parser.parse_args()
@@ -147,16 +169,16 @@ def main() -> int:
             action = "install"
             print("\nFirst setup: installing automatically.")
         else:
-            print("\n1) Update from this checkout\n2) Reinstall from this checkout\n3) Uninstall\n4) Exit", flush=True)
+            print("\n1) Update from this checkout\n2) Reinstall from this checkout\n3) Reinstall and delete configuration\n4) Uninstall\n5) Exit", flush=True)
             try:
-                choice = input("Select [1-4] (default: 4): ").strip()
+                choice = input("Select [1-5] (default: 5): ").strip()
             except EOFError:
                 raise ValueError("No interactive input; pass --action for unattended use") from None
-            if choice in {"", "4"}:
+            if choice in {"", "5"}:
                 return 0
-            action = {"1": "update", "2": "reinstall", "3": "uninstall"}.get(choice)
+            action = {"1": "update", "2": "reinstall", "3": "reinstall-reset", "4": "uninstall"}.get(choice)
             if action is None:
-                raise ValueError("Invalid selection; expected 1, 2, 3 or 4")
+                raise ValueError("Invalid selection; expected 1, 2, 3, 4 or 5")
     if action == "install" and any(installed[name] for name in components):
         action = "reinstall"
     if action == "update":
@@ -173,6 +195,8 @@ def main() -> int:
         print("\nOpenLibr is required by LibView and will be installed first.")
     # Preflight the whole selected scope before the first install/build mutation.
     print(f"\nSelected action: {action}{' (check only)' if args.check else ''}", flush=True)
+    if action == "reinstall-reset" and not args.check:
+        reset_configurations(python)
     worker_action = "uninstall" if action == "uninstall" else "install"
     for name in components:
         subprocess.run(["/bin/bash", str(SCRIPTS / f"{worker_action}-{name}.sh"),
