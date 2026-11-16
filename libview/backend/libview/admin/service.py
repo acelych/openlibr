@@ -1,13 +1,13 @@
-"""Thin public orchestration for LibView's explicit administration."""
+"""Thin public orchestration for LibView's OpenLibr business administration."""
 
 from __future__ import annotations
 
 from ..monitor import MonitorService
 from ..system import SystemProbe
+from .agent import AgentSettingsService
 from .binding import ConfigurationState
 from .checks import ChecksService
 from .configuration import ConfigurationEditor
-from .harnesses import HarnessCatalog, HarnessSettings
 from .library import (
     LibraryInspector,
     LibraryLifecycle,
@@ -18,26 +18,34 @@ from .settings import RunStateFacts, SettingsProjector
 from .version import PathProbe, VersionProbe
 
 
-class AdminService:
-    """Project and edit one configuration already bound by the monitor."""
+class OpenLibrAdminService:
+    """Project and edit the OpenLibr business configuration bound by the monitor.
 
-    def __init__(self, monitor: MonitorService) -> None:
+    Agent-owned configuration, the model cache and contexts are managed by the
+    separate :class:`AgentSettingsService`; this service only reads the Agent
+    boundary when it must validate an OpenLibr model selection or resolve
+    protected resources.
+    """
+
+    def __init__(
+        self,
+        monitor: MonitorService,
+        agent: AgentSettingsService | None = None,
+    ) -> None:
         state = ConfigurationState(monitor)
         safety = PathSafety()
-        harnesses = HarnessSettings()
-        libraryPaths = LibraryPathPolicy(harnesses, safety)
+        self._agent = agent if agent is not None else AgentSettingsService()
+        libraryPaths = LibraryPathPolicy(self._agent, safety)
         libraryInspector = LibraryInspector(monitor, safety)
         self._settings = SettingsProjector(
             state,
-            harnesses,
             libraryInspector,
             RunStateFacts(SystemProbe()),
         )
-        self._editor = ConfigurationEditor(state, harnesses, libraryPaths)
+        self._editor = ConfigurationEditor(state, self._agent, libraryPaths)
         self._checks = ChecksService(
-            state, harnesses, VersionProbe(), PathProbe(), safety,
+            state, VersionProbe(), PathProbe(), safety,
         )
-        self._catalog = HarnessCatalog(state, harnesses)
         self._library = LibraryLifecycle(state, libraryPaths, safety)
 
     def settings(self) -> dict:
@@ -53,9 +61,6 @@ class AdminService:
 
     def checks(self) -> dict:
         return self._checks.view()
-
-    def models(self, harness: str | None) -> dict:
-        return self._catalog.view(harness)
 
     def initializeLibrary(self, body: dict) -> dict:
         result = self._library.initialize(body)

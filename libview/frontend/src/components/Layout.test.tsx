@@ -13,6 +13,7 @@ const pages: PageKey[] = [
   'knowledge',
   'changes',
   'git',
+  'agent',
   'settings',
 ];
 
@@ -166,14 +167,29 @@ describe('unified application chrome', () => {
     );
   });
 
-  it('keeps settings as a single primary destination without inventing a second protocol row', () => {
-    show(running, { active: 'settings' });
+  it('splits settings into independent Agent and OpenLibr destinations', () => {
+    const first = show(running, { active: 'settings' });
     const primary = screen.getByRole('navigation', { name: '主导航' });
     expect(within(primary).getByRole('link', { name: '设置' })).toHaveAttribute(
       'aria-current',
       'page',
     );
-    expect(screen.queryByRole('navigation', { name: '设置子导航' })).toBeNull();
+    const sub = screen.getByRole('navigation', { name: '设置子导航' });
+    expect(within(sub).getByRole('link', { name: 'OpenLibr 配置' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(within(sub).getByRole('link', { name: 'Agent 配置' })).not.toHaveAttribute(
+      'aria-current',
+    );
+    first.unmount();
+
+    show(running, { active: 'agent' });
+    const agentSub = screen.getByRole('navigation', { name: '设置子导航' });
+    expect(within(agentSub).getByRole('link', { name: 'Agent 配置' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
   });
 });
 

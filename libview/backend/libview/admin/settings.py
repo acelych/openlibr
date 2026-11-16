@@ -14,7 +14,6 @@ from ..monitor import ApiError
 from ..runs import ConfigBinding
 from ..system import SystemProbe
 from .binding import ConfigurationState
-from .harnesses import HarnessSettings
 from .library import LibraryInspector
 
 
@@ -28,7 +27,7 @@ class Redaction:
     )
     _REDACTED_PLACEHOLDER = re.compile(r"^(?:\*{3,}|<redacted>)$", re.IGNORECASE)
     _ENVIRONMENT_PATH = re.compile(
-        r"^(?:environment|harnesses\.[^.]+\.environment)$",
+        r"^(?:environment)$",
     )
 
     @classmethod
@@ -148,12 +147,10 @@ class SettingsProjector:
     def __init__(
         self,
         state: ConfigurationState,
-        harnesses: HarnessSettings,
         library: LibraryInspector,
         runState: RunStateFacts,
     ) -> None:
         self._state = state
-        self._harnesses = harnesses
         self._library = library
         self._runState = runState
 
@@ -190,7 +187,6 @@ class SettingsProjector:
             "revision": binding.sourceRevision,
             "values": values,
             "redactedFields": redactedFields,
-            "harnesses": self._harnesses.views(),
             "library": library,
             "writable": writable,
             "blockedReason": "; ".join(blocked) if blocked else None,

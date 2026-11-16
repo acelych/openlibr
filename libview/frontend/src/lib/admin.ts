@@ -13,29 +13,28 @@ export interface AdminDiffEntry {
 }
 
 const fieldLabels: Record<string, string> = {
-  defaultHarness: '执行 harness',
+  model: '默认 model',
   'paths.library': '知识库路径',
-  'paths.opencodeConfig': '服务器配置文件',
+  'paths.workDirectory': '工作目录',
+  'paths.alwaysOn': '常驻提示词文件',
+  'paths.temporary': '临时目录',
+  'paths.artifacts': '产物目录',
+  'paths.logs': '日志目录',
+  'paths.state': '状态文件',
+  'paths.workspace': 'Agent 工作区',
   'logging.level': '日志等级',
-  'executionEnvironment.mode': '执行模式',
-  'executionEnvironment.backendExecutable': '沙箱后端程序',
-  'executionEnvironment.workspaceAccess': '工作区访问权限',
-  'executionEnvironment.inheritEnvironment': '继承的环境变量',
-  'executionEnvironment.readOnlyPaths': '只读路径',
-  'executionEnvironment.writablePaths': '可写路径',
-  'executionEnvironment.runtimePaths': '运行时系统路径',
-  'executionEnvironment.bindings': '路径绑定',
-  'executionEnvironment.network': '允许沙箱网络访问',
-  'executionEnvironment.persistSessions': '保留会话数据',
-  'executionEnvironment.retainOnFailure': '失败时保留环境',
-};
-
-const harnessFieldLabels: Record<string, string> = {
-  model: '模型',
-  executable: 'OpenCode 程序定位',
-  agent: '底层 agent',
-  promptMode: '底层 promptMode',
-  permissions: '底层 permissions',
+  'harness.impl': 'Harness 实现',
+  'harness.executable': '可执行程序',
+  'harness.config_file': '原生配置文件',
+  'harness.gateway.base_url': 'Gateway base URL',
+  'harness.gateway.api_key_env': 'Gateway API key 环境变量',
+  'harness.options': 'Harness options',
+  'exec.mode': '执行模式',
+  'exec.backend_executable': '沙箱后端程序',
+  'exec.workspace_access': '工作区访问权限',
+  'exec.network': '允许沙箱网络访问',
+  'exec.persist_sessions': '保留会话数据',
+  'exec.retain_on_failure': '失败时保留环境',
 };
 
 function pathSegments(path: AdminPath): readonly string[] {
@@ -196,7 +195,9 @@ export function flattenDiff(
 }
 
 export function isEnvironmentField(path: AdminPath): boolean {
-  return pathSegments(path)[0] === 'environment';
+  const segments = pathSegments(path);
+  return segments[0] === 'environment'
+    || (segments[0] === 'harness' && segments[1] === 'environment');
 }
 
 export function isRedactedField(
@@ -213,12 +214,10 @@ export function adminFieldLabel(path: AdminPath): string {
     return fieldLabels[key];
   }
   if (segments[0] === 'environment') {
-    return `环境变量 ${segments[1] ?? ''} · ${segments.slice(2).join('.')}`;
+    return `环境变量 ${segments.slice(1).join('.')}`;
   }
-  if (segments[0] === 'harnesses') {
-    const field = segments.slice(2).join('.');
-    const label = harnessFieldLabels[field] ?? field;
-    return `harness ${segments[1] ?? ''} · ${label}`;
+  if (segments[0] === 'harness' && segments[1] === 'environment') {
+    return `Harness 环境变量 ${segments.slice(2).join('.')}`;
   }
   return key;
 }

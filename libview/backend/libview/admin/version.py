@@ -32,12 +32,9 @@ class VersionProbe:
         self, name: str, executable: str, supported: str | None = None,
         *, environment: dict[str, str] | None = None,
     ) -> Check:
-        resolved = shutil.which(
-            os.path.expanduser(executable),
-            path=None if environment is None else environment.get("PATH"),
-        )
+        resolved, problem = self._resolve(executable, environment)
         if resolved is None:
-            return Check(name, "missing", f"Executable not found: {executable}")
+            return Check(name, "missing", problem)
         try:
             result = self._bounded([resolved, "--version"], 5.0, environment)
         except subprocess.TimeoutExpired:
@@ -67,6 +64,29 @@ class VersionProbe:
                     f"Detected {detected}; supported version is {supported}",
                 )
         return Check(name, "ready", version)
+
+    @staticmethod
+    def _resolve(
+        executable: str, environment: dict[str, str] | None,
+    ) -> tuple[str | None, str | None]:
+        expanded = os.path.expanduser(executable)
+        if os.sep in expanded:
+            path = Path(expanded)
+            if not path.is_file():
+                return None, f"Executable not found: {executable}"
+            if not os.access(path, os.X_OK):
+                return None, f"Executable is not executable: {executable}"
+            return os.path.abspath(path), None
+        pathValue = None if environment is None else environment.get("PATH")
+        if environment is not None and pathValue is None:
+            return None, (
+                "Executable resolution requires PATH in the configured Agent "
+                f"environment: {executable}"
+            )
+        resolved = shutil.which(expanded, path=pathValue)
+        if resolved is None:
+            return None, f"Executable not found: {executable}"
+        return resolved, None
 
     def _bounded(
         self, command: list[str], timeout: float,

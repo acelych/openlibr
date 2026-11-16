@@ -245,7 +245,7 @@ export interface CommitDetail {
 export type AdminJsonObject = { [key: string]: JsonValue };
 export type AdminSettingsValues = AdminJsonObject;
 
-export interface AdminHarness {
+export interface AgentProduct {
   name: string;
   description: string;
 }
@@ -266,7 +266,6 @@ export interface SettingsView {
   revision: string | null;
   values: AdminSettingsValues;
   redactedFields: string[];
-  harnesses: AdminHarness[];
   library: AdminLibrary;
   writable: boolean;
   blockedReason: string | null;
@@ -285,10 +284,38 @@ export interface AdminChecks {
 }
 
 export interface AdminModels {
-  harness: string;
+  harness: string | null;
   available: boolean;
+  stale: boolean;
+  discoveredAt: string | null;
   models: string[];
   reason: string | null;
+}
+
+export interface AgentHarnessView {
+  name: string;
+  executable: string | null;
+  configFile: string | null;
+  gateway: { base_url: string; api_key_env: string | null } | null;
+  options: string[];
+  environment: string[];
+}
+
+export interface AgentSettingsView {
+  configPath: string;
+  contextsPath: string;
+  exists: boolean;
+  revision: string | null;
+  writable: boolean;
+  blockedReason: string | null;
+  values: AdminJsonObject | null;
+  redactedFields: string[];
+  harness: AgentHarnessView | null;
+  models: AdminModels;
+  contexts: string[];
+  products: AgentProduct[];
+  fieldNotes?: Record<string, string>;
+  problem?: string;
 }
 
 export interface LibraryMutation {

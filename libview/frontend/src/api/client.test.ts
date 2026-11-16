@@ -168,23 +168,57 @@ describe('admin writes', () => {
     );
   });
 
-  it('passes the harness name to the model query and never retries at the client layer', async () => {
+  it('reads the Agent model cache without a harness query and never retries at the client layer', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
         mockResponse(
           200,
-          '{"harness":"opencode","available":false,"models":[],"reason":"unsupported"}',
+          '{"harness":"opencode","available":false,"stale":false,"discoveredAt":null,"models":[],"reason":"unsupported"}',
         ),
       );
     vi.stubGlobal('fetch', fetchMock);
 
-    const result = await api.adminModels('opencode');
+    const result = await api.adminModels();
     expect(result.available).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/admin/models?harness=opencode',
+      '/api/admin/models',
       expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('reads Agent checks from the Agent-owned checks endpoint', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        mockResponse(200, '{"checks":[{"name":"agent.models","status":"ready","detail":"ok"}]}'),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await api.adminAgentChecks();
+    expect(result.checks[0].name).toBe('agent.models');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/agent/checks',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('refreshes the Agent model cache through the Agent endpoint', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        mockResponse(
+          200,
+          '{"harness":"opencode","available":true,"stale":false,"discoveredAt":"2026-01-01T00:00:00Z","models":["openai/gpt-5"],"reason":null}',
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.adminRefreshModels();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/admin/agent/models/refresh',
+      expect.objectContaining({ method: 'POST' }),
     );
   });
 });

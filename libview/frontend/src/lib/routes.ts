@@ -4,6 +4,7 @@ export type PageKey =
   | 'knowledge'
   | 'git'
   | 'network'
+  | 'agent'
   | 'settings';
 
 export const DEFAULT_PAGE: PageKey = 'overview';
@@ -14,6 +15,7 @@ const knownPages: readonly PageKey[] = [
   'knowledge',
   'git',
   'network',
+  'agent',
   'settings',
 ];
 

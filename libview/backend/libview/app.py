@@ -15,7 +15,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
-from .admin import AdminService
+from .admin import (
+    AgentChecksService,
+    AgentSettingsService,
+    OpenLibrAdminService,
+)
 from .layout import LayoutService
 from .monitor import ApiError, MonitorService
 
@@ -94,9 +98,13 @@ def _invalidConstant(token: str):
 def create_app(config_path: str | Path | None = None, frontend_dist: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="LibView", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     monitor = MonitorService(config_path)
-    admin = AdminService(monitor)
+    agentAdmin = AgentSettingsService()
+    agentChecks = AgentChecksService(agentAdmin)
+    admin = OpenLibrAdminService(monitor, agentAdmin)
     app.state.monitor = monitor
     app.state.admin = admin
+    app.state.agentAdmin = agentAdmin
+    app.state.agentChecks = agentChecks
     app.state.frontendDist = Path(frontend_dist).expanduser().resolve() if frontend_dist is not None else _defaultFrontendDist()
     app.state.layout = LayoutService()
 
@@ -199,9 +207,35 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
     def adminChecks():
         return admin.checks()
 
+    @app.get("/api/admin/agent/checks")
+    def adminAgentChecks():
+        return agentChecks.view()
+
     @app.get("/api/admin/models")
-    def adminModels(harness: str | None = None):
-        return admin.models(harness)
+    def adminModels(refresh: bool = False):
+        return agentAdmin.models(refresh=refresh)
+
+    @app.post("/api/admin/agent/models/refresh")
+    async def adminAgentRefreshModels():
+        return await run_in_threadpool(agentAdmin.refreshModels)
+
+    @app.get("/api/admin/agent")
+    def adminAgentSettings():
+        return agentAdmin.view()
+
+    @app.post("/api/admin/agent")
+    async def adminCreateAgentSettings(request: Request):
+        body = await _jsonBody(request)
+        return await run_in_threadpool(agentAdmin.create, body)
+
+    @app.put("/api/admin/agent")
+    async def adminUpdateAgentSettings(request: Request):
+        body = await _jsonBody(request)
+        return await run_in_threadpool(agentAdmin.update, body)
+
+    @app.get("/api/admin/agent/contexts")
+    def adminAgentContexts():
+        return {"contexts": agentAdmin.contexts()}
 
     @app.post("/api/layout")
     async def graphLayout(request: Request):

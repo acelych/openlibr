@@ -68,6 +68,9 @@ vi.mock('./pages/GitPage', () => ({
 vi.mock('./pages/SettingsPage', () => ({
   SettingsPage: () => <div>settings</div>,
 }));
+vi.mock('./pages/AgentSettingsPage', () => ({
+  AgentSettingsPage: () => <div>agent settings</div>,
+}));
 
 afterEach(() => {
   vi.restoreAllMocks();

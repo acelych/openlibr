@@ -9,13 +9,18 @@ from fastapi.testclient import TestClient
 import pytest
 
 from openlibr.agent import (
-    AgentConfig, EnvironmentPolicy, EnvironmentUnavailable, ExecutionEnvironment,
-    Harness, ModelConfig, PathConfig,
+    AgentConfig,
+    EnvironmentPolicy,
+    GatewayConfig,
+    HarnessConfig,
+    ModelSpec,
+    PathConfig,
 )
 from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config
 from openlibr.logging import RunLog
 
+from libview.admin.agent import AgentSettingsService
 from libview.app import create_app
 from libview.runs import loadConfig
 from .conftest import (
@@ -31,142 +36,36 @@ def isolatedHome(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(home / ".agents" / "adapter"))
     return home
 
 
-@pytest.fixture
-def sandboxAvailable(tmp_path):
-    """Model discovery opens the configured real sandbox, unlike static checks."""
-    config = AgentConfig(PathConfig(tmp_path, tmp_path), exec=EnvironmentPolicy())
-    try:
-        ExecutionEnvironment(config)
-    except EnvironmentUnavailable as error:
-        pytest.skip(str(error))
-
-
-@pytest.mark.parametrize("selector", ["bare", "home"])
-def test_checks_probe_the_executable_from_the_configured_path(
-    tmp_path, monkeypatch, selector,
-):
-    declared = Path.home() / "declared"
-    ambient = tmp_path / "ambient"
-    for directory, version in ((declared, "1.19.4"), (ambient, "0.0.0")):
-        directory.mkdir()
-        executable = directory / "probe-opencode"
-        executable.write_text(f"#!/bin/sh\necho '{version}'\n", encoding="utf-8")
-        executable.chmod(0o755)
-    monkeypatch.setenv("PATH", str(ambient) + os.pathsep + os.environ.get("PATH", ""))
-    values = Config.defaults()
-    values["harnesses"]["opencode"]["executable"] = (
-        "probe-opencode" if selector == "bare" else "~/declared/probe-opencode"
+def writeAgent(
+    tmp_path: Path,
+    *,
+    harness: str = "opencode",
+    options: dict | None = None,
+    environment: dict[str, str] | None = None,
+    exec: EnvironmentPolicy | None = None,
+    executable: str | None = None,
+    config_file: Path | None = None,
+    gateway: GatewayConfig | None = None,
+) -> AgentSettingsService:
+    settings = AgentSettingsService()
+    config = AgentConfig(
+        PathConfig(tmp_path, settings.directory),
+        environment=environment,
+        exec=exec,
+        harness=HarnessConfig(
+            HarnessProducts.resolve(harness),
+            options or {},
+            executable=executable,
+            config_file=config_file,
+            gateway=gateway,
+        ),
     )
-    values["environment"]["common"]["PATH"] = str(declared)
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["harness.opencode"]["status"] == "ready"
-    assert "1.19.4" in checks["harness.opencode"]["detail"]
-
-
-@pytest.fixture
-def otherHarness(monkeypatch):
-    class OtherHarness(Harness):
-        """Other adapter"""
-
-        name = "other"
-
-        @classmethod
-        def configSchema(cls):
-            return ("endpoint",)
-
-        @classmethod
-        def validateConfig(cls, options) -> None:
-            super().validateConfig(options)
-            unknown = set(options) - {"endpoint"}
-            if unknown:
-                raise ValueError(f"Unknown other option: {sorted(unknown)[0]}")
-            endpoint = options.get("endpoint")
-            if not isinstance(endpoint, str) or not endpoint:
-                raise ValueError("endpoint must be a nonempty string")
-
-        def listModels(self):
-            return []
-
-        def _executeNative(self) -> None:
-            return None
-
-    monkeypatch.setitem(HarnessProducts._products, "other", OtherHarness)
-    return OtherHarness
-
-
-@pytest.fixture
-def failingHarness(monkeypatch):
-    class FailingHarness(Harness):
-        """Failing adapter"""
-
-        name = "broken"
-
-        @classmethod
-        def _configure(cls, rootBuilder, **assembly) -> None:
-            raise RuntimeError("assembly exploded")
-
-        def listModels(self):
-            return []
-
-        def _executeNative(self) -> None:
-            return None
-
-    monkeypatch.setitem(HarnessProducts._products, "broken", FailingHarness)
-    return FailingHarness
-
-
-@pytest.fixture
-def brokenProtectionHarness(monkeypatch):
-    class BrokenProtectionHarness(Harness):
-        """Adapter with a broken protection contract"""
-
-        name = "broken-protection"
-
-        @classmethod
-        def protectedPaths(cls, cfg, *, environment=None):
-            raise RuntimeError("protection exploded")
-
-        def listModels(self):
-            return []
-
-        def _executeNative(self) -> None:
-            return None
-
-    monkeypatch.setitem(
-        HarnessProducts._products, "broken-protection",
-        BrokenProtectionHarness,
-    )
-    return BrokenProtectionHarness
-
-
-@pytest.fixture
-def docVersionHarness(monkeypatch):
-    class DocVersionHarness(Harness):
-        """Doc version 9.9.9 adapter"""
-
-        name = "doc-version"
-
-        def listModels(self):
-            return []
-
-        def _executeNative(self) -> None:
-            return None
-
-    monkeypatch.setitem(
-        HarnessProducts._products, "doc-version", DocVersionHarness,
-    )
-    return DocVersionHarness
-
-
-def _writeValues(path: Path, values: dict) -> Config:
-    config = Config(path, values)
-    config.save()
-    return config
+    config.saveTo(settings.directory, expectedRevision=None)
+    return settings
 
 
 def _settings(client: TestClient) -> dict:
@@ -175,10 +74,397 @@ def _settings(client: TestClient) -> dict:
     return response.json()
 
 
+def _agent(client: TestClient) -> dict:
+    response = client.get("/api/admin/agent")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def _revision(client: TestClient) -> str:
     revision = _settings(client)["revision"]
     assert isinstance(revision, str) and revision
     return revision
+
+
+def _agentRevision(client: TestClient) -> str:
+    revision = _agent(client)["revision"]
+    assert isinstance(revision, str) and revision
+    return revision
+
+
+def test_agent_and_openlibr_configuration_are_independent_files(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path, environment={"AGENT_TOKEN": "agent-secret"})
+    openLibrBefore = config.configFile.read_bytes()
+
+    client = TestClient(create_app(config.configFile))
+    view = _agent(client)
+    assert view["exists"] is True
+    assert view["configPath"] == str(agent.configFile)
+    assert view["values"]["environment"]["AGENT_TOKEN"] is None
+    assert "environment.AGENT_TOKEN" in view["redactedFields"]
+    assert "agent-secret" not in json.dumps(view)
+
+    saved = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {"harness": {"options": {"agent": "build"}}},
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["values"]["harness"]["options"] == {"agent": "build"}
+    agentDocument = json.loads(agent.configFile.read_text(encoding="utf-8"))
+    assert agentDocument["harness"]["options"] == {"agent": "build"}
+    assert agentDocument["environment"]["AGENT_TOKEN"] == "agent-secret"
+    assert config.configFile.read_bytes() == openLibrBefore
+
+    agentBefore = agent.configFile.read_bytes()
+    openLibr = _settings(client)
+    assert "agent" not in openLibr
+    assert "harnesses" not in openLibr["values"]
+    assert "defaultHarness" not in openLibr["values"]
+    updated = client.put("/api/admin/settings", json={
+        "revision": openLibr["revision"],
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["values"]["logging"]["level"] == "DEBUG"
+    assert agent.configFile.read_bytes() == agentBefore
+
+
+def test_agent_configuration_rejects_stale_revision_and_redacted_placeholders(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path, environment={"SECRET": "value"})
+    client = TestClient(create_app(config.configFile))
+    view = _agent(client)
+    original = agent.configFile.read_bytes()
+
+    stale = client.put("/api/admin/agent", json={
+        "revision": "not-the-current-revision",
+        "patch": {"environment": {"SECRET": "changed"}},
+    })
+    assert stale.status_code == 409
+    assert agent.configFile.read_bytes() == original
+
+    placeholder = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {"environment": {"SECRET": "<redacted>"}},
+    })
+    assert placeholder.status_code == 400
+    assert "value" not in placeholder.text
+    assert agent.configFile.read_bytes() == original
+
+    unknown = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert unknown.status_code == 400
+    assert "Unsupported Agent configuration fields" in unknown.text
+
+
+def test_agent_configuration_save_validates_adapter_fields(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    client = TestClient(create_app(config.configFile))
+    view = _agent(client)
+    original = agent.configFile.read_bytes()
+
+    rejected = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {"harness": {"executable": str(tmp_path / "missing-opencode")}},
+    })
+    assert rejected.status_code == 422
+    assert "missing-opencode" in rejected.json()["error"]
+    assert agent.configFile.read_bytes() == original
+
+    invalidOption = client.put("/api/admin/agent", json={
+        "revision": view["revision"],
+        "patch": {"harness": {"options": {"unknown": True}}},
+    })
+    assert invalidOption.status_code == 422
+    assert agent.configFile.read_bytes() == original
+
+
+def test_agent_configuration_update_lock_conflict_returns_409(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    client = TestClient(create_app(config.configFile))
+    view = _agent(client)
+    original = agent.configFile.read_bytes()
+
+    with Config.lockFile(agent.configFile):
+        response = client.put("/api/admin/agent", json={
+            "revision": view["revision"],
+            "patch": {"harness": {"options": {"mode": "blocked"}}},
+        })
+
+    assert response.status_code == 409
+    assert "another writer" in response.json()["error"]
+    assert agent.configFile.read_bytes() == original
+
+
+def test_agent_configuration_create_lock_conflict_returns_409(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    directory = AgentConfig.adapterDirectory()
+
+    with Config.lockFile(AgentConfig.configPath(directory)):
+        response = client.post("/api/admin/agent", json={
+            "harness": {"impl": "opencode"},
+        })
+
+    assert response.status_code == 409
+    assert "another writer" in response.json()["error"]
+    assert not AgentConfig.configPath(directory).exists()
+
+
+def test_missing_agent_configuration_can_be_created_explicitly(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    assert _agent(client)["exists"] is False
+
+    created = client.post("/api/admin/agent", json={
+        "harness": {"impl": "opencode"},
+        "paths": {"workspace": str(tmp_path / "workspace")},
+    })
+    assert created.status_code == 200, created.text
+    view = created.json()
+    assert view["exists"] is True
+    assert view["harness"]["name"] == "opencode"
+    assert view["values"]["paths"]["workspace"] == str(tmp_path / "workspace")
+
+    settings = AgentSettingsService()
+    document = json.loads(settings.configFile.read_text(encoding="utf-8"))
+    assert document["schemaVersion"] == 4
+    assert document["harness"]["impl"] == "opencode"
+
+    duplicate = client.post("/api/admin/agent", json={
+        "harness": {"impl": "opencode"},
+    })
+    assert duplicate.status_code == 409
+
+
+def test_agent_configuration_creation_fails_closed_without_writing(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    settings = AgentSettingsService()
+
+    missingHarness = client.post("/api/admin/agent", json={})
+    assert missingHarness.status_code == 422
+    assert "harness.impl" in missingHarness.json()["error"]
+    assert not settings.configFile.exists()
+
+    unknownHarness = client.post("/api/admin/agent", json={
+        "harness": {"impl": "not-a-product"},
+    })
+    assert unknownHarness.status_code == 422
+    assert "not registered" in unknownHarness.json()["error"]
+    assert not settings.configFile.exists()
+
+    nativeWithoutGateway = client.post("/api/admin/agent", json={
+        "harness": {"impl": "native"},
+    })
+    assert nativeWithoutGateway.status_code == 422
+    assert "gateway" in nativeWithoutGateway.json()["error"]
+    assert not settings.configFile.exists()
+
+
+def test_agent_model_cache_display_refresh_and_stale(tmp_path, monkeypatch):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    client = TestClient(create_app(config.configFile))
+
+    missing = client.get("/api/admin/models")
+    assert missing.status_code == 422
+    assert "not been discovered" in missing.json()["error"]
+
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
+    )
+    cached = client.get("/api/admin/models")
+    assert cached.status_code == 200, cached.text
+    assert cached.json()["models"] == ["openai/gpt-5"]
+    assert cached.json()["stale"] is False
+    assert cached.json()["harness"] == "opencode"
+
+    AgentConfig.invalidateModels(root=agent.directory)
+    stale = client.get("/api/admin/models")
+    assert stale.status_code == 409
+    assert "stale" in stale.json()["error"]
+
+    from openlibr.agent.harness.entry import OpenCodeHarness
+    monkeypatch.setattr(
+        OpenCodeHarness, "listModels",
+        lambda self: [ModelSpec("openai", "gpt-6")],
+    )
+    refreshed = client.post("/api/admin/agent/models/refresh")
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["models"] == ["openai/gpt-6"]
+    assert refreshed.json()["stale"] is False
+    document = json.loads(agent.modelsFile.read_text(encoding="utf-8"))
+    assert document["models"][0]["name"] == "gpt-6"
+    assert "api_key" not in json.dumps(document).lower()
+
+
+def test_corrupt_agent_model_cache_does_not_block_openlibr_saves(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    agent.modelsFile.write_text("{broken", encoding="utf-8")
+    client = TestClient(create_app(config.configFile))
+
+    rejected = client.get("/api/admin/models")
+    assert rejected.status_code == 422
+    assert "cache is invalid" in rejected.json()["error"]
+
+    saved = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["values"]["logging"]["level"] == "DEBUG"
+    document = json.loads(config.configFile.read_text(encoding="utf-8"))
+    assert document["logging"]["level"] == "DEBUG"
+    assert agent.modelsFile.read_text(encoding="utf-8") == "{broken"
+
+
+def test_cached_model_does_not_block_unrelated_saves_when_cache_breaks(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
+    )
+    client = TestClient(create_app(config.configFile))
+
+    selected = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert selected.status_code == 200, selected.text
+    agent.modelsFile.write_text("{broken", encoding="utf-8")
+
+    logging = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"logging": {"level": "DEBUG"}},
+    })
+    assert logging.status_code == 200, logging.text
+    assert logging.json()["values"]["model"] == "openai/gpt-5"
+    assert logging.json()["values"]["logging"]["level"] == "DEBUG"
+
+    target = tmp_path / "other-library"
+    paths = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"paths": {"library": str(target)}},
+    })
+    assert paths.status_code == 200, paths.text
+    assert paths.json()["values"]["paths"]["library"] == str(target)
+    assert agent.modelsFile.read_text(encoding="utf-8") == "{broken"
+
+
+def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    client = TestClient(create_app(config.configFile))
+    agentBefore = agent.configFile.read_bytes()
+
+    missing = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert missing.status_code == 422
+    assert "model cache" in missing.json()["error"]
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
+    )
+    saved = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["values"]["model"] == "openai/gpt-5"
+    document = json.loads(config.configFile.read_text(encoding="utf-8"))
+    assert document["model"] == "openai/gpt-5"
+    assert agent.configFile.read_bytes() == agentBefore
+
+    unknown = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-6"},
+    })
+    assert unknown.status_code == 422
+    assert "not in the Agent model cache" in unknown.json()["error"]
+
+    rejected = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "bare-model"},
+    })
+    assert rejected.status_code == 422
+    assert "Invalid model" in rejected.json()["error"]
+
+
+def test_openlibr_model_selection_rejects_stale_or_foreign_model_cache(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
+    )
+    AgentConfig.invalidateModels(root=agent.directory)
+    client = TestClient(create_app(config.configFile))
+
+    stale = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert stale.status_code == 422
+    assert "missing or stale" in stale.json()["error"]
+
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="native",
+    )
+    foreign = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert foreign.status_code == 422
+    assert "discovered for 'native'" in foreign.json()["error"]
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+
+
+def test_openlibr_model_selection_requires_agent_configuration(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    rejected = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert rejected.status_code == 422
+    assert "Invalid model" in rejected.json()["error"]
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+
+
+def test_openlibr_saves_require_a_valid_agent_configuration(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    document = json.loads(agent.configFile.read_text(encoding="utf-8"))
+    document["harness"]["options"]["unknown"] = True
+    agent.configFile.write_text(json.dumps(document), encoding="utf-8")
+    client = TestClient(create_app(config.configFile))
+    before = config.configFile.read_bytes()
+
+    model = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "openai/gpt-5"},
+    })
+    assert model.status_code == 422
+    assert "Invalid model" in model.json()["error"]
+
+    target = tmp_path / "new-library"
+    library = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"paths": {"library": str(target)}},
+    })
+    assert library.status_code == 422
+    assert "Agent configuration is invalid" in library.json()["error"]
+    assert config.configFile.read_bytes() == before
+    assert not target.exists()
 
 
 def test_missing_config_settings_do_not_create_files(tmp_path):
@@ -191,28 +477,17 @@ def test_missing_config_settings_do_not_create_files(tmp_path):
     assert payload["writable"] is True
     assert payload["blockedReason"] is None
     assert payload["library"]["exists"] is False
-    assert payload["library"]["counts"] is None
-    assert payload["library"]["git"] is False
-    assert payload["library"]["checkpointPresent"] is False
-    assert payload["values"]["defaultHarness"] == "opencode"
-    assert payload["values"]["environment"]["opencode"]["OPENCODE_DISABLE_PROJECT_CONFIG"] is None
-    assert "environment.opencode.OPENCODE_DISABLE_PROJECT_CONFIG" in payload["redactedFields"]
-    assert payload["harnesses"] == [
-        {
-            "name": "native",
-            "description": (
-                "Non-streaming chat completions with the explicitly allowed tools."
-            ),
-        },
-        {
-            "name": "opencode",
-            "description": (
-                "OpenCode 1.19.4 CLI with native configuration and session state."
-            ),
-        },
-    ]
+    assert payload["values"]["model"] is None
+    assert "harnesses" not in payload["values"]
+    assert "agent" not in payload
     assert not path.exists()
     assert not path.parent.exists()
+
+    agentView = _agent(client)
+    assert agentView["exists"] is False
+    assert agentView["harness"] is None
+    assert agentView["models"]["available"] is False
+    assert agentView["values"] is None
 
 
 def test_create_config_only_once_and_require_null_revision(tmp_path):
@@ -247,15 +522,10 @@ def test_invalid_config_is_reported_without_overwriting(tmp_path):
     assert path.read_text(encoding="utf-8") == '{"secret": "S3CR3T-IN-FILE"'
 
 
-def test_settings_put_merges_fields_and_rejects_stale_or_redacted_values(tmp_path):
+def test_settings_put_merges_fields_and_rejects_stale_or_agent_owned_values(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
-    secrets = config.toDict()
-    secrets["environment"]["common"]["SECRET_TOKEN"] = "S3CR3T-UNIQUE-VALUE"
-    _writeValues(config.configFile, secrets)
     client = TestClient(create_app(config.configFile))
     before = _settings(client)
-    assert "S3CR3T-UNIQUE-VALUE" not in json.dumps(before)
-    assert "environment.common.SECRET_TOKEN" in before["redactedFields"]
 
     response = client.put("/api/admin/settings", json={
         "revision": before["revision"],
@@ -265,10 +535,6 @@ def test_settings_put_merges_fields_and_rejects_stale_or_redacted_values(tmp_pat
     updated = response.json()
     assert updated["values"]["logging"]["level"] == "DEBUG"
     assert updated["revision"] != before["revision"]
-    assert updated["values"]["environment"]["common"]["SECRET_TOKEN"] is None
-    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
-    assert saved["environment"]["common"]["SECRET_TOKEN"] == "S3CR3T-UNIQUE-VALUE"
-    assert saved["logging"]["level"] == "DEBUG"
 
     stale = client.put("/api/admin/settings", json={
         "revision": before["revision"],
@@ -276,18 +542,22 @@ def test_settings_put_merges_fields_and_rejects_stale_or_redacted_values(tmp_pat
     })
     assert stale.status_code == 409
 
-    placeholder = client.put("/api/admin/settings", json={
-        "revision": updated["revision"],
-        "patch": {"environment": {"common": {"SECRET_TOKEN": "***"}}},
-    })
-    assert placeholder.status_code == 400
-
-    unknownPath = client.put("/api/admin/settings", json={
-        "revision": updated["revision"],
-        "patch": {"paths": {"workDirectory": str(tmp_path / "work")}},
-    })
-    assert unknownPath.status_code == 400
-    assert "S3CR3T-UNIQUE-VALUE" not in placeholder.text
+    for patch in (
+        {"harnesses": {"opencode": {"model": "openai/gpt-5"}}},
+        {"defaultHarness": "opencode"},
+        {"environment": {"common": {"PLAIN": "value"}}},
+        {"executionEnvironment": {"mode": "host"}},
+        {"paths": {"opencodeConfig": "/tmp/opencode.json"}},
+    ):
+        response = client.put("/api/admin/settings", json={
+            "revision": updated["revision"],
+            "patch": patch,
+        })
+        assert response.status_code == 400, (patch, response.text)
+        assert (
+            "Unsupported" in response.text
+            or "editable" in response.text
+        )
 
 
 def test_external_config_edit_conflicts_without_overwrite(tmp_path):
@@ -426,20 +696,23 @@ def test_config_write_switches_library_and_expires_old_snapshots(tmp_path):
     assert not libraryB.exists()
 
 
-def test_library_path_change_rejects_unsafe_boundaries(tmp_path):
+def test_library_path_change_rejects_unsafe_boundaries_and_agent_resources(tmp_path):
     library = tmp_path / "library"
     writeLibrary(library, {})
     config = writeConfig(tmp_path, library)
+    agent = writeAgent(tmp_path)
     client = TestClient(create_app(config.configFile))
     revision = _revision(client)
     logs = tmp_path / "logs"
     logs.mkdir(exist_ok=True)
-    for target in (str(config.configFile), str(logs)):
+    for target in (
+        str(config.configFile), str(logs), str(agent.directory),
+    ):
         response = client.put("/api/admin/settings", json={
             "revision": revision,
             "patch": {"paths": {"library": target}},
         })
-        assert response.status_code == 400
+        assert response.status_code == 400, (target, response.text)
     target = tmp_path / "target"
     target.mkdir()
     link = tmp_path / "link"
@@ -451,159 +724,76 @@ def test_library_path_change_rejects_unsafe_boundaries(tmp_path):
     assert symlink.status_code == 400
 
 
-def test_checks_are_static_and_separate_version_from_model_request(tmp_path):
+def test_application_and_agent_checks_have_independent_endpoints(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    writeAgent(tmp_path)
+    client = TestClient(create_app(config.configFile))
+
+    application = {
+        item["name"]: item
+        for item in client.get("/api/admin/checks").json()["checks"]
+    }
+    assert application["python"]["status"] == "ready"
+    assert application["git"]["status"] in {"ready", "missing", "unavailable"}
+    assert application["path.library"]["status"] == "ready"
+    assert not any(name.startswith("agent.") for name in application)
+    assert "agent" not in application
+    assert "executionEnvironment" not in application
+
+    payload = client.get("/api/admin/agent/checks")
+    assert payload.status_code == 200, payload.text
+    agentChecks = {item["name"]: item for item in payload.json()["checks"]}
+    assert agentChecks["agent.models"]["status"] == "missing"
+    assert "path.library" not in agentChecks
+    agent = agentChecks["agent.opencode"]
+    if agent["status"] == "ready":
+        assert "no model request" in agent["detail"]
+    assert all(
+        item["status"] in {"ready", "missing", "unsupported", "unavailable"}
+        for item in payload.json()["checks"]
+    )
+
+
+def test_agent_checks_report_missing_and_invalid_agent_configuration(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     client = TestClient(create_app(config.configFile))
-    payload = client.get("/api/admin/checks").json()
-    checks = {item["name"]: item for item in payload["checks"]}
-    assert checks["python"]["status"] == "ready"
-    assert checks["git"]["status"] in {"ready", "missing", "unavailable"}
-    harness = checks["harness.opencode"]
-    if harness["status"] == "ready":
-        assert "no model request" in harness["detail"]
-    assert checks["sandbox.model"]["status"] == "unsupported"
-    assert checks["path.library"]["status"] == "ready"
-    assert all(item["status"] in {"ready", "missing", "unsupported", "unavailable"} for item in payload["checks"])
-
-
-def test_models_uses_harness_discovery_without_filtering_malformed_output(
-    tmp_path, sandboxAvailable,
-):
-    library = tmp_path / "library"
-    script = tmp_path / "fake-opencode"
-    script.write_text(
-        "#!/bin/sh\n"
-        "echo 'openai/gpt-5.4'\n"
-        "echo 'cannbot/GLM-5.3'\n"
-        "echo 'SECRET-STDERR' >&2\n",
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    values = Config.defaults()
-    values["paths"]["library"] = str(library)
-    values["harnesses"]["opencode"]["executable"] = str(script)
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    response = client.get("/api/admin/models", params={"harness": "opencode"})
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert payload["available"] is True
-    assert payload["models"] == ["openai/gpt-5.4", "cannbot/GLM-5.3"]
-    assert payload["reason"] is None
-    assert "SECRET-STDERR" not in response.text
-
-    script.write_text(
-        "#!/bin/sh\necho 'openai/gpt-5.4'\necho 'not-a-model'\n",
-        encoding="utf-8",
-    )
-    malformed = client.get("/api/admin/models", params={"harness": "opencode"})
-    assert malformed.status_code == 200
-    assert malformed.json()["available"] is False
-    assert malformed.json()["models"] == []
-    assert "RuntimeError" in malformed.json()["reason"]
-
-    script.write_text("#!/bin/sh\necho 'SECRET-STDERR' >&2\nexit 3\n", encoding="utf-8")
-    failed = client.get("/api/admin/models", params={"harness": "opencode"})
-    assert failed.status_code == 200
-    assert failed.json()["available"] is False
-    assert failed.json()["models"] == []
-    assert "SECRET-STDERR" not in failed.text
-    assert "RuntimeError" in failed.json()["reason"]
-
-    unknown = client.get("/api/admin/models", params={"harness": "missing"})
-    assert unknown.status_code == 404
-
-
-def test_other_registered_harness_accepts_only_its_own_transport_options(
-    tmp_path, monkeypatch, otherHarness, sandboxAvailable,
-):
-    OtherHarness = otherHarness
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["harnesses"]["other"] = {"endpoint": "https://example.test"}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    payload = _settings(client)
-    assert {item["name"] for item in payload["harnesses"]} == {
-        "native", "opencode", "other",
+    checks = {
+        item["name"]: item
+        for item in client.get("/api/admin/agent/checks").json()["checks"]
     }
+    assert checks["agent"]["status"] == "missing"
 
-    for field, value in (
-        ("agent", "openlibr"),
-        ("promptMode", "append"),
-        ("permissions", "allow"),
-    ):
-        response = client.put("/api/admin/settings", json={
-            "revision": payload["revision"],
-            "patch": {"harnesses": {"other": {field: value}}},
-        })
-        assert response.status_code == 400, (field, response.text)
-        assert "unsupported" in response.text
+    agent = AgentConfig.adapterDirectory()
+    AgentConfig.ensureDirectory(agent)
+    AgentConfig.configPath(agent).write_text("{broken", encoding="utf-8")
+    checks = {
+        item["name"]: item
+        for item in client.get("/api/admin/agent/checks").json()["checks"]
+    }
+    assert checks["agent"]["status"] == "unavailable"
 
-    accepted = client.put("/api/admin/settings", json={
-        "revision": payload["revision"],
-        "patch": {"harnesses": {"other": {"endpoint": "https://changed.test"}}},
+
+def test_agent_configuration_save_is_refused_when_the_file_is_missing(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    client = TestClient(create_app(config.configFile))
+    response = client.put("/api/admin/agent", json={
+        "revision": "anything",
+        "patch": {"harness": {"executable": "opencode"}},
     })
-    assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["values"]["harnesses"]["other"]["endpoint"] == "https://changed.test"
-
-    switched = client.put("/api/admin/settings", json={
-        "revision": accepted.json()["revision"],
-        "patch": {"defaultHarness": "other"},
-    })
-    assert switched.status_code == 200, switched.text
-    assert switched.json()["values"]["defaultHarness"] == "other"
-
-    monkeypatch.setattr(OtherHarness, "listModels", lambda self: [
-        ModelConfig("other", "model-a"),
-        ModelConfig("other", "model-b"),
-    ])
-    models = client.get("/api/admin/models", params={"harness": "other"})
-    assert models.status_code == 200
-    assert models.json()["available"] is True
-    assert models.json()["models"] == ["other/model-a", "other/model-b"]
-    assert models.json()["reason"] is None
-
-    monkeypatch.setattr(OtherHarness, "listModels", lambda self: [])
-    empty = client.get("/api/admin/models", params={"harness": "other"})
-    assert empty.status_code == 200
-    assert empty.json()["available"] is False
-    assert empty.json()["models"] == []
-    assert empty.json()["reason"] is None
-
-
-def test_native_models_render_the_configured_model_id(
-    tmp_path, monkeypatch, sandboxAvailable,
-):
-    from openlibr.agent.harness.native import NativeHarness
-
-    monkeypatch.setattr(NativeHarness, "listModels", lambda self: [
-        ModelConfig("native", "local/model"),
-    ])
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    response = client.get("/api/admin/models", params={"harness": "native"})
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        "harness": "native",
-        "available": True,
-        "models": ["local/model"],
-        "reason": None,
-    }
+    assert response.status_code == 409
+    assert "does not exist" in response.json()["error"]
+    assert not AgentConfig.configPath().exists()
 
 
 def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_path):
     values = Config.defaults()
     values["paths"]["library"] = None
-    config = _writeValues(tmp_path / "config.json", values)
+    config = Config(tmp_path / "config.json", values)
+    config.save()
+    agent = writeAgent(tmp_path)
+    AgentConfig.saveModels(
+        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
+    )
     client = TestClient(create_app(config.configFile))
     payload = _settings(client)
     assert payload["writable"] is True
@@ -611,13 +801,10 @@ def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_
     assert payload["library"]["writable"] is False
     assert "library" in payload["library"]["blockedReason"].lower()
 
-    native = tmp_path / "native.json"
-    native.write_text("{}", encoding="utf-8")
     for patch in (
-        {"harnesses": {"opencode": {"model": "openai/gpt-5.4"}}},
+        {"model": "openai/gpt-5"},
         {"logging": {"level": "DEBUG"}},
-        {"environment": {"common": {"PLAIN": "value"}}},
-        {"paths": {"opencodeConfig": str(native)}},
+        {"paths": {"workDirectory": str(tmp_path / "work")}},
     ):
         revision = _revision(client)
         response = client.put("/api/admin/settings", json={"revision": revision, "patch": patch})
@@ -625,14 +812,6 @@ def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_
         assert response.json()["library"]["writable"] is False
     assert _settings(client)["values"]["paths"]["library"] is None
     assert not (tmp_path / "library").exists()
-    assert native.read_text(encoding="utf-8") == "{}"
-
-    revision = _revision(client)
-    cleared = client.put("/api/admin/settings", json={
-        "revision": revision, "patch": {"paths": {"library": None}},
-    })
-    assert cleared.status_code == 200, cleared.text
-    assert cleared.json()["values"]["paths"]["library"] is None
 
 
 def test_unsafe_library_does_not_block_runtime_writes_or_safe_path_repair(tmp_path):
@@ -691,7 +870,8 @@ def test_unsafe_library_does_not_block_runtime_writes_or_safe_path_repair(tmp_pa
 def test_library_operations_still_need_a_configured_library(tmp_path):
     values = Config.defaults()
     values["paths"]["library"] = None
-    config = _writeValues(tmp_path / "config.json", values)
+    config = Config(tmp_path / "config.json", values)
+    config.save()
     client = TestClient(create_app(config.configFile))
     revision = _revision(client)
     initialized = client.post(
@@ -778,7 +958,8 @@ def test_symlink_ancestor_library_is_rejected_without_modification(tmp_path):
 
     values = Config.defaults()
     values["paths"]["library"] = str(link / "library")
-    config = _writeValues(tmp_path / "config.json", values)
+    config = Config(tmp_path / "config.json", values)
+    config.save()
     client = TestClient(create_app(config.configFile))
     revision = _revision(client)
     assert _settings(client)["revision"] == revision
@@ -830,763 +1011,6 @@ def test_settings_revision_stays_bound_to_the_parsed_bytes(tmp_path, monkeypatch
     assert refreshed.config.getLoggingSettings()["level"] == "ERROR"
 
 
-def test_harness_version_requires_the_supported_release(tmp_path):
-    script = tmp_path / "fake-opencode"
-    script.write_text("#!/bin/sh\necho '1.20.0'\n", encoding="utf-8")
-    script.chmod(0o755)
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["harnesses"]["opencode"]["executable"] = str(script)
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["harness.opencode"]["status"] == "unsupported"
-    assert "1.19.4" in checks["harness.opencode"]["detail"]
-
-    script.write_text("#!/bin/sh\necho '1.19.4'\n", encoding="utf-8")
-    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["harness.opencode"]["status"] == "ready"
-
-
-def test_supported_version_comes_from_the_harness_not_the_docstring(
-    tmp_path, docVersionHarness, monkeypatch,
-):
-    script = tmp_path / "fake-version"
-    script.write_text("#!/bin/sh\necho '1.0.0'\n", encoding="utf-8")
-    script.chmod(0o755)
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "doc-version"
-    values["harnesses"]["doc-version"] = {"executable": str(script)}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.doc-version"]["status"] == "ready"
-
-    monkeypatch.setattr(docVersionHarness, "supportedVersion", "2.0.0")
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.doc-version"]["status"] == "unsupported"
-    assert "2.0.0" in checks["harness.doc-version"]["detail"]
-
-
-def test_adapter_assembly_failure_is_a_first_class_check_and_save_error(
-    tmp_path, failingHarness,
-):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "broken"
-    values["harnesses"]["broken"] = {}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    response = client.get("/api/admin/checks")
-    assert response.status_code == 200, response.text
-    checks = {item["name"]: item for item in response.json()["checks"]}
-    assert checks["harness.broken"]["status"] == "unavailable"
-    assert "assembly failed" in checks["harness.broken"]["detail"]
-    assert checks["harness.broken.configFile"]["status"] == "unavailable"
-
-    newLibrary = tmp_path / "new-library"
-    saved = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"paths": {"library": str(newLibrary)}},
-    })
-    assert saved.status_code == 422, saved.text
-    assert "assembly failed" in saved.json()["error"]
-    assert not newLibrary.exists()
-    assert _settings(client)["values"]["paths"]["library"] == str(
-        tmp_path / "library",
-    )
-
-
-def test_adapter_protected_paths_failure_is_a_first_class_check_error(
-    tmp_path, brokenProtectionHarness,
-):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "broken-protection"
-    values["harnesses"]["broken-protection"] = {}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    response = client.get("/api/admin/checks")
-    assert response.status_code == 200, response.text
-    checks = {item["name"]: item for item in response.json()["checks"]}
-    assert checks["harness.broken-protection"]["status"] == "unavailable"
-    assert "protected paths failed" in checks["harness.broken-protection"]["detail"]
-
-
-def test_native_host_policy_without_network_is_rejected_on_save(tmp_path):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    original = config.configFile.read_bytes()
-    client = TestClient(create_app(config.configFile))
-
-    response = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"executionEnvironment": {"mode": "host", "network": False}},
-    })
-    assert response.status_code == 422, response.text
-    assert "network=False" in response.json()["error"]
-    assert config.configFile.read_bytes() == original
-
-
-def test_library_cannot_overlap_common_environment_adapter_roots(tmp_path):
-    configHome = tmp_path / "xdg-config"
-    dataHome = tmp_path / "xdg-data"
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["environment"]["common"]["XDG_CONFIG_HOME"] = str(configHome)
-    values["environment"]["common"]["XDG_DATA_HOME"] = str(dataHome)
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    revision = _revision(client)
-
-    for target in (
-        configHome / "opencode" / "auth.json",
-        dataHome / "opencode" / "auth.json",
-    ):
-        response = client.put("/api/admin/settings", json={
-            "revision": revision,
-            "patch": {"paths": {"library": str(target)}},
-        })
-        assert response.status_code == 400, response.text
-        assert "authentication" in response.json()["error"]
-    assert _settings(client)["values"]["paths"]["library"] == str(
-        tmp_path / "library",
-    )
-
-
-def test_native_config_resource_and_model_environment(tmp_path, sandboxAvailable):
-    native = tmp_path / "native.json"
-    script = tmp_path / "fake-opencode"
-    script.write_text(
-        "#!/bin/sh\n"
-        "if [ \"$1\" = \"--version\" ]; then echo '1.19.4'; exit 0; fi\n"
-        "if [ -n \"$OPENCODE_CONFIG\" ] && [ -f \"$OPENCODE_CONFIG\" ]; then\n"
-        "  echo 'openai/gpt-5.4'\n"
-        "  exit 0\n"
-        "fi\n"
-        "exit 4\n",
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["paths"]["opencodeConfig"] = str(native)
-    values["harnesses"]["opencode"]["executable"] = str(script)
-    values["environment"]["opencode"]["OPENCODE_CONFIG"] = "native.json"
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["harness.opencode.configFile"]["status"] == "missing"
-    assert checks["sandbox.model"]["status"] == "unavailable"
-
-    native.write_text("{}", encoding="utf-8")
-    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["harness.opencode.configFile"]["status"] == "ready"
-    assert checks["sandbox.model"]["status"] == "ready"
-
-    models = client.get("/api/admin/models", params={"harness": "opencode"}).json()
-    assert models["available"] is True
-    assert models["models"] == ["openai/gpt-5.4"]
-
-    native.unlink()
-    native.symlink_to(tmp_path / "elsewhere.json")
-    checks = {item["name"]: item for item in client.get("/api/admin/checks").json()["checks"]}
-    assert checks["harness.opencode.configFile"]["status"] == "unavailable"
-
-
-def test_native_environment_is_not_a_harness_setting(tmp_path):
-    secret = "SYNTHETIC-NATIVE-SECRET"
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {
-            "base_url": "http://127.0.0.1:8080/v1",
-            "api_key_env": "CUSTOM_BEARER",
-        },
-        "workDirectory": None,
-        "environment": {"CUSTOM_BEARER": secret},
-    }
-    values["environment"]["native"] = {"CUSTOM_BEARER": secret}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    payload = _settings(client)
-    assert secret not in json.dumps(payload)
-    response = client.put("/api/admin/settings", json={
-        "revision": payload["revision"],
-        "patch": {"harnesses": {"native": {"model": "local/model-2"}}},
-    })
-    assert response.status_code == 400
-    assert "unsupported fields" in response.text
-
-
-def test_invalid_native_config_save_is_refused_without_overwrite(tmp_path):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    original = config.configFile.read_bytes()
-    revision = _revision(client)
-
-    for patch in (
-        {"harnesses": {"native": {"gateway": "ftp://example.test/v1"}}},
-        {"harnesses": {
-            "native": {"gateway": {
-                "base_url": "http://127.0.0.1:8080/v1",
-                "unknown": True,
-            }},
-        }},
-        {"harnesses": {"native": {"gateway": {"unknown": True}}}},
-        {"harnesses": {"native": {"gateway": 123}}},
-        {"harnesses": {"native": {"model": ""}}},
-        {"harnesses": {"native": {"requestTimeout": 0}}},
-        {"harnesses": {"native": {"allowedTools": ["not-a-native-tool"]}}},
-    ):
-        response = client.put("/api/admin/settings", json={
-            "revision": revision, "patch": patch,
-        })
-        assert response.status_code == 422, (patch, response.text)
-        assert config.configFile.read_bytes() == original
-
-    missing = Config.defaults()
-    missing["paths"]["library"] = str(tmp_path / "missing-library")
-    missingConfig = _writeValues(tmp_path / "missing" / "config.json", missing)
-    missingClient = TestClient(create_app(missingConfig.configFile))
-    missingRevision = _revision(missingClient)
-    rejected = missingClient.put("/api/admin/settings", json={
-        "revision": missingRevision,
-        "patch": {"harnesses": {"native": {"model": "local/model"}}},
-    })
-    assert rejected.status_code == 422
-    assert "gateway" in rejected.json()["error"]
-    assert json.loads(
-        missingConfig.configFile.read_text(encoding="utf-8"),
-    )["harnesses"].get("native") is None
-
-
-@pytest.mark.parametrize("workDirectory", [123, ""])
-def test_invalid_native_work_directory_is_refused(tmp_path, workDirectory):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-        "workDirectory": workDirectory,
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    original = config.configFile.read_bytes()
-    revision = _revision(client)
-
-    response = client.put("/api/admin/settings", json={
-        "revision": revision,
-        "patch": {"harnesses": {"native": {"model": "local/model-2"}}},
-    })
-
-    assert response.status_code == 400, response.text
-    assert "unsupported fields" in response.text
-    assert config.configFile.read_bytes() == original
-
-
-def test_native_gateway_patch_saves_and_checks_api_key(tmp_path, monkeypatch):
-    variable = "LIBVIEW_NATIVE_GATEWAY_KEY"
-    secret = "SYNTHETIC-GATEWAY-SECRET"
-    monkeypatch.delenv(variable, raising=False)
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {"model": "local/model"}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    gateway = {
-        "base_url": "http://127.0.0.1:8080/v1",
-        "api_key_env": variable,
-    }
-
-    response = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"harnesses": {"native": {"gateway": gateway}}},
-    })
-    assert response.status_code == 200, response.text
-    projected = response.json()
-    assert projected["values"]["harnesses"]["native"]["gateway"] == {
-        "base_url": "http://127.0.0.1:8080/v1",
-        "api_key_env": None,
-    }
-    assert "harnesses.native.gateway.api_key_env" in projected["redactedFields"]
-    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
-    assert saved["harnesses"]["native"]["gateway"] == gateway
-
-    missing = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert missing["harness.native"]["status"] == "missing"
-    assert variable in missing["harness.native"]["detail"]
-
-    response = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"environment": {"native": {variable: secret}}},
-    })
-    assert response.status_code == 200, response.text
-    assert secret not in response.text
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.native"]["status"] == "ready"
-    assert "no model request" in checks["harness.native"]["detail"]
-    assert secret not in json.dumps(checks)
-
-
-def test_native_gateway_string_patch_saves(tmp_path):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {"model": "local/model"}
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    response = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"harnesses": {"native": {
-            "gateway": "http://127.0.0.1:8080/v1",
-        }}},
-    })
-    assert response.status_code == 200, response.text
-    saved = json.loads(config.configFile.read_text(encoding="utf-8"))
-    assert saved["harnesses"]["native"]["gateway"] == (
-        "http://127.0.0.1:8080/v1"
-    )
-
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.native"]["status"] == "ready"
-
-
-def test_native_legacy_gateway_fields_are_rejected(tmp_path):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": "http://127.0.0.1:8080/v1",
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    original = config.configFile.read_bytes()
-
-    for patch in (
-        {"harnesses": {"native": {
-            "baseUrl": "http://127.0.0.1:8080/v1",
-        }}},
-        {"harnesses": {"native": {"apiKeyEnv": "CUSTOM_BEARER"}}},
-        {"harnesses": {"native": {"gateway": {
-            "base_url": "http://127.0.0.1:8080/v1",
-            "baseUrl": "http://127.0.0.1:9090/v1",
-        }}}},
-    ):
-        response = client.put("/api/admin/settings", json={
-            "revision": _revision(client), "patch": patch,
-        })
-        assert response.status_code in {400, 422}, (patch, response.text)
-        assert config.configFile.read_bytes() == original
-
-
-def test_native_checks_use_native_prerequisites_without_native_binary(tmp_path, monkeypatch):
-    import libview.admin.version as admin_version
-
-    secret = "SYNTHETIC-NATIVE-SECRET"
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {
-            "base_url": "http://127.0.0.1:8080/v1",
-            "api_key_env": "CUSTOM_BEARER",
-        },
-    }
-    values["environment"]["native"] = {"CUSTOM_BEARER": secret}
-    config = _writeValues(tmp_path / "config.json", values)
-
-    probed: list[str] = []
-    realWhich = admin_version.shutil.which
-
-    def fakeWhich(executable, *args, **kwargs):
-        probed.append(executable)
-        if executable == "opencode":
-            return None
-        return realWhich(executable, *args, **kwargs)
-
-    monkeypatch.setattr(admin_version.shutil, "which", fakeWhich)
-    client = TestClient(create_app(config.configFile))
-    response = client.get("/api/admin/checks")
-    assert response.status_code == 200, response.text
-    checks = {item["name"]: item for item in response.json()["checks"]}
-    assert checks["harness.native"]["status"] == "ready"
-    assert "no model request" in checks["harness.native"]["detail"]
-    assert "harness.opencode" not in checks
-    assert checks["harness.native.configFile"]["status"] == "unsupported"
-    assert checks["sandbox.model"]["status"] == "ready"
-    assert checks["python"]["status"] == "ready"
-    assert "git" in checks
-    assert "native" not in probed
-    assert "opencode" not in probed
-    assert secret not in response.text
-
-
-def test_native_checks_distinguish_missing_and_invalid_settings(tmp_path):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "missing" / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {"model": "local/model"}
-    missingConfig = _writeValues(tmp_path / "missing" / "config.json", values)
-    missingClient = TestClient(create_app(missingConfig.configFile))
-    missing = {
-        item["name"]: item
-        for item in missingClient.get("/api/admin/checks").json()["checks"]
-    }
-    assert missing["harness.native"]["status"] == "missing"
-    assert "gateway" in missing["harness.native"]["detail"]
-
-    invalidValues = Config.defaults()
-    invalidValues["paths"]["library"] = str(tmp_path / "invalid" / "library")
-    invalidValues["defaultHarness"] = "native"
-    invalidValues["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "ftp://example.test/v1"},
-    }
-    invalidConfig = _writeValues(tmp_path / "invalid" / "config.json", invalidValues)
-    invalidClient = TestClient(create_app(invalidConfig.configFile))
-    invalid = {
-        item["name"]: item
-        for item in invalidClient.get("/api/admin/checks").json()["checks"]
-    }
-    assert invalid["harness.native"]["status"] == "unavailable"
-    assert "base_url" in invalid["harness.native"]["detail"]
-
-
-def test_native_loaded_legacy_fields_are_unsupported(tmp_path):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-        "baseUrl": "http://127.0.0.1:8080/v1",
-        "apiKeyEnv": "CUSTOM_BEARER",
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.native"]["status"] == "unavailable"
-    assert "unsupported" in checks["harness.native"]["detail"]
-    assert "baseUrl" in checks["harness.native"]["detail"]
-
-
-@pytest.mark.parametrize(
-    "harnessEnvironment, environmentScopes",
-    [
-        ({}, {}),
-        ({"LIBVIEW_NATIVE_TEST_KEY": ""}, {}),
-        (
-            {"LIBVIEW_NATIVE_TEST_KEY": "nested-nonempty"},
-            {"native": {"LIBVIEW_NATIVE_TEST_KEY": ""}},
-        ),
-        (
-            {"LIBVIEW_NATIVE_TEST_KEY": "nested-nonempty"},
-            {"common": {"LIBVIEW_NATIVE_TEST_KEY": ""}},
-        ),
-    ],
-)
-def test_native_checks_require_nonempty_effective_api_key_environment(
-    tmp_path, monkeypatch, harnessEnvironment, environmentScopes,
-):
-    variable = "LIBVIEW_NATIVE_TEST_KEY"
-    monkeypatch.delenv(variable, raising=False)
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {
-            "base_url": "http://127.0.0.1:8080/v1",
-            "api_key_env": variable,
-        },
-    }
-    if harnessEnvironment:
-        values["environment"]["native"] = harnessEnvironment
-    for scope, environment in environmentScopes.items():
-        values["environment"][scope] = environment
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    response = client.get("/api/admin/checks")
-    assert response.status_code == 200, response.text
-    checks = {item["name"]: item for item in response.json()["checks"]}
-    expected = (
-        "ready"
-        if harnessEnvironment.get(variable)
-        and not environmentScopes.get("native", {}).get(variable) == ""
-        else "missing"
-    )
-    assert checks["harness.native"]["status"] == expected
-    if expected == "missing":
-        assert variable in checks["harness.native"]["detail"]
-    assert "nested-nonempty" not in response.text
-
-
-def test_native_checks_use_only_whitelisted_inherited_api_key_environment(
-    tmp_path, monkeypatch,
-):
-    variable = "LIBVIEW_INHERITED_NATIVE_KEY"
-    secret = "SYNTHETIC-INHERITED-NATIVE-SECRET"
-    monkeypatch.setenv(variable, secret)
-
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "unlisted" / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {
-            "base_url": "http://127.0.0.1:8080/v1",
-            "api_key_env": variable,
-        },
-    }
-    unlisted = _writeValues(tmp_path / "unlisted" / "config.json", values)
-    unlistedClient = TestClient(create_app(unlisted.configFile))
-    unlistedResponse = unlistedClient.get("/api/admin/checks")
-    unlistedChecks = {
-        item["name"]: item for item in unlistedResponse.json()["checks"]
-    }
-    assert unlistedChecks["harness.native"]["status"] == "missing"
-    assert secret not in unlistedResponse.text
-
-    values["paths"]["library"] = str(tmp_path / "listed" / "library")
-    values["executionEnvironment"]["inheritEnvironment"] = [
-        *values["executionEnvironment"]["inheritEnvironment"],
-        variable,
-    ]
-    listed = _writeValues(tmp_path / "listed" / "config.json", values)
-    listedClient = TestClient(create_app(listed.configFile))
-    listedResponse = listedClient.get("/api/admin/checks")
-    listedChecks = {
-        item["name"]: item for item in listedResponse.json()["checks"]
-    }
-    assert listedChecks["harness.native"]["status"] == "ready"
-    assert secret not in listedResponse.text
-
-
-def test_native_checks_report_missing_worker_resource(tmp_path, monkeypatch):
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    from openlibr.agent.harness.native import NativeHarness
-    monkeypatch.setattr(
-        NativeHarness, "transportPath",
-        classmethod(lambda cls: tmp_path / "missing-worker.py"),
-    )
-    client = TestClient(create_app(config.configFile))
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.native"]["status"] == "unavailable"
-    assert "worker" in checks["harness.native"]["detail"]
-
-
-def test_native_config_file_contents_are_validated_on_save_and_checks(tmp_path):
-    native = tmp_path / "native.json"
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-        "config_file": "native.json",
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    original = config.configFile.read_bytes()
-    client = TestClient(create_app(config.configFile))
-
-    for contents in (
-        {"requestTimeout": -1},
-        {"allowedTools": ["unknown"]},
-        {"baseUrl": "http://example.test/v1"},
-    ):
-        native.write_text(json.dumps(contents), encoding="utf-8")
-        response = client.put("/api/admin/settings", json={
-            "revision": _revision(client),
-            "patch": {"harnesses": {"native": {"model": "local/model-2"}}},
-        })
-        assert response.status_code == 422, (contents, response.text)
-        assert config.configFile.read_bytes() == original
-        checks = {
-            item["name"]: item
-            for item in client.get("/api/admin/checks").json()["checks"]
-        }
-        assert checks["harness.native"]["status"] == "unavailable", contents
-
-
-def test_native_config_file_must_be_a_readable_json_object(tmp_path):
-    native = tmp_path / "native.json"
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-        "config_file": "native.json",
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    def assertRejected() -> None:
-        response = client.put("/api/admin/settings", json={
-            "revision": _revision(client),
-            "patch": {"harnesses": {"native": {"model": "local/model-2"}}},
-        })
-        assert response.status_code == 422, response.text
-        checks = {
-            item["name"]: item
-            for item in client.get("/api/admin/checks").json()["checks"]
-        }
-        assert checks["harness.native"]["status"] == "unavailable"
-
-    native.write_bytes(b"\xff\xfe")
-    assertRejected()
-    native.write_text("{", encoding="utf-8")
-    assertRejected()
-    native.write_text("[]", encoding="utf-8")
-    assertRejected()
-    native.unlink()
-    assertRejected()
-    native.mkdir()
-    assertRejected()
-
-
-def test_native_relative_config_file_is_anchored_at_config_directory(tmp_path):
-    directory = tmp_path / "nested"
-    directory.mkdir()
-    native = directory / "native.json"
-    native.write_text(
-        json.dumps({"requestTimeout": 9, "allowedTools": ["run_command"]}),
-        encoding="utf-8",
-    )
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-        "config_file": "native.json",
-    }
-    config = _writeValues(directory / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-
-    response = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"harnesses": {"native": {"model": "local/model-2"}}},
-    })
-    assert response.status_code == 200, response.text
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.native"]["status"] == "ready"
-
-
-@pytest.mark.parametrize("kind", ["missing", "non-executable", "failing-probe"])
-def test_native_check_rejects_unusable_executable(tmp_path, kind):
-    executable = tmp_path / "native-python"
-    if kind == "non-executable":
-        executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        executable.chmod(0o644)
-    elif kind == "failing-probe":
-        executable.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        executable.chmod(0o755)
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "native"
-    values["harnesses"]["native"] = {
-        "model": "local/model",
-        "gateway": {"base_url": "http://127.0.0.1:8080/v1"},
-        "executable": str(executable),
-    }
-    config = _writeValues(tmp_path / "config.json", values)
-    client = TestClient(create_app(config.configFile))
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.native"]["status"] == "unavailable"
-
-
-def test_native_checks_report_unregistered_selected_harness_without_opencode_probe(
-    tmp_path, monkeypatch,
-):
-    import libview.admin.version as admin_version
-
-    values = Config.defaults()
-    values["paths"]["library"] = str(tmp_path / "library")
-    values["defaultHarness"] = "ghost"
-    values["harnesses"]["ghost"] = {"model": "ghost/model"}
-    config = _writeValues(tmp_path / "config.json", values)
-
-    probed: list[str] = []
-    realWhich = admin_version.shutil.which
-
-    def fakeWhich(executable, *args, **kwargs):
-        probed.append(executable)
-        return realWhich(executable, *args, **kwargs)
-
-    monkeypatch.setattr(admin_version.shutil, "which", fakeWhich)
-    client = TestClient(create_app(config.configFile))
-    checks = {
-        item["name"]: item
-        for item in client.get("/api/admin/checks").json()["checks"]
-    }
-    assert checks["harness.ghost"]["status"] == "unavailable"
-    assert "not registered" in checks["harness.ghost"]["detail"]
-    assert "harness.opencode" not in checks
-    assert "harness.ghost.configFile" not in checks
-    assert "sandbox.model" not in checks
-    assert "opencode" not in probed
-
-
 def test_invalid_config_and_patch_errors_do_not_reflect_values(tmp_path):
     secret = "S3CR3T-VALID-JSON-VALUE"
     values = Config.defaults()
@@ -1597,20 +1021,20 @@ def test_invalid_config_and_patch_errors_do_not_reflect_values(tmp_path):
     for response in (
         client.get("/api/admin/settings"),
         client.get("/api/admin/checks"),
-        client.get("/api/admin/models", params={"harness": "opencode"}),
+        client.get("/api/admin/models"),
     ):
         assert response.status_code == 422
         assert secret not in response.text
     assert path.read_text(encoding="utf-8") == json.dumps(values)
 
     config = writeConfig(tmp_path / "valid", tmp_path / "valid" / "library")
+    writeAgent(tmp_path / "valid")
     client = TestClient(create_app(config.configFile))
     revision = _revision(client)
     patchSecret = "S3CR3T-PATCH-VALUE"
     for patch in (
         {"logging": {"level": patchSecret}},
-        {"defaultHarness": patchSecret},
-        {"environment": {"common": {"BAD=NAME": patchSecret}}},
+        {"model": patchSecret},
     ):
         response = client.put("/api/admin/settings", json={
             "revision": revision, "patch": patch,
@@ -1618,32 +1042,6 @@ def test_invalid_config_and_patch_errors_do_not_reflect_values(tmp_path):
         assert response.status_code == 422
         assert patchSecret not in response.text
         assert "Invalid" in response.json()["error"]
-
-
-def test_native_config_must_not_overlap_the_library(tmp_path):
-    library = tmp_path / "library"
-    before, _after, _tagId, _expIds = buildContents()
-    writeLibrary(library, before)
-    config = writeConfig(tmp_path, library)
-    client = TestClient(create_app(config.configFile))
-    revision = _revision(client)
-
-    inside = library / "native.json"
-    response = client.put("/api/admin/settings", json={
-        "revision": revision,
-        "patch": {"paths": {"opencodeConfig": str(inside)}},
-    })
-    assert response.status_code == 400
-
-    native = tmp_path / "native.json"
-    native.write_text("{}", encoding="utf-8")
-    response = client.put("/api/admin/settings", json={
-        "revision": revision,
-        "patch": {"paths": {"library": str(native)}},
-    })
-    assert response.status_code == 400
-    assert _settings(client)["library"]["path"] == str(library.resolve())
-    assert _settings(client)["values"]["paths"]["opencodeConfig"] is None
 
 
 def test_library_with_only_lock_can_initialize(tmp_path):

@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { AppShell } from './components/Layout';
 import { MonitorProvider } from './hooks/useMonitor';
 import { useHashRoute } from './hooks/useHashRoute';
+import { AgentSettingsPage } from './pages/AgentSettingsPage';
 import { ChangesPage } from './pages/ChangesPage';
 import { GitPage } from './pages/GitPage';
 import { KnowledgePage } from './pages/KnowledgePage';
@@ -41,6 +42,9 @@ function RoutedApp(): JSX.Element {
       break;
     case 'network':
       page = <NetworkPage />;
+      break;
+    case 'agent':
+      page = <AgentSettingsPage />;
       break;
     case 'settings':
       page = <SettingsPage />;

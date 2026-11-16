@@ -2,6 +2,7 @@ import type {
   AdminChecks,
   AdminModels,
   AdminSettingsValues,
+  AgentSettingsView,
   ChangeBasis,
   ChangeKind,
   ChangesResponse,
@@ -277,8 +278,46 @@ export const api = {
     return apiRequest<AdminChecks>('/admin/checks', undefined, signal);
   },
 
-  adminModels(harness: string, signal?: AbortSignal): Promise<AdminModels> {
-    return apiRequest<AdminModels>('/admin/models', { harness }, signal);
+  adminAgentChecks(signal?: AbortSignal): Promise<AdminChecks> {
+    return apiRequest<AdminChecks>('/admin/agent/checks', undefined, signal);
+  },
+
+  adminModels(signal?: AbortSignal): Promise<AdminModels> {
+    return apiRequest<AdminModels>('/admin/models', undefined, signal);
+  },
+
+  adminRefreshModels(signal?: AbortSignal): Promise<AdminModels> {
+    return request<AdminModels>('/admin/agent/models/refresh', {
+      method: 'POST',
+      signal,
+    });
+  },
+
+  adminAgentSettings(signal?: AbortSignal): Promise<AgentSettingsView> {
+    return apiRequest<AgentSettingsView>('/admin/agent', undefined, signal);
+  },
+
+  adminSaveAgentSettings(
+    revision: string,
+    patch: AdminSettingsValues,
+    signal?: AbortSignal,
+  ): Promise<AgentSettingsView> {
+    return request<AgentSettingsView>('/admin/agent', {
+      method: 'PUT',
+      body: { revision, patch },
+      signal,
+    });
+  },
+
+  adminCreateAgentSettings(
+    patch: AdminSettingsValues,
+    signal?: AbortSignal,
+  ): Promise<AgentSettingsView> {
+    return request<AgentSettingsView>('/admin/agent', {
+      method: 'POST',
+      body: patch,
+      signal,
+    });
   },
 
   adminInitializeLibrary(

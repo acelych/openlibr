@@ -9,36 +9,27 @@ from openlibr.logging import (
     RunLog,
     RunLogError,
 )
-from openlibr.pipeline import environmentPolicyFromConfig
-
 from ..monitor import ApiError
+from .agent import AgentSettingsService
 from .binding import ConfigurationState
-from .harnesses import HarnessSettings
 from .library import LibraryPathPolicy
 from .messages import MessageSanitizer
-from .settings import Redaction
 
 
 class ConfigurationEditor:
-    """Validate and persist explicit configuration changes."""
+    """Validate and persist OpenLibr business configuration changes."""
 
-    _TOP_LEVEL_PATCH_KEYS = {
-        "defaultHarness", "harnesses", "paths", "logging", "environment",
-        "executionEnvironment",
-    }
-    _PATCH_PROBLEM_FIELDS = (
-        "defaultHarness", "harnesses", "paths", "logging", "environment",
-        "executionEnvironment",
-    )
+    _TOP_LEVEL_PATCH_KEYS = {"model", "paths", "logging"}
+    _PATCH_PROBLEM_FIELDS = ("model", "paths", "logging")
 
     def __init__(
         self,
         state: ConfigurationState,
-        harnesses: HarnessSettings,
+        agent: AgentSettingsService,
         libraryPaths: LibraryPathPolicy,
     ) -> None:
         self._state = state
-        self._harnesses = harnesses
+        self._agent = agent
         self._libraryPaths = libraryPaths
 
     def update(self, body: dict) -> None:
@@ -140,43 +131,15 @@ class ConfigurationEditor:
             raise ApiError(
                 400, f"Unsupported configuration fields: {sorted(unknown)}",
             )
-        editablePaths = self._harnesses.editablePaths()
+        editablePaths = set(Config.defaults()["paths"])
         if isinstance(patch.get("paths"), dict):
             unknownPaths = set(patch["paths"]) - editablePaths
             if unknownPaths:
                 raise ApiError(
                     400,
-                    "Only paths.library and adapter-declared path settings are "
-                    "editable: " + ", ".join(sorted(unknownPaths)),
+                    "Only OpenLibr business path settings are editable: "
+                    + ", ".join(sorted(unknownPaths)),
                 )
-        environment = patch.get("environment")
-        if isinstance(environment, dict):
-            Redaction.rejectPlaceholders(environment, "environment")
-        harnesses = patch.get("harnesses")
-        if isinstance(harnesses, dict):
-            registered = {item["name"] for item in self._harnesses.views()}
-            for name, settings in harnesses.items():
-                if name not in registered:
-                    raise ApiError(
-                        400, f"harnesses.{name} is not a registered harness",
-                    )
-                if not isinstance(settings, dict):
-                    raise ApiError(400, f"harnesses.{name} must be an object")
-                settingsEnvironment = settings.get("environment")
-                if isinstance(settingsEnvironment, dict):
-                    Redaction.rejectPlaceholders(
-                        settingsEnvironment, f"harnesses.{name}.environment",
-                    )
-                allowed = self._harnesses.editableSettings(
-                    self._harnesses.resolve(name),
-                )
-                unknownSettings = set(settings) - allowed
-                if unknownSettings:
-                    raise ApiError(
-                        400,
-                        f"harnesses.{name} contains unsupported fields: "
-                        + ", ".join(sorted(unknownSettings)),
-                    )
         candidate = Config(config.configFile, config.toDict())
         try:
             candidate.update(patch)
@@ -185,55 +148,66 @@ class ConfigurationEditor:
             raise ApiError(
                 422, f"Invalid {field}: {MessageSanitizer.sanitize(error)}",
             ) from None
-        try:
-            environmentPolicyFromConfig(candidate)
-        except (ValueError, TypeError, KeyError, OSError):
-            raise ApiError(422, "Invalid executionEnvironment settings") from None
-        names = dict(harnesses) if isinstance(harnesses, dict) else {}
-        names[candidate.defaultHarness] = candidate.getHarnessSettings(
-            candidate.defaultHarness,
-        )
+        if candidate.model != config.model:
+            self._validateModel(candidate)
         paths = patch.get("paths")
         if isinstance(paths, dict) and editablePaths & set(paths):
             self._libraryPaths.validateChange(config, candidate)
-        self._validateHarnessSettings(candidate, names)
         return candidate
 
-    def _validateHarnessSettings(
-        self, candidate: Config, names: dict,
-    ) -> None:
-        for name in names:
-            try:
-                harnessClass = self._harnesses.resolve(name)
-            except KeyError:
-                raise ApiError(400, f"harnesses.{name} is not configured") from None
-            try:
-                settings = candidate.getHarnessSettings(name)
-            except KeyError:
-                raise ApiError(400, f"harnesses.{name} is not configured") from None
-            allowed = self._harnesses.editableSettings(harnessClass)
-            unknown = set(settings) - allowed
-            if unknown:
-                raise ApiError(
-                    400,
-                    f"harnesses.{name} contains unsupported fields: "
-                    + ", ".join(sorted(unknown)),
-                )
-            missing = self._harnesses.missingSettings(name, harnessClass, settings)
-            if missing:
-                raise ApiError(
-                    422,
-                    f"Invalid harnesses.{name}: missing required "
-                    + ", ".join(missing),
-                )
-            self._harnesses.assemble(candidate, name)
-            try:
-                self._harnesses.validateValues(
-                    candidate, name, harnessClass, settings,
-                )
-            except (ValueError, TypeError, OSError, RuntimeError) as error:
-                raise ApiError(
-                    422,
-                    f"Invalid harnesses.{name} settings: "
-                    f"{MessageSanitizer.sanitize(error)}",
-                ) from None
+    def _validateModel(self, candidate: Config) -> None:
+        selector = candidate.model
+        if selector is None:
+            return
+        try:
+            config = self._agent.load()
+            group = config.harness
+            if group is None or group.impl is None:
+                raise ValueError("the Agent harness is not configured")
+            model = group.impl.parseModel(selector)
+        except ApiError as error:
+            raise ApiError(422, f"Invalid model: {error.message}") from None
+        except (ValueError, TypeError, KeyError) as error:
+            raise ApiError(
+                422, f"Invalid model: {MessageSanitizer.sanitize(error)}",
+            ) from None
+        try:
+            snapshot = self._agent.requireFreshModels()
+        except ApiError as error:
+            raise ApiError(
+                422,
+                "Invalid model: the Agent model cache is missing or stale; "
+                "refresh it in the Agent configuration area and select a "
+                f"discovered model ({MessageSanitizer.sanitize(error.message)})",
+            ) from None
+        except (FileNotFoundError, ValueError) as error:
+            raise ApiError(
+                422,
+                "Invalid model: the Agent model cache is missing or stale; "
+                "refresh it in the Agent configuration area and select a "
+                f"discovered model ({MessageSanitizer.sanitize(error)})",
+            ) from None
+        except OSError as error:
+            raise ApiError(
+                422,
+                "Invalid model: the Agent model cache could not be read: "
+                f"{MessageSanitizer.sanitize(error)}",
+            ) from None
+        harness = group.impl.name
+        if snapshot.harness is not None and snapshot.harness != harness:
+            raise ApiError(
+                422,
+                "Invalid model: the Agent model cache was discovered for "
+                f"{snapshot.harness!r}, not {harness!r}; refresh it in the "
+                "Agent configuration area",
+            )
+        if not any(
+            entry.provider == model.provider and entry.name == model.name
+            for entry in snapshot.specs
+        ):
+            raise ApiError(
+                422,
+                f"Invalid model: {model.provider}/{model.name} is not in the "
+                "Agent model cache; refresh it in the Agent configuration "
+                "area and select a discovered model",
+            )

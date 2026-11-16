@@ -59,10 +59,13 @@ const navGroups: NavGroup[] = [
   {
     key: 'settings',
     label: '设置',
-    href: '#/settings',
+    href: '#/agent',
     icon: Settings,
-    pages: ['settings'],
-    items: [],
+    pages: ['agent', 'settings'],
+    items: [
+      { key: 'agent', label: 'Agent 配置' },
+      { key: 'settings', label: 'OpenLibr 配置' },
+    ],
   },
 ];
 

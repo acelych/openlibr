@@ -21,8 +21,8 @@ from openlibr.storage.library import (
 from ..library import GitMetadata, GitUnavailable, KNOWLEDGE_FILES
 from ..monitor import ApiError, MonitorService
 from ..runs import ConfigBinding, loadConfig
+from .agent import AgentSettingsService
 from .binding import ConfigurationState
-from .harnesses import HarnessSettings
 from .paths import LIBRARY_ENTRIES, PathSafety
 
 
@@ -83,12 +83,12 @@ class LibraryInspector:
 class LibraryPathPolicy:
     """Reject library paths overlapping configuration or protected resources."""
 
-    def __init__(self, harnesses: HarnessSettings, safety: PathSafety) -> None:
-        self._harnesses = harnesses
+    def __init__(self, agent: AgentSettingsService, safety: PathSafety) -> None:
+        self._agent = agent
         self._safety = safety
 
     def assertOverlap(self, config: Config, path: Path) -> None:
-        for resource in self._harnesses.protectedResources(config):
+        for resource in self._agent.protectedResources(config):
             if resource is None:
                 continue
             if self._safety.overlaps(path, resource):

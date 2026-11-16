@@ -40,5 +40,7 @@ export const queryKeys = {
   network: ['network'] as const,
   adminSettings: ['adminSettings'] as const,
   adminChecks: ['adminChecks'] as const,
-  adminModels: (harness: string) => ['adminModels', harness] as const,
+  adminAgentChecks: ['adminAgentChecks'] as const,
+  adminAgent: ['adminAgent'] as const,
+  adminModels: ['adminModels'] as const,
 };
