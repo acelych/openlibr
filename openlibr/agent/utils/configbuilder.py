@@ -16,7 +16,7 @@ from ..harness.base import Harness
 from .config import (
     AgentConfig,
     EnvironmentPolicy,
-    GatewayConfig,
+    ProviderConfig,
     HarnessConfig,
     ModelSpec,
     PathBinding,
@@ -279,7 +279,7 @@ class HarnessConfigBuilder:
             self._root._harnessImpl = value._harnessImpl
             self._root._harnessOptions = deepcopy(value._harnessOptions)
             self._root._harnessExecutable = value._harnessExecutable
-            self._root._harnessGateway = deepcopy(value._harnessGateway)
+            self._root._harnessProvider = deepcopy(value._harnessProvider)
             self._root._harnessConfigFile = value._harnessConfigFile
             self._root._harnessEnvironment = dict(value._harnessEnvironment)
             return self._root
@@ -287,7 +287,7 @@ class HarnessConfigBuilder:
             self._root._harnessImpl = value._root._harnessImpl
             self._root._harnessOptions = deepcopy(value._root._harnessOptions)
             self._root._harnessExecutable = value._root._harnessExecutable
-            self._root._harnessGateway = deepcopy(value._root._harnessGateway)
+            self._root._harnessProvider = deepcopy(value._root._harnessProvider)
             self._root._harnessConfigFile = value._root._harnessConfigFile
             self._root._harnessEnvironment = dict(
                 value._root._harnessEnvironment,
@@ -301,7 +301,7 @@ class HarnessConfigBuilder:
         self._root._harnessImpl = group.impl
         self._root._harnessOptions = group.options
         self._root._harnessExecutable = group.executable
-        self._root._harnessGateway = deepcopy(group.gateway)
+        self._root._harnessProvider = deepcopy(group.provider)
         self._root._harnessConfigFile = group.config_file
         self._root._harnessEnvironment = group.environment
 
@@ -327,23 +327,22 @@ class HarnessConfigBuilder:
         self._root._harnessExecutable = resolved
         return self._root
 
-    def gateway(
+    def provider(
         self,
-        value: str | GatewayConfig | None | "AgentConfigBuilder" | object = _UNSET,
-    ) -> GatewayConfig | None | "AgentConfigBuilder":
+        value: ProviderConfig | None | "AgentConfigBuilder" | object = _UNSET,
+    ) -> ProviderConfig | None | "AgentConfigBuilder":
         if value is _UNSET:
-            return self._root._harnessGateway
+            return self._root._harnessProvider
         if isinstance(value, AgentConfigBuilder):
-            resolved = value._harnessGateway
-        elif value is None or isinstance(value, GatewayConfig):
+            resolved = value._harnessProvider
+        elif value is None or isinstance(value, ProviderConfig):
             resolved = value
-        elif isinstance(value, str):
-            resolved = GatewayConfig(value)
         else:
             raise ValueError(
-                "Harness gateway must be a GatewayConfig, URL string or None"
+                "Harness provider must be a ProviderConfig or None; a bare URL "
+                "cannot identify a provider"
             )
-        self._root._harnessGateway = deepcopy(resolved)
+        self._root._harnessProvider = deepcopy(resolved)
         return self._root
 
     def config_file(
@@ -406,7 +405,7 @@ class AgentConfigBuilder:
             self._harnessImpl: type | None = NativeHarness
             self._harnessOptions: dict[str, JsonValue] = {}
             self._harnessExecutable: str | None = None
-            self._harnessGateway: GatewayConfig | None = None
+            self._harnessProvider: ProviderConfig | None = None
             self._harnessConfigFile: Path | None = None
             self._harnessEnvironment: dict[str, str] = {}
             self._model: ModelSpec | None = None
@@ -419,7 +418,7 @@ class AgentConfigBuilder:
             self._harnessImpl = None if group is None else group.impl
             self._harnessOptions = {} if group is None else group.options
             self._harnessExecutable = None if group is None else group.executable
-            self._harnessGateway = None if group is None else deepcopy(group.gateway)
+            self._harnessProvider = None if group is None else deepcopy(group.provider)
             self._harnessConfigFile = None if group is None else group.config_file
             self._harnessEnvironment = {} if group is None else group.environment
             self._model = source.model()
@@ -433,7 +432,7 @@ class AgentConfigBuilder:
             self._harnessImpl = source._harnessImpl
             self._harnessOptions = deepcopy(source._harnessOptions)
             self._harnessExecutable = source._harnessExecutable
-            self._harnessGateway = deepcopy(source._harnessGateway)
+            self._harnessProvider = deepcopy(source._harnessProvider)
             self._harnessConfigFile = source._harnessConfigFile
             self._harnessEnvironment = dict(source._harnessEnvironment)
             self._model = source._model
@@ -497,7 +496,7 @@ class AgentConfigBuilder:
                 self._harnessImpl,
                 self._harnessOptions,
                 executable=self._harnessExecutable,
-                gateway=self._harnessGateway,
+                provider=self._harnessProvider,
                 config_file=self._harnessConfigFile,
                 environment=self._harnessEnvironment,
             ),

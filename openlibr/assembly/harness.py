@@ -8,9 +8,9 @@ from pathlib import Path
 from openlibr.agent import (
     AgentConfig,
     AgentConfigBuilder,
-    GatewayConfig,
     Harness,
     ModelSpec,
+    ProviderConfig,
 )
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 
@@ -81,7 +81,7 @@ class HarnessAssembler:
 
     _fixed = frozenset({
         "model", "environment", "workDirectory",
-        "executable", "config_file", "gateway",
+        "executable", "config_file", "provider",
     })
 
     def __init__(self, config: AgentConfig) -> None:
@@ -109,9 +109,9 @@ class HarnessAssembler:
             raise ValueError("config_file is not a supported override")
         if "executable" in overrides:
             builder.harness.executable(overrides.options["executable"])
-        if "gateway" in overrides:
-            builder.harness.gateway(
-                AgentGateway.parse(overrides.options["gateway"]),
+        if "provider" in overrides:
+            builder.harness.provider(
+                AgentProvider.parse(overrides.options["provider"]),
             )
         if overrides.environment:
             builder.harness.environment.update(overrides.environment)
@@ -139,24 +139,32 @@ class HarnessAssembler:
         return value
 
 
-class AgentGateway:
-    """Parse one gateway object or base URL from explicit settings."""
+class AgentProvider:
+    """Parse one explicit provider object, including its required provider id."""
 
     @staticmethod
     def parse(value):
         if value is None:
             return None
-        if isinstance(value, GatewayConfig):
+        if isinstance(value, ProviderConfig):
             return value
         if isinstance(value, str):
-            return GatewayConfig(value)
+            raise ValueError(
+                "provider must be an object with provider, base_url and an "
+                "optional api_key_env; a bare URL cannot identify a provider"
+            )
         if not isinstance(value, dict):
-            raise ValueError("gateway must be an object or URL string")
-        allowed = {"base_url", "api_key_env"}
+            raise ValueError("provider must be an object")
+        allowed = {"provider", "base_url", "api_key_env"}
         unknown = set(value) - allowed
         if unknown:
-            raise ValueError(f"Unknown gateway keys: {sorted(unknown)}")
+            raise ValueError(f"Unknown provider keys: {sorted(unknown)}")
+        provider = value.get("provider")
+        if not isinstance(provider, str) or not provider:
+            raise ValueError("provider.provider is required")
         baseUrl = value.get("base_url")
         if baseUrl is None:
-            raise ValueError("gateway.base_url is required")
-        return GatewayConfig(baseUrl, value.get("api_key_env"))
+            raise ValueError("provider.base_url is required")
+        return ProviderConfig(
+            baseUrl, value.get("api_key_env"), provider=provider,
+        )

@@ -9,7 +9,7 @@ cache state and its ``models.json`` codec are owned by :class:`ModelConfig`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
@@ -131,39 +131,62 @@ class PathConfig:
         return self._adapter
 
 
-class GatewayConfig:
-    """Immutable HTTP gateway endpoint and optional API key variable."""
+class ProviderConfig:
+    """Immutable provider id, endpoint and optional API key variable.
+
+    ``provider`` is a required provider identity.  A configured endpoint
+    without a provider id cannot be applied by any harness, so construction
+    fails instead of persisting a value that only fails at run time.
+    """
 
     _environmentName = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-    def __init__(self, base_url: str, api_key_env: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key_env: str | None = None,
+        *,
+        provider: str,
+    ) -> None:
+        self._provider = self._validateProvider(provider)
         self._base_url = self._validateBaseUrl(base_url)
         self._api_key_env = self._validateApiKeyEnv(api_key_env)
 
     @classmethod
+    def _validateProvider(cls, value: object) -> str:
+        if not isinstance(value, str) or not value:
+            raise ValueError("Provider id is required and must be a nonempty string")
+        if any(
+            character.isspace() or ord(character) < 32 or ord(character) == 127
+            for character in value
+        ):
+            raise ValueError("Provider id must not contain whitespace or control characters")
+        return value
+
+    @classmethod
     def _validateBaseUrl(cls, value: object) -> str:
         if not isinstance(value, str) or not value:
-            raise ValueError("Gateway base_url must be a nonempty HTTP or HTTPS URL")
+            raise ValueError("Provider base_url must be a nonempty HTTP or HTTPS URL")
         if any(
             character.isspace() or ord(character) < 32 or ord(character) == 127
             for character in value
         ):
             raise ValueError(
-                "Gateway base_url must not contain whitespace or control characters"
+                "Provider base_url must not contain whitespace or control characters"
             )
         parts = urlsplit(value)
         if parts.scheme not in {"http", "https"} or not parts.netloc or not parts.hostname:
-            raise ValueError("Gateway base_url must be an absolute HTTP or HTTPS URL")
+            raise ValueError("Provider base_url must be an absolute HTTP or HTTPS URL")
         if parts.username is not None or parts.password is not None:
-            raise ValueError("Gateway base_url must not contain user information")
+            raise ValueError("Provider base_url must not contain user information")
         if "?" in value or "#" in value or parts.query or parts.fragment:
-            raise ValueError("Gateway base_url must not contain a query or fragment")
+            raise ValueError("Provider base_url must not contain a query or fragment")
         try:
             port = parts.port
         except ValueError as error:
-            raise ValueError("Gateway base_url has an invalid port") from error
+            raise ValueError("Provider base_url has an invalid port") from error
         if port is not None and not 0 < port < 65536:
-            raise ValueError("Gateway base_url has an invalid port")
+            raise ValueError("Provider base_url has an invalid port")
         return value
 
     @classmethod
@@ -175,9 +198,13 @@ class GatewayConfig:
             or cls._environmentName.fullmatch(value) is None
         ):
             raise ValueError(
-                "Gateway api_key_env must be an environment variable name or None"
+                "Provider api_key_env must be an environment variable name or None"
             )
         return value
+
+    @property
+    def provider(self) -> str:
+        return self._provider
 
     @property
     def base_url(self) -> str:
@@ -238,7 +265,7 @@ class ModelSpec:
 
 
 class HarnessConfig:
-    """One harness: implementation type, endpoint, environment and options."""
+    """One harness: implementation type, provider, environment and options."""
 
     def __init__(
         self,
@@ -246,7 +273,7 @@ class HarnessConfig:
         options: Mapping[str, JsonValue] | None = None,
         *,
         executable: str | None = None,
-        gateway: GatewayConfig | None = None,
+        provider: ProviderConfig | None = None,
         config_file: str | Path | None = None,
         environment: Mapping[str, str] | None = None,
         base: Path | None = None,
@@ -257,12 +284,12 @@ class HarnessConfig:
             not isinstance(executable, str) or not executable
         ):
             raise ValueError("Harness executable must be nonempty text or None")
-        if gateway is not None and not isinstance(gateway, GatewayConfig):
-            raise ValueError("Harness gateway must be a GatewayConfig or None")
+        if provider is not None and not isinstance(provider, ProviderConfig):
+            raise ValueError("Harness provider must be a ProviderConfig or None")
         self._impl = impl
         self._options = self._validateOptions(options)
         self._executable = executable
-        self._gateway = gateway
+        self._provider = provider
         self._config_file = self._validateConfigFile(config_file, base=base)
         self._environment = self._validateEnvironment(environment)
 
@@ -376,8 +403,8 @@ class HarnessConfig:
         return self._executable
 
     @property
-    def gateway(self) -> GatewayConfig | None:
-        return self._gateway
+    def provider(self) -> ProviderConfig | None:
+        return self._provider
 
     @property
     def config_file(self) -> Path | None:
@@ -719,14 +746,18 @@ class AgentConfig:
     @classmethod
     def products(
         cls, implementations: Mapping[str, type] | None,
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, object]]:
         """Project the explicit product mapping for the Agent view."""
-        products: list[dict[str, str]] = []
+        products: list[dict[str, object]] = []
         for name, impl in sorted((implementations or {}).items()):
             description = getattr(impl, "__doc__", None) or name
             products.append({
                 "name": name,
                 "description": description.strip().splitlines()[0],
+                "providerRequired": bool(
+                    getattr(impl, "providerRequired", False)
+                ),
+                "providerId": getattr(impl, "providerId", None),
             })
         return products
 
@@ -746,6 +777,7 @@ class AgentConfig:
     def createFrom(
         cls, root: str | Path, sections: Mapping[str, object], *,
         implementations: Mapping[str, type] | None = None,
+        validateCandidate: Callable[["AgentConfig"], None] | None = None,
     ) -> "AgentConfig":
         """Validate one creation request and publish it as a new configuration."""
         directory = cls.adapterDirectory(root)
@@ -756,6 +788,8 @@ class AgentConfig:
         candidate = base.withSections(
             sections, implementations=implementations, requireHarness=True,
         )
+        if validateCandidate is not None:
+            validateCandidate(candidate)
         candidate.saveTo(directory, expectedRevision=None)
         return cls.loadFrom(directory, implementations=implementations)
 
@@ -763,6 +797,7 @@ class AgentConfig:
     def updateFrom(
         cls, root: str | Path, patch: Mapping[str, object], *,
         expectedRevision: int, implementations: Mapping[str, type] | None = None,
+        validateCandidate: Callable[["AgentConfig"], None] | None = None,
     ) -> "AgentConfig":
         """Validate one update request and publish it against ``expectedRevision``."""
         directory = cls.adapterDirectory(root)
@@ -773,6 +808,8 @@ class AgentConfig:
         candidate = current.withSections(
             patch, implementations=implementations, requireHarness=True,
         )
+        if validateCandidate is not None:
+            validateCandidate(candidate)
         candidate.saveTo(directory, expectedRevision=expected)
         return cls.loadFrom(directory, implementations=implementations)
 
@@ -971,10 +1008,10 @@ class AgentConfig:
                 not isinstance(group.executable, str) or not group.executable
             ):
                 raise ValueError("Harness executable must be nonempty text or None")
-            if group.gateway is not None and not isinstance(
-                group.gateway, GatewayConfig,
+            if group.provider is not None and not isinstance(
+                group.provider, ProviderConfig,
             ):
-                raise ValueError("Harness gateway must be a GatewayConfig or None")
+                raise ValueError("Harness provider must be a ProviderConfig or None")
             if group.config_file is not None and not isinstance(
                 group.config_file, Path,
             ):
@@ -1037,19 +1074,19 @@ class AgentConfig:
             elif len(parts) == 1:
                 value = group
             elif len(parts) == 2 and parts[1] in {
-                "impl", "executable", "gateway", "config_file",
+                "impl", "executable", "provider", "config_file",
             }:
                 value = getattr(group, parts[1])
             elif len(parts) == 2 and parts[1] == "environment":
                 value = group.environment
             elif len(parts) == 2 and parts[1] == "options":
                 value = group.options
-            elif len(parts) == 3 and parts[1] == "gateway" and parts[2] in {
-                "base_url", "api_key_env",
+            elif len(parts) == 3 and parts[1] == "provider" and parts[2] in {
+                "provider", "base_url", "api_key_env",
             }:
-                if group.gateway is None:
+                if group.provider is None:
                     raise KeyError(key)
-                value = getattr(group.gateway, parts[2])
+                value = getattr(group.provider, parts[2])
             elif (
                 len(parts) == 3 and parts[1] == "environment"
                 and parts[2] in group.environment

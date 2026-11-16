@@ -12,7 +12,7 @@ from openlibr.agent import AgentConfigBuilder, Harness
 from openlibr.agent.utils.config import (
     AgentConfig,
     EnvironmentPolicy,
-    GatewayConfig,
+    ProviderConfig,
     HarnessConfig,
     ModelSpec,
     PathBinding,
@@ -130,17 +130,17 @@ def legacyExec(document):
 
 
 def legacyHarness(document, name):
-    gateway = document["gateway"]
+    provider = document["provider"]
     return {
         "harness": name,
         "executable": document["executable"],
         "model": "legacy/model",
         "gateway": (
             None
-            if gateway is None
+            if provider is None
             else {
-                "baseUrl": gateway["base_url"],
-                "apiKeyEnv": gateway["api_key_env"],
+                "baseUrl": provider["base_url"],
+                "apiKeyEnv": provider["api_key_env"],
             }
         ),
         "configFile": document["config_file"],
@@ -242,7 +242,9 @@ class TestBuilderSnapshots:
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "base")
-            .harness.gateway(GatewayConfig("https://example.com/v1"))
+            .harness.provider(
+                ProviderConfig("https://example.com/v1", provider="native"),
+            )
         )
         snapshot = builder.build()
 
@@ -319,7 +321,7 @@ class TestBuilderSnapshots:
             .exec.network(False)
             .harness(FirstHarness)
             .harness.executable(str(executable))
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS", "harness")
         )
@@ -349,8 +351,8 @@ class TestBuilderSnapshots:
         assert built.exec == reloaded.exec
         assert built.harness.impl is FirstHarness
         assert built.harness.executable == str(executable)
-        assert built.harness.gateway.base_url == "https://example.com/v1"
-        assert built.harness.gateway.api_key_env == "REMOTE_KEY"
+        assert built.harness.provider.base_url == "https://example.com/v1"
+        assert built.harness.provider.api_key_env == "REMOTE_KEY"
         assert built.harness.config_file == (
             tmp_path / "harness.json"
         ).resolve()
@@ -701,7 +703,9 @@ class TestHarnessConfiguration:
 
         assert builder.harness() is builder
         assert builder.harness.impl().__name__ == "NativeHarness"
-        builder.harness.gateway(GatewayConfig("https://example.com/v1"))
+        builder.harness.provider(
+            ProviderConfig("https://example.com/v1", provider="native"),
+        )
         assert builder.build().harness.impl.__name__ == "NativeHarness"
 
     def test_removed_harness_helpers_are_absent(self):
@@ -745,7 +749,7 @@ class TestHarnessConfiguration:
             AgentConfigBuilder()
             .harness(FirstHarness)
             .harness.executable(str(executable))
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("KEY", "value")
         )
@@ -755,8 +759,8 @@ class TestHarnessConfiguration:
         current = builder.build().harness
         assert current.impl is SecondHarness
         assert current.executable == str(executable)
-        assert current.gateway.base_url == "https://example.com/v1"
-        assert current.gateway.api_key_env == "REMOTE_KEY"
+        assert current.provider.base_url == "https://example.com/v1"
+        assert current.provider.api_key_env == "REMOTE_KEY"
         assert current.config_file == (tmp_path / "harness.json").resolve()
         assert current.environment == {"KEY": "value"}
         assert current.options == {"option": True}
@@ -771,7 +775,9 @@ class TestHarnessConfiguration:
             SecondHarness,
             {"a": 1},
             executable=str(executable),
-            gateway=GatewayConfig("https://replacement.example/v1", "KEY"),
+            provider=ProviderConfig(
+                "https://replacement.example/v1", "KEY", provider="vendor",
+            ),
             config_file=str(tmp_path / "replacement.json"),
             environment={"REPLACEMENT": "value"},
         )
@@ -781,7 +787,7 @@ class TestHarnessConfiguration:
         assert built.harness.impl is SecondHarness
         assert built.harness.options == {"a": 1}
         assert built.harness.executable == str(executable)
-        assert built.harness.gateway.base_url == (
+        assert built.harness.provider.base_url == (
             "https://replacement.example/v1"
         )
         assert built.harness.config_file == (
@@ -817,35 +823,34 @@ class TestHarnessConfiguration:
         with pytest.raises(ValueError, match="mapping"):
             builder.harness.options = object()
 
-    def test_harness_gateway_getter_setter_and_source_builder(self):
+    def test_harness_provider_getter_setter_and_source_builder(self):
         builder = AgentConfigBuilder().harness(FirstHarness)
-        assert builder.harness.gateway() is None
+        assert builder.harness.provider() is None
 
-        assert builder.harness.gateway("http://127.0.0.1:8000/v1") is builder
-        assert builder.harness.gateway().base_url == (
-            "http://127.0.0.1:8000/v1"
-        )
-        assert builder.harness.gateway().api_key_env is None
+        with pytest.raises(ValueError, match="bare URL"):
+            builder.harness.provider("http://127.0.0.1:8000/v1")
 
-        configured = GatewayConfig("https://example.com/v1", "REMOTE_KEY")
-        assert builder.harness.gateway(configured) is builder
-        assert builder.build().harness.gateway is not configured
-        assert builder.build().harness.gateway.api_key_env == "REMOTE_KEY"
-        assert builder.harness.gateway(None) is builder
-        assert builder.harness.gateway() is None
+        configured = ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor")
+        assert builder.harness.provider(configured) is builder
+        assert builder.build().harness.provider is not configured
+        assert builder.build().harness.provider.api_key_env == "REMOTE_KEY"
+        assert builder.harness.provider(None) is builder
+        assert builder.harness.provider() is None
 
         source = AgentConfigBuilder().harness(FirstHarness)
-        source.harness.gateway(
-            GatewayConfig("https://source.example/v1", "SOURCE_KEY"),
+        source.harness.provider(
+            ProviderConfig(
+                "https://source.example/v1", "SOURCE_KEY", provider="vendor",
+            ),
         )
-        assert builder.harness.gateway(source) is builder
-        assert builder.build().harness.gateway.base_url == (
+        assert builder.harness.provider(source) is builder
+        assert builder.build().harness.provider.base_url == (
             "https://source.example/v1"
         )
-        assert builder.build().harness.gateway.api_key_env == "SOURCE_KEY"
+        assert builder.build().harness.provider.api_key_env == "SOURCE_KEY"
 
-        with pytest.raises(ValueError, match="GatewayConfig"):
-            builder.harness.gateway(1)
+        with pytest.raises(ValueError, match="ProviderConfig"):
+            builder.harness.provider(1)
 
     def test_harness_executable_getter_setter_and_source_builder(self, tmp_path):
         executable = executablePath(tmp_path)
@@ -934,7 +939,7 @@ class TestHarnessConfiguration:
             HarnessConfig(FirstHarness, config_file=1)
 
 
-class TestGateway:
+class TestProvider:
     @pytest.mark.parametrize(
         "url",
         [
@@ -944,8 +949,8 @@ class TestGateway:
             "https://[::1]:8080/v1",
         ],
     )
-    def test_gateway_accepts_absolute_http_urls(self, url):
-        assert GatewayConfig(url).base_url == url
+    def test_provider_accepts_absolute_http_urls(self, url):
+        assert ProviderConfig(url, provider="local").base_url == url
 
     @pytest.mark.parametrize(
         "url",
@@ -972,22 +977,39 @@ class TestGateway:
             None,
         ],
     )
-    def test_gateway_rejects_invalid_urls(self, url):
+    def test_provider_rejects_invalid_urls(self, url):
         with pytest.raises(ValueError):
-            GatewayConfig(url)
+            ProviderConfig(url, provider="local")
 
     @pytest.mark.parametrize(
         "apiKeyEnv",
         ["", "1KEY", "WITH-DASH", "WITH SPACE", "WITH.DOT", 1],
     )
-    def test_gateway_rejects_invalid_api_key_environment(self, apiKeyEnv):
+    def test_provider_rejects_invalid_api_key_environment(self, apiKeyEnv):
         with pytest.raises(ValueError):
-            GatewayConfig("https://example.com/v1", apiKeyEnv)
+            ProviderConfig("https://example.com/v1", apiKeyEnv, provider="local")
 
     @pytest.mark.parametrize("apiKeyEnv", [None, "_KEY", "A1", "NATIVE_API_KEY"])
-    def test_gateway_accepts_valid_api_key_environment(self, apiKeyEnv):
-        gateway = GatewayConfig("https://example.com/v1", apiKeyEnv)
-        assert gateway.api_key_env == apiKeyEnv
+    def test_provider_accepts_valid_api_key_environment(self, apiKeyEnv):
+        provider = ProviderConfig(
+            "https://example.com/v1", apiKeyEnv, provider="local",
+        )
+        assert provider.api_key_env == apiKeyEnv
+
+    @pytest.mark.parametrize("provider", ["cannbot", "local"])
+    def test_provider_accepts_a_provider_id(self, provider):
+        assert ProviderConfig(
+            "https://example.com/v1", provider=provider,
+        ).provider == provider
+
+    def test_provider_requires_a_provider_id(self):
+        with pytest.raises(TypeError, match="provider"):
+            ProviderConfig("https://example.com/v1")
+
+    @pytest.mark.parametrize("provider", ["", "with space", "with\ttab", 1])
+    def test_provider_rejects_invalid_provider_ids(self, provider):
+        with pytest.raises(ValueError):
+            ProviderConfig("https://example.com/v1", provider=provider)
 
 
 class TestModelSpec:
@@ -1067,7 +1089,7 @@ class TestExplain:
             .exec.read_only_paths((tmp_path / "read",))
             .harness(FirstHarness)
             .harness.executable(str(executable))
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS", "value")
         )
@@ -1089,11 +1111,11 @@ class TestExplain:
         assert config.explain("harness")["value"] is config.harness
         assert config.explain("harness.impl")["value"] is FirstHarness
         assert config.explain("harness.executable")["value"] == str(executable)
-        assert config.explain("harness.gateway")["value"] is config.harness.gateway
-        assert config.explain("harness.gateway.base_url")["value"] == (
+        assert config.explain("harness.provider")["value"] is config.harness.provider
+        assert config.explain("harness.provider.base_url")["value"] == (
             "https://example.com/v1"
         )
-        assert config.explain("harness.gateway.api_key_env")["value"] == "REMOTE_KEY"
+        assert config.explain("harness.provider.api_key_env")["value"] == "REMOTE_KEY"
         assert config.explain("harness.config_file")["value"] == (
             tmp_path / "harness.json"
         ).resolve()
@@ -1132,7 +1154,7 @@ class TestExplain:
             "paths.missing",
             "harness.options.missing",
             "harness.environment.MISSING",
-            "harness.gateway.missing",
+            "harness.provider.missing",
             "unknown",
         ],
     )
@@ -1153,7 +1175,7 @@ class TestExplain:
 
 
 class TestPersistence:
-    def test_schema_four_document_round_trips_by_impl_name(self, tmp_path):
+    def test_schema_five_document_round_trips_by_impl_name(self, tmp_path):
         builder = (
             AgentConfigBuilder()
             .paths.workspace(tmp_path / "workspace")
@@ -1161,7 +1183,9 @@ class TestPersistence:
             .environment.set("ROOT", "root")
             .exec.mode("sandbox")
             .harness(FirstHarness)
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig(
+                "https://example.com/v1", "REMOTE_KEY", provider="cannbot",
+            ))
             .harness.environment.set("NATIVE", "native")
         )
         builder.harness.options["allowedTools"] = ["run_command"]
@@ -1169,13 +1193,18 @@ class TestPersistence:
 
         document = config.toDocument()
 
-        assert document["schemaVersion"] == 4
+        assert document["schemaVersion"] == 5
         assert "harness" in document
         assert "harnesses" not in document
         assert "activeHarness" not in document
         assert set(document["harness"]) == {
-            "impl", "executable", "gateway", "config_file",
+            "impl", "executable", "provider", "config_file",
             "environment", "options",
+        }
+        assert document["harness"]["provider"] == {
+            "provider": "cannbot",
+            "base_url": "https://example.com/v1",
+            "api_key_env": "REMOTE_KEY",
         }
         assert document["harness"]["impl"] == "first"
         assert isinstance(document["harness"]["impl"], str)
@@ -1211,24 +1240,51 @@ class TestPersistence:
         )
         assert explicitWithMapping.harness.impl is SecondHarness
 
+    def test_schema_five_rejects_the_legacy_gateway_alias(self, tmp_path):
+        document = AgentConfigBuilder().harness(FirstHarness).build().toDocument()
+        document["harness"]["gateway"] = None
+
+        with pytest.raises(ValueError, match="Unknown harness keys"):
+            AgentConfig.fromDocument(document, impl=FirstHarness)
+
+    def test_schema_five_provider_requires_an_explicit_id(self, tmp_path):
+        config = (
+            AgentConfigBuilder()
+            .harness(FirstHarness)
+            .harness.provider(ProviderConfig(
+                "https://example.com/v1", provider="vendor",
+            ))
+            .build()
+        )
+        document = config.toDocument()
+        del document["harness"]["provider"]["provider"]
+
+        with pytest.raises(ValueError, match="provider is required"):
+            AgentConfig.fromDocument(document, impl=FirstHarness)
+
     def test_version_three_document_still_requires_explicit_impl(
         self, tmp_path,
     ):
-        config = AgentConfigBuilder().harness(FirstHarness).build()
+        config = (
+            AgentConfigBuilder()
+            .harness(FirstHarness)
+            .harness.provider(ProviderConfig(
+                "https://example.com/v1", provider="vendor",
+            ))
+            .build()
+        )
         document = config.toDocument()
         document["schemaVersion"] = 3
         document["harness"].pop("impl")
+        document["harness"]["gateway"] = document["harness"].pop("provider")
 
         with pytest.raises(ValueError, match="impl"):
             AgentConfig.fromDocument(
                 document, implementations={"first": FirstHarness},
             )
 
-        loaded = AgentConfig.fromDocument(document, impl=FirstHarness)
-        assert loaded.harness.impl is FirstHarness
-        migrated = loaded.toDocument()
-        assert migrated["schemaVersion"] == 4
-        assert migrated["harness"]["impl"] == "first"
+        with pytest.raises(ValueError, match="legacy schema v3 gateway"):
+            AgentConfig.fromDocument(document, impl=FirstHarness)
 
     def test_version_two_document_migrates_real_fields_with_explicit_impl(
         self, tmp_path,
@@ -1242,7 +1298,7 @@ class TestPersistence:
             .exec.mode("host")
             .harness(FirstHarness)
             .harness.executable(str(executable))
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS", "value")
         )
@@ -1251,15 +1307,23 @@ class TestPersistence:
         document["schemaVersion"] = 2
         document["harness"].pop("impl")
         document["harness"]["name"] = "legacy-name-is-ignored"
+        provider = document["harness"].pop("provider")
+        document["harness"]["gateway"] = None if provider is None else {
+            "base_url": provider["base_url"],
+            "api_key_env": provider["api_key_env"],
+        }
 
         with pytest.raises(ValueError, match="impl"):
             AgentConfig.fromDocument(document)
 
+        with pytest.raises(ValueError, match="legacy schema v2 gateway"):
+            AgentConfig.fromDocument(document, impl=SecondHarness)
+
+        document["harness"]["gateway"] = None
         loaded = AgentConfig.fromDocument(document, impl=SecondHarness)
         assert loaded.harness.impl is SecondHarness
         assert loaded.harness.executable == str(executable)
-        assert loaded.harness.gateway.base_url == "https://example.com/v1"
-        assert loaded.harness.gateway.api_key_env == "REMOTE_KEY"
+        assert loaded.harness.provider is None
         assert loaded.harness.config_file == (
             tmp_path / "harness.json"
         ).resolve()
@@ -1267,7 +1331,7 @@ class TestPersistence:
         assert loaded.harness.options == {"allowedTools": ["run_command"]}
 
         migrated = loaded.toDocument()
-        assert migrated["schemaVersion"] == 4
+        assert migrated["schemaVersion"] == 5
         assert "name" not in migrated["harness"]
         assert migrated["harness"]["impl"] == "second"
 
@@ -1293,7 +1357,7 @@ class TestPersistence:
             .exec.persist_sessions(False)
             .exec.retain_on_failure(True)
             .harness(FirstHarness)
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("EXTRA", "extra")
         )
@@ -1320,13 +1384,16 @@ class TestPersistence:
         with pytest.raises(ValueError, match="impl"):
             AgentConfig.fromDocument(versionOne)
 
+        with pytest.raises(ValueError, match="legacy schema v1 gateway"):
+            AgentConfig.fromDocument(versionOne, impl=FirstHarness)
+
+        versionOne["harnesses"]["extra"]["gateway"] = None
         loaded = AgentConfig.fromDocument(versionOne, impl=FirstHarness)
 
         assert loaded.revision == 4
         assert loaded.harness.impl is FirstHarness
         assert loaded.model() is None
-        assert loaded.harness.gateway.base_url == "https://example.com/v1"
-        assert loaded.harness.gateway.api_key_env == "REMOTE_KEY"
+        assert loaded.harness.provider is None
         assert loaded.harness.config_file == (
             tmp_path / "harness.json"
         ).resolve()
@@ -1338,7 +1405,7 @@ class TestPersistence:
         assert loaded.exec.read_only_paths == (tmp_path / "read",)
 
         migrated = loaded.toDocument()
-        assert migrated["schemaVersion"] == 4
+        assert migrated["schemaVersion"] == 5
         assert "harnesses" not in migrated
         assert "activeHarness" not in migrated
         assert "name" not in migrated["harness"]
@@ -1384,7 +1451,7 @@ class TestPersistence:
         assert loaded.exec.bindings == config.exec.bindings
 
         document = json.loads(target.read_text(encoding="utf-8"))
-        assert document["schemaVersion"] == 4
+        assert document["schemaVersion"] == 5
         assert "harnesses" not in document
         assert set(document["exec"]) == {
             "mode", "backend_executable", "temp_root", "artifact_directory",
@@ -1418,7 +1485,7 @@ class TestPersistence:
             .paths.adapter(tmp_path / "adapter")
             .harness(FirstHarness)
             .harness.executable(str(executable))
-            .harness.gateway(GatewayConfig("https://example.com/v1", "REMOTE_KEY"))
+            .harness.provider(ProviderConfig("https://example.com/v1", "REMOTE_KEY", provider="vendor"))
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("HARNESS_KEY", "value")
         )
@@ -1428,14 +1495,16 @@ class TestPersistence:
         document = config.toDocument()
         group = document["harness"]
         assert set(group) == {
-            "impl", "executable", "gateway", "config_file",
+            "impl", "executable", "provider", "config_file",
             "environment", "options",
         }
         assert "model" not in group
         assert group["impl"] == "first"
         assert group["executable"] == str(executable)
-        assert group["gateway"] == {
-            "base_url": "https://example.com/v1", "api_key_env": "REMOTE_KEY",
+        assert group["provider"] == {
+            "provider": "vendor",
+            "base_url": "https://example.com/v1",
+            "api_key_env": "REMOTE_KEY",
         }
         assert group["config_file"] == str(
             (tmp_path / "harness.json").resolve(),
@@ -1448,8 +1517,8 @@ class TestPersistence:
         assert restored.impl is FirstHarness
         assert restored.executable == str(executable)
         assert not hasattr(restored, "model")
-        assert restored.gateway.base_url == "https://example.com/v1"
-        assert restored.gateway.api_key_env == "REMOTE_KEY"
+        assert restored.provider.base_url == "https://example.com/v1"
+        assert restored.provider.api_key_env == "REMOTE_KEY"
         assert restored.config_file == (tmp_path / "harness.json").resolve()
         assert restored.environment == {"HARNESS_KEY": "value"}
         assert restored.options == {"allowedTools": ["run_command"]}
@@ -1462,18 +1531,20 @@ class TestPersistence:
             AgentConfigBuilder()
             .harness(FirstHarness)
             .harness.executable(str(executable))
-            .harness.gateway("https://example.com/v1")
+            .harness.provider(
+                ProviderConfig("https://example.com/v1", provider="vendor"),
+            )
             .harness.config_file(str(tmp_path / "harness.json"))
             .harness.environment.set("KEY", "value")
         )
         builder.harness.options["allowedTools"] = ["run_command"]
         document = builder.build().toDocument()
-        for key in ("executable", "gateway", "config_file", "environment"):
+        for key in ("executable", "provider", "config_file", "environment"):
             document["harness"].pop(key)
 
         loaded = AgentConfig.fromDocument(document, impl=FirstHarness)
         assert loaded.harness.executable is None
-        assert loaded.harness.gateway is None
+        assert loaded.harness.provider is None
         assert loaded.harness.config_file is None
         assert loaded.harness.environment == {}
         assert loaded.harness.impl is FirstHarness
@@ -1563,7 +1634,7 @@ class TestPersistence:
         with pytest.raises(FileNotFoundError):
             AgentConfig.load(tmp_path / "missing.json")
 
-        for schema in (0, 5, "3", "4", None):
+        for schema in (0, 6, "3", "4", None):
             invalid = tmp_path / "invalid.json"
             invalid.write_text(
                 json.dumps({"schemaVersion": schema}), encoding="utf-8",
@@ -1572,6 +1643,7 @@ class TestPersistence:
                 AgentConfig.load(invalid)
 
         for document in (
+            {"schemaVersion": 5},
             {"schemaVersion": 4},
             {"schemaVersion": 3},
             {"schemaVersion": 2},

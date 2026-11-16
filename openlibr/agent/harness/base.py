@@ -15,7 +15,12 @@ from ..exec.environment import (
     ExecutionEnvironment,
 )
 from ..exec.process import ProcessRunner
-from ..utils.config import AgentConfig, HarnessConfig, ModelSpec
+from ..utils.config import (
+    AgentConfig,
+    HarnessConfig,
+    ModelSpec,
+    ProviderConfig,
+)
 from ..utils.context import AgentContext
 from .serializer import ContextSerializer
 
@@ -28,6 +33,8 @@ class Harness(ABC):
 
     name: str = ""
     supportedVersion: str | None = None
+    providerRequired: bool = False
+    providerId: str | None = None
     features: tuple[str, ...] = ()
     contextStages: tuple[str, ...] = ("beforeRequest",)
     _knownFeatures = frozenset({
@@ -39,7 +46,7 @@ class Harness(ABC):
     _lifecycleMethods = (
         "_runInContext", "_runLocked", "_startRun",
         "_validateContext", "_validateRunArguments", "_executeWithScope",
-        "tokenUsage", "validate",
+        "_validateProviderContract", "tokenUsage", "validate",
     )
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -52,6 +59,21 @@ class Harness(ABC):
         name = cls.__dict__.get("name", "")
         if name and not isinstance(name, str):
             raise TypeError("Harness name must be text")
+        providerRequired = cls.__dict__.get("providerRequired", False)
+        if not isinstance(providerRequired, bool):
+            raise TypeError("Harness providerRequired must be a boolean")
+        providerId = cls.__dict__.get("providerId", None)
+        if providerId is not None:
+            if not providerRequired:
+                raise TypeError(
+                    "Harness providerId requires providerRequired=True"
+                )
+            try:
+                ProviderConfig._validateProvider(providerId)
+            except ValueError as error:
+                raise TypeError(
+                    f"Harness providerId is invalid: {error}"
+                ) from None
 
     @classmethod
     def configSchema(cls) -> tuple[str, ...]:
@@ -139,6 +161,7 @@ class Harness(ABC):
                 f"Harness impl {impl.name!r} does not match {cls.name!r}"
             )
         impl.validateConfig(harness.options)
+        impl._validateProviderContract(cfg)
         impl._validateFixedConfig(cfg)
         impl.validateConfigFile(harness.config_file, harness.options)
         if harness.executable is not None:
@@ -173,6 +196,34 @@ class Harness(ABC):
                 f"Executable not found in configured PATH: {executable}"
             )
         return os.path.abspath(resolved)
+
+    @classmethod
+    def _validateProviderContract(cls, cfg: AgentConfig) -> None:
+        """Enforce the provider requirement declared by ``providerRequired``.
+
+        Third-party adapters only declare ``providerRequired`` and
+        ``providerId``; the base class applies the same rule to every harness
+        instead of asking each product to repeat a fixed-config hook.
+        """
+        harness = cfg.harness
+        provider = None if harness is None else harness.provider
+        label = cls.name or cls.__name__
+        label = label[:1].upper() + label[1:]
+        if cls.providerRequired and provider is None:
+            raise ValueError(
+                f"{label} requires a provider configuration"
+            )
+        if cls.providerId is None:
+            return
+        if provider is None:
+            raise ValueError(
+                f"{label} requires provider id {cls.providerId!r}"
+            )
+        if provider.provider != cls.providerId:
+            raise ValueError(
+                f"{label} provider id must be {cls.providerId!r}, "
+                f"found {provider.provider!r}"
+            )
 
     @classmethod
     def _validateFixedConfig(cls, cfg: AgentConfig) -> None:

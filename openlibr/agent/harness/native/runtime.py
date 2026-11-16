@@ -28,6 +28,8 @@ class NativeHarness(Harness):
     """Non-streaming chat completions with the explicitly allowed tools."""
 
     name = "native"
+    providerRequired = True
+    providerId: str | None = "native"
     contextStages = ("beforeRequest", "afterTurn")
     features = (
         "alwaysOn", "nativeTools", "cancellation", "streaming",
@@ -98,7 +100,7 @@ class NativeHarness(Harness):
 
     @classmethod
     def requiredSettings(cls) -> tuple[str, ...]:
-        return ("model", "gateway")
+        return ("model", "provider")
 
     @classmethod
     def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
@@ -196,8 +198,12 @@ class NativeHarness(Harness):
 
     @classmethod
     def _validateFixedConfig(cls, config: AgentConfig) -> None:
-        if config.harness.gateway is None:
-            raise ValueError("Native harness requires a gateway")
+        model = config.model()
+        if model is not None and model.provider != cls.name:
+            raise ValueError(
+                "Native model provider must be native: "
+                f"{model.provider}/{model.name}"
+            )
         transport = cls.transportPath()
         if not transport.is_file():
             raise FileNotFoundError(
@@ -223,10 +229,12 @@ class NativeHarness(Harness):
         super().__init__(config)
         group = config.harness
         options = {**self._configOptions, **group.options}
-        gateway = group.gateway
-        self._baseUrl = gateway.base_url.rstrip("/")
+        provider = group.provider
+        if provider is None:
+            raise ValueError("Native harness requires a provider")
+        self._baseUrl = provider.base_url.rstrip("/")
         self._endpoint = self._baseUrl + "/chat/completions"
-        self._apiKeyEnv = gateway.api_key_env
+        self._apiKeyEnv = provider.api_key_env
         self._requestTimeout = self._timeoutValue(
             options.get("requestTimeout", 60.0)
         )

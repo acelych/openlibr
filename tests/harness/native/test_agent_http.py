@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from openlibr.agent.utils import GatewayConfig
+from openlibr.agent.utils import ProviderConfig
 
 from .support import completion, hostPolicy, nativeAgent, toolCall
 
@@ -12,10 +12,10 @@ from .support import completion, hostPolicy, nativeAgent, toolCall
 pytestmark = pytest.mark.integration
 
 
-def agentFor(tmp_path, server, gateway=None, **options):
+def agentFor(tmp_path, server, provider=None, **options):
     return nativeAgent(
         tmp_path,
-        gateway=gateway or GatewayConfig(server.url),
+        provider=provider or ProviderConfig(server.url, provider="native"),
         policy=hostPolicy(tmp_path),
         **options,
     )
@@ -128,7 +128,9 @@ def test_http_error_body_and_authorization_do_not_leak(tmp_path, modelServer):
     server = modelServer(respond)
     agent = nativeAgent(
         tmp_path,
-        gateway=GatewayConfig(server.url, "NATIVE_TEST_KEY"),
+        provider=ProviderConfig(
+            server.url, "NATIVE_TEST_KEY", provider="native",
+        ),
         policy=hostPolicy(tmp_path),
         environment={"NATIVE_TEST_KEY": "sk-super-secret"},
         requestTimeout=10,

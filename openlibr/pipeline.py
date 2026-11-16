@@ -16,7 +16,7 @@ from openlibr.agent import (
 
 from .assembly.client import ClientResources
 from .assembly.harness import (
-    AgentGateway, HarnessAssembler, HarnessOverrides, HarnessProducts,
+    AgentProvider, HarnessAssembler, HarnessOverrides, HarnessProducts,
 )
 from .assembly.workflow import WorkflowAssembly
 from .config import Config
@@ -29,8 +29,8 @@ __all__ = [
     "createAgent",
     "createWorkflowAgent",
     "environmentPolicyFromConfig",
-    "gatewayValue",
     "listHarnessModels",
+    "providerValue",
     "validateWorkflowResources",
 ]
 
@@ -141,9 +141,9 @@ def clientPythonPath() -> str:
     return ClientResources().pythonPath()
 
 
-def gatewayValue(value):
-    """Accept a configured gateway object or a bare base URL string."""
-    return AgentGateway.parse(value)
+def providerValue(value):
+    """Accept one configured provider object with an explicit provider id."""
+    return AgentProvider.parse(value)
 
 
 def validateWorkflowResources(

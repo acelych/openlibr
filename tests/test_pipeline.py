@@ -15,6 +15,7 @@ from openlibr.agent import (
     HarnessConfig,
     ModelSpec,
     PathConfig,
+    ProviderConfig,
 )
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr import Config
@@ -58,7 +59,9 @@ def writeAgentConfig(tmp_path, *, executable=None, native=False, policy=None):
     )
     builder.harness(NativeHarness if native else OpenCodeHarness)
     if native:
-        builder.harness.gateway("http://127.0.0.1:9/v1")
+        builder.harness.provider(
+            ProviderConfig("http://127.0.0.1:9/v1", provider="native"),
+        )
         builder.harness.options = {"allowedTools": []}
     else:
         builder.harness.executable(str(executable or fakeOpenCode(tmp_path)))
@@ -177,11 +180,18 @@ def test_explicit_harness_overrides_reach_the_loaded_configuration(tmp_path):
 
     cfg = createAgent(
         config,
-        overrides={"agent": "custom-agent", "gateway": "http://127.0.0.1:9/v1"},
+        overrides={
+            "agent": "custom-agent",
+            "provider": {
+                "provider": "vendor",
+                "base_url": "http://127.0.0.1:9/v1",
+            },
+        },
     ).cfg
 
     assert cfg.harness.options["agent"] == "custom-agent"
-    assert cfg.harness.gateway.base_url == "http://127.0.0.1:9/v1"
+    assert cfg.harness.provider.provider == "vendor"
+    assert cfg.harness.provider.base_url == "http://127.0.0.1:9/v1"
 
 
 def test_native_harness_is_loaded_from_the_same_store(tmp_path, monkeypatch):
@@ -378,10 +388,35 @@ def test_workflow_materials_cannot_overlap_the_artifact_directory(tmp_path):
         )
 
 
-def test_gateway_objects_reject_camel_case_legacy_keys():
-    from openlibr.pipeline import gatewayValue
+def test_provider_objects_reject_camel_case_legacy_keys():
+    from openlibr.pipeline import providerValue
 
-    with pytest.raises(ValueError, match="Unknown gateway keys"):
-        gatewayValue({"base_url": "http://example.test/v1", "baseUrl": "http://old.test/v1"})
-    with pytest.raises(ValueError, match="Unknown gateway keys"):
-        gatewayValue({"base_url": "http://example.test/v1", "apiKeyEnv": "KEY"})
+    with pytest.raises(ValueError, match="Unknown provider keys"):
+        providerValue({
+            "provider": "vendor",
+            "base_url": "http://example.test/v1",
+            "baseUrl": "http://old.test/v1",
+        })
+    with pytest.raises(ValueError, match="Unknown provider keys"):
+        providerValue({
+            "provider": "vendor",
+            "base_url": "http://example.test/v1",
+            "apiKeyEnv": "KEY",
+        })
+
+
+def test_provider_values_require_an_explicit_provider_id():
+    from openlibr.pipeline import providerValue
+
+    with pytest.raises(ValueError, match="bare URL"):
+        providerValue("http://example.test/v1")
+    with pytest.raises(ValueError, match="provider.provider is required"):
+        providerValue({"base_url": "http://example.test/v1"})
+    provider = providerValue({
+        "provider": "vendor",
+        "base_url": "http://example.test/v1",
+        "api_key_env": "KEY",
+    })
+    assert provider.provider == "vendor"
+    assert provider.base_url == "http://example.test/v1"
+    assert provider.api_key_env == "KEY"

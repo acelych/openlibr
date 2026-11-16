@@ -9,7 +9,7 @@ from openlibr.agent import Agent
 from openlibr.agent import AgentConfigBuilder
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import GatewayConfig, ModelSpec
+from openlibr.agent.utils import ModelSpec, ProviderConfig
 
 
 def hostPolicy(
@@ -29,15 +29,15 @@ def hostPolicy(
 
 def nativeBuilder(
     tmp_path, *, policy=None, workspace=None, environment=None,
-    executable=None, config_file=None, defaults=True, gateway=None,
+    executable=None, config_file=None, defaults=True, provider=None,
     **options,
 ):
     work = Path(workspace or tmp_path / "work")
     work.mkdir(parents=True, exist_ok=True)
     values = {"requestTimeout": 5.0} if defaults else {}
     values.update(options)
-    if gateway is None and defaults:
-        gateway = GatewayConfig("http://127.0.0.1:1/v1")
+    if provider is None and defaults:
+        provider = ProviderConfig("http://127.0.0.1:1/v1", provider="native")
     builder = (
         AgentConfigBuilder()
         .paths.workspace(work)
@@ -47,7 +47,7 @@ def nativeBuilder(
     )
     builder.harness.options.update(values)
     builder.harness.executable(executable)
-    builder.harness.gateway(gateway)
+    builder.harness.provider(provider)
     builder.harness.config_file(config_file)
     if environment:
         builder = builder.environment.update(environment)
@@ -57,7 +57,7 @@ def nativeBuilder(
 def nativeConfig(
     tmp_path, *, model="test/model", policy=None, workspace=None,
     environment=None, executable=None, config_file=None, defaults=True,
-    gateway=None, **options,
+    provider=None, **options,
 ):
     builder = nativeBuilder(
         tmp_path,
@@ -67,7 +67,7 @@ def nativeConfig(
         executable=executable,
         config_file=config_file,
         defaults=defaults,
-        gateway=gateway,
+        provider=provider,
         **options,
     )
     if model is not None:
@@ -81,7 +81,7 @@ def nativeConfig(
 def nativeAgent(
     tmp_path, *, model="test/model", policy=None, workspace=None,
     environment=None, executable=None, config_file=None, defaults=True,
-    gateway=None, **options,
+    provider=None, **options,
 ):
     builder = nativeBuilder(
         tmp_path,
@@ -91,7 +91,7 @@ def nativeAgent(
         executable=executable,
         config_file=config_file,
         defaults=defaults,
-        gateway=gateway,
+        provider=provider,
         **options,
     )
     if model is not None:

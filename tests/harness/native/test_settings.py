@@ -9,7 +9,7 @@ import pytest
 
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, GatewayConfig, ModelSpec
+from openlibr.agent.utils import AgentContext, ProviderConfig, ModelSpec
 
 from .support import nativeConfig
 
@@ -42,14 +42,14 @@ def test_config_schema_is_the_closed_native_option_set():
     )
 
 
-def test_gateway_is_required_but_a_missing_model_fails_the_run(tmp_path):
+def test_provider_is_required_but_a_missing_model_fails_the_run(tmp_path):
     harness = NativeHarness(nativeConfig(tmp_path, model=None))
     context = AgentContext("no-model", tmp_path / "work")
     context.appendUser("task")
     harness._runInContext(context)
     assert harness.status == "failed"
     assert "Native harness requires a model" in harness.error
-    with pytest.raises(ValueError, match="requires a gateway"):
+    with pytest.raises(ValueError, match="requires a provider"):
         NativeHarness(nativeConfig(tmp_path, defaults=False))
 
 
@@ -66,7 +66,7 @@ def test_endpoint_appends_one_completion_path(tmp_path):
         "http://127.0.0.1:1/v1/",
     ):
         harness = NativeHarness(nativeConfig(
-            tmp_path, gateway=GatewayConfig(base),
+            tmp_path, provider=ProviderConfig(base, provider="native"),
         ))
         assert harness._endpoint.endswith("/chat/completions")
         assert "/v1/v1" not in harness._endpoint
@@ -136,8 +136,8 @@ def test_config_file_merges_residual_options_and_explicit_values_win(
         tmp_path,
         config_file=path,
         defaults=False,
-        gateway=GatewayConfig(
-            "http://gateway.example/v1", "GATEWAY_KEY",
+        provider=ProviderConfig(
+            "http://gateway.example/v1", "GATEWAY_KEY", provider="native",
         ),
     ))
     assert configured._baseUrl == "http://gateway.example/v1"
@@ -149,8 +149,8 @@ def test_config_file_merges_residual_options_and_explicit_values_win(
         tmp_path,
         config_file=path,
         defaults=False,
-        gateway=GatewayConfig(
-            "http://gateway.example/v1", "GATEWAY_KEY",
+        provider=ProviderConfig(
+            "http://gateway.example/v1", "GATEWAY_KEY", provider="native",
         ),
         requestTimeout=7,
         allowedTools=[],
@@ -161,13 +161,15 @@ def test_config_file_merges_residual_options_and_explicit_values_win(
     assert overridden._allowedTools == ()
 
 
-def test_config_file_rejects_legacy_gateway_options(tmp_path):
+def test_config_file_rejects_legacy_provider_options(tmp_path):
     for name in ("baseUrl", "apiKeyEnv"):
         path = configFile(tmp_path, {name: "legacy"})
         with pytest.raises(ValueError, match="Unknown native option"):
             NativeHarness(nativeConfig(
                 tmp_path, config_file=path, defaults=False,
-                gateway=GatewayConfig("http://gateway.example/v1"),
+                provider=ProviderConfig(
+                    "http://gateway.example/v1", provider="native",
+                ),
             ))
 
 
@@ -175,7 +177,7 @@ def test_config_file_is_a_declared_read_only_resource(tmp_path):
     path = configFile(tmp_path, {"requestTimeout": 3})
     harness = NativeHarness(nativeConfig(
         tmp_path, config_file=path, defaults=False,
-        gateway=GatewayConfig("http://gateway.example/v1"),
+        provider=ProviderConfig("http://gateway.example/v1", provider="native"),
     ))
     declared = set(harness._requirements().readOnlyPaths)
     assert path in declared

@@ -14,6 +14,7 @@ from openlibr.agent import (
     ModelConfig,
     ModelSpec,
     PathConfig,
+    ProviderConfig,
 )
 
 
@@ -30,6 +31,14 @@ class StoreHarness(Harness):
 
     def _executeNative(self) -> None:
         return None
+
+
+class ProviderStoreHarness(StoreHarness):
+    """A config-only harness with a fixed provider contract."""
+
+    name = "store-provider"
+    providerRequired = True
+    providerId = "store-provider"
 
 
 def configured(tmp_path):
@@ -61,7 +70,7 @@ def test_environment_overrides_the_default_but_explicit_root_wins(tmp_path, monk
     ).resolve()
 
 
-def test_config_round_trips_schema_v4_with_the_explicit_mapping(tmp_path):
+def test_config_round_trips_schema_v5_with_the_explicit_mapping(tmp_path):
     directory = AgentConfig.adapterDirectory(tmp_path / "agent")
     implementations = {"store-test": StoreHarness}
     config = configured(tmp_path)
@@ -71,7 +80,7 @@ def test_config_round_trips_schema_v4_with_the_explicit_mapping(tmp_path):
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     document = json.loads(target.read_text(encoding="utf-8"))
-    assert document["schemaVersion"] == 4
+    assert document["schemaVersion"] == 5
     assert document["harness"]["impl"] == StoreHarness.name
     assert document["harness"]["options"] == {"option": True}
     assert "model" not in document
@@ -249,6 +258,37 @@ def test_create_and_update_use_cases_publish_through_agent_config(tmp_path):
         )
 
 
+def test_candidate_validator_runs_before_create_and_update_publish(tmp_path):
+    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
+    implementations = {StoreHarness.name: StoreHarness}
+
+    def accept(candidate):
+        if candidate.harness.impl is not StoreHarness:
+            raise ValueError("wrong impl")
+
+    created = AgentConfig.createFrom(
+        directory,
+        {"harness": {"impl": StoreHarness.name}},
+        implementations=implementations,
+        validateCandidate=accept,
+    )
+    before = AgentConfig.configPath(directory).read_bytes()
+
+    def reject(candidate):
+        raise ValueError("candidate rejected")
+
+    with pytest.raises(ValueError, match="candidate rejected"):
+        AgentConfig.updateFrom(
+            directory,
+            {"harness": {"options": {"option": False}}},
+            expectedRevision=created.revision,
+            implementations=implementations,
+            validateCandidate=reject,
+        )
+    assert AgentConfig.configPath(directory).read_bytes() == before
+    assert AgentConfig.revisionOf(directory) == created.revision
+
+
 def test_contexts_and_products_project_the_agent_owned_view(tmp_path):
     directory = AgentConfig.adapterDirectory(tmp_path / "agent")
     contexts = AgentConfig.contextDirectory(directory)
@@ -261,7 +301,81 @@ def test_contexts_and_products_project_the_agent_owned_view(tmp_path):
     assert AgentConfig.products({StoreHarness.name: StoreHarness}) == [{
         "name": StoreHarness.name,
         "description": StoreHarness.__doc__.strip().splitlines()[0],
+        "providerRequired": False,
+        "providerId": None,
     }]
+    assert AgentConfig.products({
+        ProviderStoreHarness.name: ProviderStoreHarness,
+    }) == [{
+        "name": ProviderStoreHarness.name,
+        "description": ProviderStoreHarness.__doc__.strip().splitlines()[0],
+        "providerRequired": True,
+        "providerId": "store-provider",
+    }]
+
+
+def test_base_validate_enforces_the_declared_provider_contract(tmp_path):
+    builder = (
+        AgentConfig.builder()
+        .paths.adapter(tmp_path / "adapter")
+        .harness(ProviderStoreHarness)
+    )
+    with pytest.raises(ValueError, match="requires a provider"):
+        builder.build()
+
+    builder = builder.harness.provider(ProviderConfig(
+        "https://example.com/v1", provider="other-provider",
+    ))
+    with pytest.raises(ValueError, match="provider id must be 'store-provider'"):
+        builder.build()
+
+    builder = builder.harness.provider(ProviderConfig(
+        "https://example.com/v1", provider="store-provider",
+    ))
+    assert builder.build().harness.provider.provider == "store-provider"
+
+
+def test_create_from_rejects_a_declared_provider_contract_violation(tmp_path):
+    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
+    implementations = {ProviderStoreHarness.name: ProviderStoreHarness}
+    sections = {"harness": {"impl": ProviderStoreHarness.name}}
+
+    with pytest.raises(ValueError, match="requires a provider"):
+        AgentConfig.createFrom(
+            directory, sections, implementations=implementations,
+        )
+    assert not AgentConfig.configPath(directory).exists()
+
+    created = AgentConfig.createFrom(
+        directory,
+        {
+            "harness": {
+                **sections["harness"],
+                "provider": {
+                    "provider": "store-provider",
+                    "base_url": "https://example.com/v1",
+                },
+            },
+        },
+        implementations=implementations,
+    )
+    assert created.harness.provider.provider == "store-provider"
+
+
+@pytest.mark.parametrize("invalidProviderId", ["bad id", "bad\tid", " "])
+def test_harness_provider_id_metadata_reuses_provider_id_rules(invalidProviderId):
+    with pytest.raises(TypeError, match="providerId"):
+
+        class InvalidProviderIdHarness(Harness):
+            name = "invalid-provider-id"
+            providerRequired = True
+            providerId = invalidProviderId
+
+            def listModels(self):
+                return []
+
+            def _executeNative(self) -> None:
+                return None
 
 
 def test_discover_models_refreshes_the_owned_cache(tmp_path):

@@ -2,7 +2,7 @@
 
 The test only imports ``openlibr.agent``. It never imports OpenLibr Config,
 workflow, CLI, prompts, core or storage, and it runs OpenCode 1.19.4 against the
-cannbot gateway inside the exec sandbox.
+cannbot provider endpoint inside the exec sandbox.
 
 Run explicitly with::
 

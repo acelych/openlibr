@@ -9,7 +9,7 @@ from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.agent.utils import (
-    AgentConfig, AgentContext, GatewayConfig, HarnessConfig, ModelSpec,
+    AgentConfig, AgentContext, HarnessConfig, ModelSpec, ProviderConfig,
     PathConfig,
 )
 
@@ -22,7 +22,7 @@ def test_native_fixed_field_rules_are_shared_by_static_validation(tmp_path):
         PathConfig(tmp_path, tmp_path / "adapter"),
         harness=HarnessConfig(NativeHarness),
     )
-    with pytest.raises(ValueError, match="requires a gateway"):
+    with pytest.raises(ValueError, match="requires a provider"):
         Harness.validate(cfg)
 
 
@@ -89,7 +89,7 @@ def modelConfig(value, harness):
 
 def config(
     tmp_path, name, *, model=None, options=None, execution=None,
-    executable=None, gateway=None, config_file=None,
+    executable=None, provider=None, config_file=None,
 ):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -104,7 +104,7 @@ def config(
         execution or policy(tmp_path),
         HarnessConfig(
             harness, options or {},
-            executable=executable, gateway=gateway, config_file=config_file,
+            executable=executable, provider=provider, config_file=config_file,
         ),
         model=selected,
     )
@@ -123,10 +123,13 @@ def native(
     tmp_path, *, model="test/model", execution=None,
     base_url="http://127.0.0.1:1/v1", api_key_env=None, **options,
 ):
-    gateway = None if base_url is None else GatewayConfig(base_url, api_key_env)
+    provider = (
+        None if base_url is None
+        else ProviderConfig(base_url, api_key_env, provider="native")
+    )
     return config(
         tmp_path, "native", model=model, options=options,
-        execution=execution, gateway=gateway,
+        execution=execution, provider=provider,
     )
 
 
@@ -224,7 +227,7 @@ def test_native_accepts_only_declared_options(tmp_path):
         NativeHarness(native(tmp_path, timeout=10))
 
 
-def test_native_rejects_legacy_gateway_options(tmp_path):
+def test_native_rejects_legacy_provider_options(tmp_path):
     for name, value in (
         ("baseUrl", "http://127.0.0.1:1/v1"),
         ("apiKeyEnv", "NATIVE_TEST_KEY"),
@@ -233,15 +236,27 @@ def test_native_rejects_legacy_gateway_options(tmp_path):
             NativeHarness(config(
                 tmp_path, "native", model="test/model",
                 options={name: value},
-                gateway=GatewayConfig("http://127.0.0.1:1/v1"),
+                provider=ProviderConfig(
+                    "http://127.0.0.1:1/v1", provider="native",
+                ),
             ))
+
+
+def test_native_provider_requires_the_native_id(tmp_path):
+    with pytest.raises(ValueError, match="Native provider id"):
+        NativeHarness(config(
+            tmp_path, "native", model="test/model",
+            provider=ProviderConfig(
+                "http://127.0.0.1:1/v1", provider="vendor",
+            ),
+        ))
 
 
 @pytest.mark.parametrize(
     "value,message",
     [
         ("", "nonempty HTTP or HTTPS URL"),
-        (None, "requires a gateway"),
+        (None, "requires a provider"),
         ("ftp://example.test/v1", "absolute HTTP or HTTPS"),
         ("http://user:pass@example.test/v1", "user information"),
         ("http://example.test/v1?token=secret", "query or fragment"),

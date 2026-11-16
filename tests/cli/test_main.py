@@ -21,7 +21,7 @@ from openlibr.agent import (
     ProcessRunner,
 )
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
-from openlibr.assembly.harness import AgentGateway, HarnessProducts
+from openlibr.assembly.harness import AgentProvider, HarnessProducts
 from openlibr import Config
 from openlibr.cli.main import main
 
@@ -36,7 +36,7 @@ def agentHome(monkeypatch, tmp_path):
 
 def writeAgentConfig(
     tmp_path, *, harness=OpenCodeHarness, executable=None,
-    gateway=None, options=None, environment=None, configFile=None,
+    provider=None, options=None, environment=None, configFile=None,
     policy=None,
 ):
     directory = AgentConfig.adapterDirectory()
@@ -50,8 +50,8 @@ def writeAgentConfig(
     builder.harness(harness)
     if executable is not None:
         builder.harness.executable(str(executable))
-    if gateway is not None:
-        builder.harness.gateway(AgentGateway.parse(gateway))
+    if provider is not None:
+        builder.harness.provider(AgentProvider.parse(provider))
     if configFile is not None:
         builder.harness.config_file(str(configFile))
     if options is not None:
@@ -491,7 +491,8 @@ def test_chat_native_uses_configured_http_endpoint_and_yaml_output(
         writeAgentConfig(
             tmp_path,
             harness=NativeHarness,
-            gateway={
+            provider={
+                "provider": "native",
                 "base_url": f"http://127.0.0.1:{server.server_port}",
             },
             options={"allowedTools": []},

@@ -22,6 +22,8 @@ class OpenCodeHarness(Harness):
 
     name = "opencode"
     supportedVersion: str | None = "1.19.4"
+    providerRequired = False
+    providerId: str | None = None
     contextStages = ("beforeRequest",)
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
@@ -75,6 +77,22 @@ class OpenCodeHarness(Harness):
                 raise ValueError(
                     "permissions must use OpenCode V1 permission syntax"
                 )
+
+    @classmethod
+    def _validateFixedConfig(cls, cfg) -> None:
+        provider = cfg.harness.provider
+        if provider is None:
+            return
+        if not provider.provider:
+            raise ValueError(
+                "OpenCode provider configuration requires a provider id"
+            )
+        model = cfg.model()
+        if model is not None and model.provider != provider.provider:
+            raise ValueError(
+                "Configured provider does not match the model provider: "
+                f"expected {provider.provider}, found {model.provider}"
+            )
 
     @classmethod
     def validateConfigFile(cls, configFile: Path | None, options) -> None:
@@ -244,7 +262,7 @@ class OpenCodeHarness(Harness):
         group = config.harness
         self._executable = self._configuredExecutable(config) or "opencode"
         self._configFile = group.config_file
-        self._gateway = group.gateway
+        self._provider = group.provider
         self._permissions = options.get("permissions")
         self._agent = options.get("agent", "build")
         self._promptMode = options.get("promptMode", "append")
@@ -282,16 +300,21 @@ class OpenCodeHarness(Harness):
         finally:
             self._runLock.release()
 
-    def _applyGatewayOverlay(
+    def _applyProviderConfig(
         self, overlay: dict, environment: dict, model: ModelSpec | None,
     ) -> None:
-        if self._gateway is None:
+        if self._provider is None:
             return
         if model is None:
             raise ValueError(
-                "OpenCode gateway requires a model with provider/name"
+                "OpenCode provider configuration requires a model with provider/name"
             )
-        provider = model.provider
+        provider = self._provider.provider
+        if model.provider != provider:
+            raise ValueError(
+                "Configured provider does not match the model provider: "
+                f"expected {provider}, found {model.provider}"
+            )
         providers = overlay.get("provider")
         if providers is None:
             providers = {}
@@ -314,16 +337,16 @@ class OpenCodeHarness(Harness):
             raise ValueError(
                 f"provider.{provider}.options must be a native config object"
             )
-        providerOptions["baseURL"] = self._gateway.base_url
-        if self._gateway.api_key_env is not None:
-            apiKey = environment.get(self._gateway.api_key_env)
+        providerOptions["baseURL"] = self._provider.base_url
+        if self._provider.api_key_env is not None:
+            apiKey = environment.get(self._provider.api_key_env)
             if not apiKey:
                 raise RuntimeError(
                     "Missing API key environment variable: "
-                    f"{self._gateway.api_key_env}"
+                    f"{self._provider.api_key_env}"
                 )
             providerOptions["apiKey"] = apiKey
-            environment.pop(self._gateway.api_key_env, None)
+            environment.pop(self._provider.api_key_env, None)
 
     def _listModels(self) -> list[ModelSpec]:
         with self._execution.open() as scope:
@@ -332,7 +355,7 @@ class OpenCodeHarness(Harness):
             if self._configFile is not None:
                 environment["OPENCODE_CONFIG"] = str(self._configFile)
             model = self._cfg.model()
-            if self._gateway is not None and model is not None:
+            if self._provider is not None and model is not None:
                 overlay = json.loads(
                     environment.get("OPENCODE_CONFIG_CONTENT") or "{}"
                 )
@@ -340,7 +363,7 @@ class OpenCodeHarness(Harness):
                     raise ValueError(
                         "OPENCODE_CONFIG_CONTENT must be a native config object"
                     )
-                self._applyGatewayOverlay(overlay, environment, model)
+                self._applyProviderConfig(overlay, environment, model)
                 environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
             process = self._runner.run(
                 [self._executable, "models"],
@@ -399,9 +422,9 @@ class OpenCodeHarness(Harness):
         scope = self._runEnvironment
         workspace = self._cfg.paths.workspace
         model = self._cfg.model()
-        if self._gateway is not None and model is None:
+        if self._provider is not None and model is None:
             raise ValueError(
-                "OpenCode gateway requires a model with provider/name"
+                "OpenCode provider configuration requires a model with provider/name"
             )
         if (
             self._cfg.exec.mode == "sandbox" and model is None
@@ -428,7 +451,7 @@ class OpenCodeHarness(Harness):
             raise ValueError(
                 "OPENCODE_CONFIG_CONTENT must be a native config object"
             )
-        self._applyGatewayOverlay(overlay, environment, model)
+        self._applyProviderConfig(overlay, environment, model)
         serialized = self._serializer.serialize(context)
         if self._promptMode == "append":
             alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(

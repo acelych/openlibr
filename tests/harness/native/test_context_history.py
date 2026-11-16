@@ -5,7 +5,7 @@ from threading import Thread
 import pytest
 
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, GatewayConfig
+from openlibr.agent.utils import AgentContext, ProviderConfig
 
 from .support import completion, nativeConfig
 
@@ -40,7 +40,7 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
+        tmp_path, provider=ProviderConfig(server.url + "/v1", provider="native"),
     ))
     context = AgentContext("context", tmp_path / "work")
     context.setAlwaysOnText("old system")
@@ -79,7 +79,7 @@ def test_after_turn_rules_apply_after_a_successful_native_run(
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
+        tmp_path, provider=ProviderConfig(server.url + "/v1", provider="native"),
     ))
     context = AgentContext("context", tmp_path / "work")
     context.appendUser("old question")
@@ -103,7 +103,7 @@ def test_a_context_cannot_be_run_twice_concurrently(tmp_path, modelServer):
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
+        tmp_path, provider=ProviderConfig(server.url + "/v1", provider="native"),
     ))
     context = AgentContext("context", tmp_path / "work")
     context.appendUser("first")

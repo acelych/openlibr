@@ -14,17 +14,17 @@ from pathlib import Path
 from .config import (
     AgentConfig,
     EnvironmentPolicy,
-    GatewayConfig,
     HarnessConfig,
     PathBinding,
     PathConfig,
+    ProviderConfig,
 )
 
 
 class AgentConfigCodec:
-    """Translate one AgentConfig value to and from its schema v4 document."""
+    """Translate one AgentConfig value to and from its schema v5 document."""
 
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     @classmethod
     def encode(cls, config: AgentConfig, revision: int) -> dict[str, object]:
@@ -32,10 +32,11 @@ class AgentConfigCodec:
         harness = None if group is None else {
             "impl": cls._implName(group.impl),
             "executable": group.executable,
-            "gateway": (
-                None if group.gateway is None else {
-                    "base_url": group.gateway.base_url,
-                    "api_key_env": group.gateway.api_key_env,
+            "provider": (
+                None if group.provider is None else {
+                    "provider": group.provider.provider,
+                    "base_url": group.provider.base_url,
+                    "api_key_env": group.provider.api_key_env,
                 }
             ),
             "config_file": (
@@ -102,8 +103,8 @@ class AgentConfigCodec:
         if not isinstance(document, Mapping):
             raise ValueError("Configuration document must be a mapping")
         schema = document.get("schemaVersion")
-        if type(schema) is not int or schema not in {1, 2, 3, 4}:
-            raise ValueError("Configuration schemaVersion must be 1, 2, 3 or 4")
+        if type(schema) is not int or schema not in {1, 2, 3, 4, 5}:
+            raise ValueError("Configuration schemaVersion must be 1, 2, 3, 4 or 5")
         if schema == 1:
             return cls._fromVersionOne(document, impl)
         if schema == 2:
@@ -281,15 +282,16 @@ class AgentConfigCodec:
         *, base: Path | None = None,
     ) -> HarnessConfig:
         configFileKey = "configFile" if schema == 1 else "config_file"
+        providerKey = "provider" if schema == 5 else "gateway"
         allowed = {
-            "executable", "gateway", configFileKey,
+            "executable", providerKey, configFileKey,
             "environment", "options",
         }
         if schema == 1:
             allowed.update({"harness", "model"})
         elif schema == 2:
             allowed.add("name")
-        elif schema == 4:
+        elif schema in {4, 5}:
             allowed.add("impl")
         unknown = set(document) - allowed
         if unknown:
@@ -297,7 +299,7 @@ class AgentConfigCodec:
         if "options" not in document:
             raise ValueError(f"Missing {label} keys: ['options']")
         implName: str | None = None
-        if schema == 4:
+        if schema in {4, 5}:
             if "impl" not in document:
                 raise ValueError(f"Missing {label} keys: ['impl']")
             implName = cls._optionalText(
@@ -309,8 +311,14 @@ class AgentConfigCodec:
         executable = cls._optionalText(
             document.get("executable"), f"{label}.executable",
         )
-        gateway = cls._gatewayFromDocument(
-            document.get("gateway"), f"{label}.gateway", schema,
+        provider = (
+            cls._providerFromDocument(
+                document.get("provider"), f"{label}.provider",
+            )
+            if schema == 5 else
+            cls._legacyGatewayFromDocument(
+                document.get("gateway"), f"{label}.gateway", schema,
+            )
         )
         configFile = cls._optionalText(
             document.get(configFileKey), f"{label}.{configFileKey}",
@@ -330,7 +338,7 @@ class AgentConfigCodec:
         )
         return HarnessConfig(
             resolvedImpl, options,
-            executable=executable, gateway=gateway,
+            executable=executable, provider=provider,
             config_file=configFile, environment=groupEnvironment,
             base=base,
         )
@@ -387,32 +395,50 @@ class AgentConfigCodec:
             return None
         return cls._text(value, label)
 
-    @staticmethod
-    def _gatewayFromDocument(
-        value: object, label: str, schema: int,
-    ) -> GatewayConfig | None:
+    @classmethod
+    def _providerFromDocument(
+        cls, value: object, label: str,
+    ) -> ProviderConfig | None:
         if value is None:
             return None
         if not isinstance(value, Mapping):
             raise ValueError(f"Configuration {label} must be a mapping or null")
-        baseUrlKey = "baseUrl" if schema == 1 else "base_url"
-        apiKeyEnvKey = "apiKeyEnv" if schema == 1 else "api_key_env"
-        unknown = set(value) - {baseUrlKey, apiKeyEnvKey}
+        unknown = set(value) - {"provider", "base_url", "api_key_env"}
         if unknown:
             raise ValueError(
-                f"Unknown gateway keys for {label}: {sorted(unknown)}"
+                f"Unknown provider keys for {label}: {sorted(unknown)}"
             )
-        if baseUrlKey not in value:
-            raise ValueError(f"Configuration {label}.{baseUrlKey} is required")
-        baseUrl = value.get(baseUrlKey)
+        if "provider" not in value:
+            raise ValueError(f"Configuration {label}.provider is required")
+        provider = value.get("provider")
+        if not isinstance(provider, str) or not provider:
+            raise ValueError(
+                f"Configuration {label}.provider must be a nonempty string"
+            )
+        if "base_url" not in value:
+            raise ValueError(f"Configuration {label}.base_url is required")
+        baseUrl = value.get("base_url")
         if not isinstance(baseUrl, str):
-            raise ValueError(f"Configuration {label}.{baseUrlKey} must be text")
-        apiKeyEnv = value.get(apiKeyEnvKey)
+            raise ValueError(f"Configuration {label}.base_url must be text")
+        apiKeyEnv = value.get("api_key_env")
         if apiKeyEnv is not None and not isinstance(apiKeyEnv, str):
             raise ValueError(
-                f"Configuration {label}.{apiKeyEnvKey} must be text or null"
+                f"Configuration {label}.api_key_env must be text or null"
             )
-        return GatewayConfig(baseUrl, apiKeyEnv)
+        return ProviderConfig(baseUrl, apiKeyEnv, provider=provider)
+
+    @classmethod
+    def _legacyGatewayFromDocument(
+        cls, value: object, label: str, schema: int,
+    ) -> ProviderConfig | None:
+        if value is None:
+            return None
+        raise ValueError(
+            f"Configuration {label} uses the legacy schema v{schema} gateway "
+            "shape, which has no provider id. Rewrite it as schema v5 "
+            f"{label}.provider with an explicit provider id, base_url and "
+            "api_key_env before loading."
+        )
 
     @classmethod
     def _policyFromDocument(

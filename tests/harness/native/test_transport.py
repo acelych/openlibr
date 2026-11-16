@@ -12,7 +12,7 @@ import pytest
 
 from openlibr.agent import ModelSpec
 from openlibr.agent.exec import EnvironmentPolicy, EnvironmentUnavailable
-from openlibr.agent.utils import GatewayConfig
+from openlibr.agent.utils import ProviderConfig
 from openlibr.agent.harness.native import NativeHarness
 
 from .support import completion, hostPolicy, nativeAgent, toolCall
@@ -116,7 +116,7 @@ def test_custom_executable_runs_the_real_transport(tmp_path, modelServer):
 
     server = modelServer(respond)
     agent = nativeAgent(
-        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
+        tmp_path, provider=ProviderConfig(server.url + "/v1", provider="native"),
         policy=hostPolicy(tmp_path), executable=str(executable),
     )
     result = agent.run(agent.newContext(), "task")
@@ -210,7 +210,7 @@ def test_cancellation_kills_a_blocked_http_worker_process(tmp_path, modelServer)
 
     server = modelServer(respond)
     agent = nativeAgent(
-        tmp_path, gateway=GatewayConfig(server.url),
+        tmp_path, provider=ProviderConfig(server.url, provider="native"),
         policy=hostPolicy(tmp_path), requestTimeout=60,
     )
     cancellation = Event()
@@ -244,7 +244,7 @@ def test_request_timeout_is_bounded_http_not_an_agent_deadline(
 
     server = modelServer(respond)
     agent = nativeAgent(
-        tmp_path, gateway=GatewayConfig(server.url),
+        tmp_path, provider=ProviderConfig(server.url, provider="native"),
         policy=hostPolicy(tmp_path), requestTimeout=0.5,
     )
     started = time.monotonic()
@@ -276,7 +276,7 @@ def test_sandbox_network_false_never_reaches_the_host_endpoint(
     )
     try:
         agent = nativeAgent(
-            tmp_path, gateway=GatewayConfig(server.url),
+            tmp_path, provider=ProviderConfig(server.url, provider="native"),
             policy=policy, requestTimeout=5,
         )
         result = agent.run(agent.newContext(), "must not arrive")
@@ -311,7 +311,7 @@ def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(
     )
     try:
         agent = nativeAgent(
-            tmp_path, gateway=GatewayConfig(server.url), policy=policy,
+            tmp_path, provider=ProviderConfig(server.url, provider="native"), policy=policy,
             allowedTools=["run_command"], requestTimeout=10,
         )
         result = agent.run(agent.newContext(), "run inside the sandbox")

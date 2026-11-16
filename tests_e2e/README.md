@@ -7,7 +7,7 @@ default test run.
 ## Live OpenCode tests
 
 `agent_live/` contains two live tests that drive the real `openlibr.agent`
-package against OpenCode 1.19.4 and the cannbot gateway. They do not import or
+package against OpenCode 1.19.4 and the cannbot provider endpoint. They do not import or
 depend on OpenLibr Config, workflow, CLI, prompts, core or storage. The real
 model and OpenCode CLI are always used; nothing is mocked. Both tests share the
 `preflight()` gate in `support.py` and skip unless `OPENLIBR_LIVE=1` is set. The

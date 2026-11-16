@@ -14,10 +14,10 @@ from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.agent.utils import (
     AgentConfig,
     AgentContext,
-    GatewayConfig,
     HarnessConfig,
     ModelSpec,
     PathConfig,
+    ProviderConfig,
 )
 
 
@@ -282,11 +282,13 @@ def test_legacy_executable_and_config_file_options_are_rejected(tmp_path):
             OpenCodeHarness(groupConfig(tmp_path, options=options))
 
 
-def test_gateway_overlay_injects_provider_and_removes_the_api_key(tmp_path):
+def test_provider_overlay_injects_provider_and_removes_the_api_key(tmp_path):
     instance = OpenCodeHarness(groupConfig(
         tmp_path,
         model="vendor/model",
-        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+        provider=ProviderConfig(
+            "http://127.0.0.1:9/v1", "TEST_API_KEY", provider="vendor",
+        ),
     ))
     runner = FakeRunner()
     runner.events = [{"type": "text", "part": {"text": "reply"}}]
@@ -306,10 +308,12 @@ def test_gateway_overlay_injects_provider_and_removes_the_api_key(tmp_path):
     assert "TEST_API_KEY" not in environment
 
 
-def test_list_models_gateway_without_a_model_uses_the_native_catalog(tmp_path):
+def test_list_models_provider_without_a_model_uses_the_native_catalog(tmp_path):
     instance = OpenCodeHarness(groupConfig(
         tmp_path,
-        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+        provider=ProviderConfig(
+            "http://127.0.0.1:9/v1", "TEST_API_KEY", provider="vendor",
+        ),
     ))
     runner = FakeRunner()
     runner.mainResponse = ProcessExecution(
@@ -327,11 +331,13 @@ def test_list_models_gateway_without_a_model_uses_the_native_catalog(tmp_path):
     assert "OPENCODE_CONFIG_CONTENT" not in environment
 
 
-def test_list_models_gateway_with_a_model_applies_the_provider_overlay(tmp_path):
+def test_list_models_provider_with_a_model_applies_the_provider_overlay(tmp_path):
     instance = OpenCodeHarness(groupConfig(
         tmp_path,
         model="vendor/model",
-        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+        provider=ProviderConfig(
+            "http://127.0.0.1:9/v1", "TEST_API_KEY", provider="vendor",
+        ),
         environment={"TEST_API_KEY": "secret"},
     ))
     runner = FakeRunner()
@@ -354,11 +360,13 @@ def test_list_models_gateway_with_a_model_applies_the_provider_overlay(tmp_path)
     assert "TEST_API_KEY" not in environment
 
 
-def test_list_models_gateway_with_a_model_requires_the_api_key(tmp_path):
+def test_list_models_provider_with_a_model_requires_the_api_key(tmp_path):
     instance = OpenCodeHarness(groupConfig(
         tmp_path,
         model="vendor/model",
-        gateway=GatewayConfig("http://127.0.0.1:9/v1", "TEST_API_KEY"),
+        provider=ProviderConfig(
+            "http://127.0.0.1:9/v1", "TEST_API_KEY", provider="vendor",
+        ),
     ))
     instance._runner = FakeRunner()
 
@@ -366,16 +374,30 @@ def test_list_models_gateway_with_a_model_requires_the_api_key(tmp_path):
         instance.listModels()
 
 
-def test_gateway_without_a_model_is_rejected(tmp_path):
+def test_provider_without_a_model_is_rejected(tmp_path):
     instance = OpenCodeHarness(groupConfig(
         tmp_path,
-        gateway=GatewayConfig("http://127.0.0.1:9/v1"),
+        provider=ProviderConfig("http://127.0.0.1:9/v1", provider="vendor"),
     ))
     instance._runner = FakeRunner()
     run(instance, loadedContext(tmp_path))
 
     assert instance.status == "failed"
     assert "requires a model" in instance.error
+
+
+def test_provider_id_is_required_before_saving(tmp_path):
+    with pytest.raises(TypeError, match="provider"):
+        ProviderConfig("http://127.0.0.1:9/v1")
+
+
+def test_provider_must_match_the_model_provider(tmp_path):
+    with pytest.raises(ValueError, match="does not match"):
+        OpenCodeHarness(groupConfig(
+            tmp_path,
+            model="other/model",
+            provider=ProviderConfig("http://127.0.0.1:9/v1", provider="vendor"),
+        ))
 
 
 def test_model_reasoning_maps_to_the_native_variant(tmp_path):

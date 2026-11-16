@@ -131,3 +131,11 @@
 - 主代理验证：无 deadline 的真实进程取消、channel 致命故障、faulted 日志与 checkpoint 队列恢复、状态完成门禁及架构约束，定向 10 passed；独立 reviewer 核对模型与最终差异，无阻断项。未运行全量回归，未重复两轮真实模型实测；此前 528 passed 与历史闭环证据不冒充本次结果。
 - 当前测试收集分类：534 项，其中 unit 160、integration 366、e2e＋fake_model 8；不将收集数称为执行通过数。
 - 提交：包含此执行记录的 `refactor(runtime)` 提交，精确哈希见最终回复及 Git 历史。
+
+## 独立审查阻断项修复：Provider 元数据与跨配置 model 校验
+
+- [x] **Harness Provider 契约**：基类新增 `providerRequired`／`providerId`，OpenCode 声明可选／不固定，Native 声明必填／固定 `native`；`AgentConfig.products` 投影两项元数据。
+- [x] **LibView 前端去产品名分支**：`AgentSettingsPage` 只消费 `products` DTO 的 Provider 元数据，字段标签、创建文案和固定 ID 提示均由 DTO 驱动。
+- [x] **Agent 更新跨配置校验**：LibView 应用边界只读 OpenLibr `Config`；存在默认 model 时用候选 harness 的 `parseModel` 解析并校验 provider 与候选 Provider 一致，不一致 422 且不写 Agent 配置。校验以通用 `validateCandidate` 回调注入 `AgentConfig.createFrom`／`updateFrom`，AgentConfig 不依赖 OpenLibr。
+- [x] **定向验收**：LibView 后端 `test_agent_settings.py`／`test_admin.py`／`test_api.py` 85 passed；Agent／pipeline 定向（`test_harness_base.py`／`test_store.py`／`test_utils_configuration.py`／`harness entry configuration`／`native settings`／`harness structure`／`test_pipeline.py`）299 passed；前端 `AgentSettingsPage.test.tsx` 10 passed 且 `tsc --noEmit` 通过。未运行全量／e2e／真实模型。
+- [x] **独立审查**：通过；未发现阻断项。

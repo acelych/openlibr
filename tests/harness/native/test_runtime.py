@@ -9,7 +9,7 @@ import pytest
 
 from openlibr.agent.exec import ProcessExecution
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, GatewayConfig, ModelSpec
+from openlibr.agent.utils import AgentContext, ProviderConfig, ModelSpec
 
 from .support import completion, invoke, nativeConfig, toolCall
 
@@ -17,10 +17,10 @@ from .support import completion, invoke, nativeConfig, toolCall
 pytestmark = pytest.mark.integration
 
 
-def harnessFor(tmp_path, server, gateway=None, **options):
+def harnessFor(tmp_path, server, provider=None, **options):
     return NativeHarness(nativeConfig(
         tmp_path,
-        gateway=gateway or GatewayConfig(server.url + "/v1"),
+        provider=provider or ProviderConfig(server.url + "/v1", provider="native"),
         **options,
     ))
 
@@ -75,8 +75,8 @@ class BlockingTransportRunner(FakeTransportRunner):
 def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        gateway=GatewayConfig(
-            "http://127.0.0.1:9/v1/", "NATIVE_TEST_KEY",
+        provider=ProviderConfig(
+            "http://127.0.0.1:9/v1/", "NATIVE_TEST_KEY", provider="native",
         ),
         environment={"NATIVE_TEST_KEY": "listing-secret"},
         requestTimeout=12.5,
@@ -157,7 +157,7 @@ def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
 def test_list_models_uses_static_environment_without_run_state(tmp_path):
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        gateway=GatewayConfig("http://127.0.0.1:9/v1"),
+        provider=ProviderConfig("http://127.0.0.1:9/v1", provider="native"),
         environment={"STATIC": "value"},
     ))
     harness._variables = {"RUN_ONLY": "value"}
@@ -175,8 +175,8 @@ def test_list_models_uses_static_environment_without_run_state(tmp_path):
 def test_list_models_requires_the_declared_api_key(tmp_path):
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        gateway=GatewayConfig(
-            "http://127.0.0.1:1/v1", "NATIVE_MISSING_KEY",
+        provider=ProviderConfig(
+            "http://127.0.0.1:1/v1", "NATIVE_MISSING_KEY", provider="native",
         ),
     ))
     runner = FakeTransportRunner()
@@ -248,7 +248,7 @@ def test_custom_executable_is_used_for_models_and_chat_transport(tmp_path):
     executable = customExecutable(tmp_path)
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        gateway=GatewayConfig("http://127.0.0.1:9/v1"),
+        provider=ProviderConfig("http://127.0.0.1:9/v1", provider="native"),
         executable=str(executable),
     ))
     expected = [str(executable), "-I", str(NativeHarness.transportPath())]
@@ -279,7 +279,7 @@ def test_reasoning_is_sent_as_reasoning_effort(
 
     server = modelServer(respond)
     config = nativeConfig(
-        tmp_path, gateway=GatewayConfig(server.url + "/v1"),
+        tmp_path, provider=ProviderConfig(server.url + "/v1", provider="native"),
         model=ModelSpec("native", "test/model", reasoning),
     )
     harness = NativeHarness(config)
@@ -630,7 +630,7 @@ def test_network_failure_and_missing_api_key_are_reported(tmp_path, modelServer)
 
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
-        tmp_path, gateway=GatewayConfig("http://127.0.0.1:1"),
+        tmp_path, provider=ProviderConfig("http://127.0.0.1:1", provider="native"),
     ))
     invoke(harness, contextFor(tmp_path), "task")
     assert harness.status == "failed"
@@ -639,7 +639,9 @@ def test_network_failure_and_missing_api_key_are_reported(tmp_path, modelServer)
 
     missing = harnessFor(
         tmp_path, server,
-        gateway=GatewayConfig(server.url + "/v1", "NATIVE_TEST_KEY"),
+        provider=ProviderConfig(
+            server.url + "/v1", "NATIVE_TEST_KEY", provider="native",
+        ),
     )
     invoke(missing, contextFor(tmp_path), "task")
     assert missing.status == "failed"
@@ -656,7 +658,9 @@ def test_api_key_from_configuration_is_sent_without_entering_worker_env(
     server = modelServer(respond)
     harness = NativeHarness(nativeConfig(
         tmp_path,
-        gateway=GatewayConfig(server.url + "/v1", "NATIVE_TEST_KEY"),
+        provider=ProviderConfig(
+            server.url + "/v1", "NATIVE_TEST_KEY", provider="native",
+        ),
         environment={"NATIVE_TEST_KEY": "run-secret"},
     ))
     invoke(harness, contextFor(tmp_path), "task")

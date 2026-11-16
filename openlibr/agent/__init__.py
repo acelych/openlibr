@@ -28,12 +28,12 @@ from .utils import (
     AgentConfigConflict,
     AgentConfigRequestError,
     AgentContext,
-    GatewayConfig,
     HarnessConfig,
     JsonValue,
     ModelConfig,
     ModelSpec,
     PathConfig,
+    ProviderConfig,
 )
 
 
@@ -52,7 +52,6 @@ __all__ = [
     "EnvironmentUnavailable",
     "ExecutionEnvironment",
     "ExecConfigBuilder",
-    "GatewayConfig",
     "Harness",
     "HarnessConfig",
     "HarnessConfigBuilder",
@@ -64,4 +63,5 @@ __all__ = [
     "PathConfigBuilder",
     "ProcessExecution",
     "ProcessRunner",
+    "ProviderConfig",
 ]

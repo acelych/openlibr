@@ -80,6 +80,23 @@ def test_subclasses_may_implement_hooks():
     assert not hasattr(Harness, "implementations")
 
 
+def test_fixed_provider_id_requires_provider_required():
+    with pytest.raises(TypeError, match="providerId requires providerRequired"):
+        class InvalidProviderMetadata(Harness):
+            name = "invalid-provider-metadata"
+            providerId = "third"
+
+            @classmethod
+            def assembleConfig(cls, cfg):
+                return None
+
+            def listModels(self):
+                return []
+
+            def _executeNative(self):
+                pass
+
+
 def test_adapter_extension_defaults_are_product_neutral():
     group = HarnessConfig(None)
     assert Harness.supportedVersion is None
