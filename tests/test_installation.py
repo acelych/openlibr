@@ -379,7 +379,7 @@ def test_first_setup_installs_and_records_real_commit(installation):
 
 
 def test_menu_exit_and_eof_do_not_change_installation(installation):
-    for answer in ("4\n", ""):
+    for answer in ("5\n", ""):
         result = setup(installation, input=answer)
         assert result.returncode == (0 if answer else 1)
     assert not receipt(installation).exists()

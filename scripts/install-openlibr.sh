@@ -75,8 +75,8 @@ from openlibr.config import Config
 home = Path.home()
 config_path = home / ".config/openlibr/config.json"
 if config_path.exists():
-    config = None
-    print("OpenLibr configuration exists; left unchanged: " + str(config_path))
+    config = Config.load(config_path)
+    print("Preserved existing configuration: " + str(config.configFile))
 else:
     config = Config(config_path, Config.defaults())
     config.save()
