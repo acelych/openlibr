@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .agent.harness import HarnessProducts
 from .agent.utils.config import AgentConfig
 
 
@@ -39,6 +40,7 @@ class Config:
     def defaults() -> dict:
         """Return independent defaults, also written in full on first startup."""
         return {
+            "harness": "opencode",
             "model": None,
             "paths": {
                 "library": "library",
@@ -108,6 +110,11 @@ class Config:
     @property
     def configDirectory(self) -> Path:
         return self._configFile.parent
+
+    @property
+    def harness(self) -> str | None:
+        """Return the OpenLibr-selected adapter product name, if any."""
+        return self._values["harness"]
 
     @property
     def model(self) -> str | None:
@@ -232,20 +239,28 @@ class Config:
 
     @staticmethod
     def _validate(values: dict) -> dict:
-        allowed = {"model", "paths", "logging"}
+        allowed = {"harness", "model", "paths", "logging"}
         removed = set(values) & {
             "defaultHarness", "harnesses", "environment", "executionEnvironment",
         }
         if removed:
             raise ValueError(
                 "Agent-owned configuration sections are no longer stored in "
-                f"{sorted(removed)}; move harness, exec and environment settings "
-                f"to {Config._agentConfigFile()}, keep business paths, logging "
-                "and the default model here, then retry. The original file is "
-                "not rewritten automatically"
+                f"{sorted(removed)}; keep the selected adapter name in harness, "
+                f"move exec and environment settings to {Config._agentConfigFile()}, "
+                "and keep business paths, logging and the default model here; "
+                "the original file is not rewritten automatically"
             )
         if set(values) != allowed:
             raise ValueError(f"unknown or missing configuration sections: {set(values) ^ allowed}")
+        harness = values["harness"]
+        if harness is not None:
+            if not isinstance(harness, str) or not harness.strip() or "\0" in harness:
+                raise ValueError("harness must be a nonempty adapter name or null")
+            try:
+                HarnessProducts.resolve(harness)
+            except KeyError:
+                raise ValueError(f"harness is not a registered adapter: {harness}") from None
         # Reject non-JSON objects and non-finite numbers, including update() input.
         json.dumps(values, allow_nan=False)
         for section in ("paths", "logging"):
@@ -257,10 +272,9 @@ class Config:
         if removedPaths:
             raise ValueError(
                 "Agent-owned resource paths are no longer stored in "
-                f"paths {sorted(removedPaths)}; move them to "
-                f"{Config._agentConfigFile()} as harness config_file or "
-                "options, then retry. The original file is not rewritten "
-                "automatically"
+                f"paths {sorted(removedPaths)}; pass runtime workspace and "
+                "environment inputs at assembly time, then retry. The "
+                "original file is not rewritten automatically"
             )
         model = values["model"]
         if model is not None and (

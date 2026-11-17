@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping
-import os
 from pathlib import Path
-import shutil
 from threading import Event, Lock
 from typing import TYPE_CHECKING
 
@@ -17,8 +15,11 @@ from ..exec.environment import (
 from ..exec.process import ProcessRunner
 from ..utils.config import (
     AgentConfig,
+    AgentRuntime,
+    EnvironmentPolicy,
     HarnessConfig,
     ModelSpec,
+    PathConfig,
     ProviderConfig,
 )
 from ..utils.context import AgentContext
@@ -69,7 +70,7 @@ class Harness(ABC):
                     "Harness providerId requires providerRequired=True"
                 )
             try:
-                ProviderConfig._validateProvider(providerId)
+                ProviderConfig.validateName(providerId)
             except ValueError as error:
                 raise TypeError(
                     f"Harness providerId is invalid: {error}"
@@ -129,10 +130,9 @@ class Harness(ABC):
         impl = harness.impl
         if not isinstance(impl, type) or not issubclass(impl, Harness):
             raise TypeError("Harness implementation must be a Harness subclass")
-        environment = {**cfg.environment, **cfg.harness.environment}
         impl._configure(
             copied,
-            environment=environment,
+            environment=builder.runtime().environment,
             paths=paths,
             configDirectory=configDirectory,
             settings=settings,
@@ -160,42 +160,8 @@ class Harness(ABC):
             raise ValueError(
                 f"Harness impl {impl.name!r} does not match {cls.name!r}"
             )
-        impl.validateConfig(harness.options)
         impl._validateProviderContract(cfg)
         impl._validateFixedConfig(cfg)
-        impl.validateConfigFile(harness.config_file, harness.options)
-        if harness.executable is not None:
-            impl.validateExecutable(Harness._configuredExecutable(cfg))
-        impl.validateExecutionPolicy(cfg.exec)
-
-    @staticmethod
-    def _configuredExecutable(cfg: AgentConfig) -> str | None:
-        """Resolve an explicit command using only the configured environment."""
-        executable = cfg.harness.executable
-        if executable is None:
-            return None
-        environment = {**cfg.environment, **cfg.harness.environment}
-        executable = os.path.expanduser(executable)
-        if os.sep in executable:
-            if not Path(executable).is_file():
-                raise FileNotFoundError(
-                    f"Executable not found: {executable}"
-                )
-            if not os.access(executable, os.X_OK):
-                raise PermissionError(executable)
-            return os.path.abspath(executable)
-        path = environment.get("PATH")
-        if path is None:
-            raise FileNotFoundError(
-                "Executable resolution requires PATH in the configured Agent "
-                f"environment: {executable}"
-            )
-        resolved = shutil.which(executable, path=path)
-        if resolved is None:
-            raise FileNotFoundError(
-                f"Executable not found in configured PATH: {executable}"
-            )
-        return os.path.abspath(resolved)
 
     @classmethod
     def _validateProviderContract(cls, cfg: AgentConfig) -> None:
@@ -205,24 +171,18 @@ class Harness(ABC):
         ``providerId``; the base class applies the same rule to every harness
         instead of asking each product to repeat a fixed-config hook.
         """
-        harness = cfg.harness
-        provider = None if harness is None else harness.provider
+        providers = cfg.provider_config.providers
         label = cls.name or cls.__name__
         label = label[:1].upper() + label[1:]
-        if cls.providerRequired and provider is None:
+        if cls.providerRequired and not providers:
             raise ValueError(
                 f"{label} requires a provider configuration"
             )
         if cls.providerId is None:
             return
-        if provider is None:
+        if cls.providerId not in providers:
             raise ValueError(
                 f"{label} requires provider id {cls.providerId!r}"
-            )
-        if provider.provider != cls.providerId:
-            raise ValueError(
-                f"{label} provider id must be {cls.providerId!r}, "
-                f"found {provider.provider!r}"
             )
 
     @classmethod
@@ -314,14 +274,28 @@ class Harness(ABC):
         """Render one discovered model for downstream display."""
         return f"{model.provider}/{model.name}"
 
-    def __init__(self, config: AgentConfig) -> None:
+    def __init__(
+        self, config: AgentConfig, runtime: AgentRuntime | None = None,
+    ) -> None:
         if not isinstance(config, AgentConfig):
             raise TypeError("Harness requires an AgentConfig")
+        if runtime is None:
+            runtime = AgentRuntime(
+                PathConfig(Path.cwd(), AgentConfig.adapterDirectory()),
+                {},
+                EnvironmentPolicy(mode="host", inherit_home=True),
+            )
+        if not isinstance(runtime, AgentRuntime):
+            raise TypeError("Harness runtime must be an AgentRuntime")
         self._cfg = config
+        self._runtime = runtime
         self._runner = ProcessRunner()
         self.validate(config)
+        harness = config.harness
+        if harness is not None and harness.impl is not None:
+            harness.impl.validateExecutionPolicy(runtime.exec)
         requirements = self._requirements()
-        self._execution = ExecutionEnvironment(config, requirements)
+        self._execution = ExecutionEnvironment(runtime, requirements)
         self._serializer = self._createSerializer()
         self._runLock = Lock()
         self._externalCancellation = None
@@ -338,8 +312,19 @@ class Harness(ABC):
     def cfg(self) -> AgentConfig:
         return self._cfg
 
+    @property
+    def runtime(self) -> AgentRuntime:
+        return self._runtime
+
+    def _setRuntime(self, runtime: AgentRuntime) -> None:
+        """Attach the Agent's runtime to a harness constructed without it."""
+        if not isinstance(runtime, AgentRuntime):
+            raise TypeError("Harness runtime must be an AgentRuntime")
+        self._runtime = runtime
+        self._execution = ExecutionEnvironment(runtime, self._requirements())
+
     def _environment(self) -> dict[str, str]:
-        return {**self._cfg.environment, **self._cfg.harness.environment}
+        return self._runtime.environment
 
     @property
     def status(self) -> str:
@@ -364,7 +349,7 @@ class Harness(ABC):
     def _supports(self, feature: str) -> bool:
         if feature not in self._knownFeatures:
             raise ValueError(f"Unknown harness feature: {feature}")
-        policy = self._cfg.exec
+        policy = self._runtime.exec
         if feature == "loopback":
             return policy.mode == "host" or policy.network
         if feature == "sessionResume" and not policy.persist_sessions:
@@ -472,7 +457,7 @@ class Harness(ABC):
                     required.add("cancellation")
                 if onEvent is not None:
                     required.add("streaming")
-                if self._cfg.exec.mode == "sandbox":
+                if self._runtime.exec.mode == "sandbox":
                     required.add("scopedEnvironment")
                 if self._cancelled():
                     self._status = "cancelled"

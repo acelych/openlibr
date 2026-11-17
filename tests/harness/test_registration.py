@@ -18,15 +18,11 @@ def test_products_are_explicit_types_not_a_catalog():
         assert not hasattr(Harness, name)
 
 
-def test_harness_config_schemas_are_explicit():
-    assert OpenCodeHarness.configSchema() == (
-        "database", "permissions", "agent", "promptMode", "alwaysOnFile",
-    )
-    assert NativeHarness.configSchema() == ("requestTimeout", "allowedTools")
-    with pytest.raises(ValueError, match="Unknown opencode option"):
-        OpenCodeHarness.validateConfig({"timeout": 1})
-    with pytest.raises(ValueError, match="Unknown native option"):
-        NativeHarness.validateConfig({"timeout": 1})
+def test_harness_config_has_no_product_options():
+    assert OpenCodeHarness.configSchema() == ()
+    assert NativeHarness.configSchema() == ()
+    assert OpenCodeHarness.validateConfig({}) is None
+    assert NativeHarness.validateConfig({}) is None
     with pytest.raises(ValueError, match="mapping"):
         NativeHarness.validateConfig([])
 

@@ -15,7 +15,7 @@ from .exec import (
     ProcessRunner,
 )
 from .agent import Agent, AgentResult
-from .harness import ContextSerializer, Harness
+from .harness import ContextSerializer, Harness, HarnessProducts
 from .utils.configbuilder import (
     AgentConfigBuilder,
     EnvironmentConfigBuilder,
@@ -28,12 +28,15 @@ from .utils import (
     AgentConfigConflict,
     AgentConfigRequestError,
     AgentContext,
+    AgentRuntime,
     HarnessConfig,
     JsonValue,
     ModelConfig,
+    ModelEntry,
     ModelSpec,
     PathConfig,
     ProviderConfig,
+    ProviderEntry,
 )
 
 
@@ -45,6 +48,7 @@ __all__ = [
     "AgentConfigRequestError",
     "AgentContext",
     "AgentResult",
+    "AgentRuntime",
     "ContextSerializer",
     "EnvironmentConfigBuilder",
     "EnvironmentPolicy",
@@ -54,9 +58,11 @@ __all__ = [
     "ExecConfigBuilder",
     "Harness",
     "HarnessConfig",
+    "HarnessProducts",
     "HarnessConfigBuilder",
     "JsonValue",
     "ModelConfig",
+    "ModelEntry",
     "ModelSpec",
     "PathBinding",
     "PathConfig",
@@ -64,4 +70,5 @@ __all__ = [
     "ProcessExecution",
     "ProcessRunner",
     "ProviderConfig",
+    "ProviderEntry",
 ]

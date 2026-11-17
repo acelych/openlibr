@@ -11,17 +11,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import math
 import os
 from pathlib import Path
-import re
+from types import MappingProxyType
 import tempfile
 from urllib.parse import urlsplit
-
-from .values import JsonValue
 
 
 _EXPECTED_REVISION_UNSET = object()
@@ -131,88 +129,219 @@ class PathConfig:
         return self._adapter
 
 
-class ProviderConfig:
-    """Immutable provider id, endpoint and optional API key variable.
+class AgentRuntime:
+    """Application-supplied workspace, environment and execution policy.
 
-    ``provider`` is a required provider identity.  A configured endpoint
-    without a provider id cannot be applied by any harness, so construction
-    fails instead of persisting a value that only fails at run time.
+    Runtime values are deliberately not part of ``AgentConfig`` and are never
+    written to ``config.json``.  ``AgentConfigBuilder`` snapshots them for one
+    Agent construction so the harness can open its execution environment.
     """
-
-    _environmentName = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
     def __init__(
         self,
-        base_url: str,
-        api_key_env: str | None = None,
-        *,
-        provider: str,
+        paths: PathConfig,
+        environment: Mapping[str, str] | None = None,
+        exec: EnvironmentPolicy | None = None,
     ) -> None:
-        self._provider = self._validateProvider(provider)
-        self._base_url = self._validateBaseUrl(base_url)
-        self._api_key_env = self._validateApiKeyEnv(api_key_env)
+        if not isinstance(paths, PathConfig):
+            raise ValueError("AgentRuntime paths must be a PathConfig")
+        if environment is None:
+            environment = {}
+        if not isinstance(environment, Mapping):
+            raise ValueError("AgentRuntime environment must be a mapping")
+        values: dict[str, str] = {}
+        for name, value in environment.items():
+            if (
+                not isinstance(name, str) or not name
+                or "=" in name or "\x00" in name
+            ):
+                raise ValueError(
+                    "Environment names must be nonempty and contain no '=' or NUL"
+                )
+            if not isinstance(value, str):
+                raise ValueError("Environment values must be strings")
+            values[name] = value
+        if exec is not None and not isinstance(exec, EnvironmentPolicy):
+            raise ValueError("AgentRuntime exec must be an EnvironmentPolicy or None")
+        self._paths = paths
+        self._environment = values
+        self._exec = EnvironmentPolicy() if exec is None else exec
 
-    @classmethod
-    def _validateProvider(cls, value: object) -> str:
-        if not isinstance(value, str) or not value:
-            raise ValueError("Provider id is required and must be a nonempty string")
-        if any(
-            character.isspace() or ord(character) < 32 or ord(character) == 127
-            for character in value
+    @property
+    def paths(self) -> PathConfig:
+        return self._paths
+
+    @property
+    def environment(self) -> dict[str, str]:
+        return dict(self._environment)
+
+    @property
+    def exec(self) -> EnvironmentPolicy:
+        return self._exec
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AgentRuntime):
+            return NotImplemented
+        return (
+            self._paths.workspace, self._paths.adapter,
+            self._environment, self._exec,
+        ) == (
+            other._paths.workspace, other._paths.adapter,
+            other._environment, other._exec,
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"AgentRuntime(paths={self._paths!r}, "
+            f"environment={self._environment!r}, exec={self._exec!r})"
+        )
+
+
+@dataclass(frozen=True)
+class ModelEntry:
+    """One user-configured model inside a provider entry."""
+
+    name: str
+    reasoning: str | None = None
+    context_window: int | None = None
+    max_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("Model name must be a nonempty string")
+        if self.reasoning is not None and (
+            not isinstance(self.reasoning, str) or not self.reasoning.strip()
         ):
-            raise ValueError("Provider id must not contain whitespace or control characters")
-        return value
+            raise ValueError("Model reasoning must be a nonempty string or None")
+        for label, value in (
+            ("context_window", self.context_window),
+            ("max_tokens", self.max_tokens),
+        ):
+            if value is None:
+                continue
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"Model {label} must be a positive integer or None")
 
-    @classmethod
-    def _validateBaseUrl(cls, value: object) -> str:
+
+@dataclass(frozen=True)
+class ProviderEntry:
+    """One provider gateway, credential and its configured models."""
+
+    gateway: str
+    api_key: str
+    models: tuple[ModelEntry, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "gateway", ProviderConfig.validateGateway(self.gateway))
+        if not isinstance(self.api_key, str) or not self.api_key.strip():
+            raise ValueError("Provider api_key must be a nonempty string")
+        models = tuple(self.models)
+        if not all(isinstance(model, ModelEntry) for model in models):
+            raise ValueError("Provider models must contain ModelEntry values")
+        names: set[str] = set()
+        for model in models:
+            if model.name in names:
+                raise ValueError(f"Duplicate model name: {model.name}")
+            names.add(model.name)
+        object.__setattr__(self, "models", models)
+
+
+class ProviderConfig:
+    """Immutable provider map keyed by provider name/id.
+
+    Provider configuration is constructed from the persisted JSON document or
+    directly from value objects; no provider builder or mutation entry exists.
+    """
+
+    def __init__(
+        self,
+        providers: Mapping[str, ProviderEntry] | None = None,
+    ) -> None:
+        if providers is None:
+            providers = {}
+        if not isinstance(providers, Mapping):
+            raise ValueError("ProviderConfig providers must be a mapping")
+        values: dict[str, ProviderEntry] = {}
+        for name, entry in providers.items():
+            validated = self.validateName(name)
+            if not isinstance(entry, ProviderEntry):
+                raise ValueError(
+                    f"Provider {validated!r} must be a ProviderEntry"
+                )
+            values[validated] = entry
+        self._providers = values
+
+    @staticmethod
+    def validateName(value: object) -> str:
         if not isinstance(value, str) or not value:
-            raise ValueError("Provider base_url must be a nonempty HTTP or HTTPS URL")
+            raise ValueError("Provider name is required and must be a nonempty string")
         if any(
             character.isspace() or ord(character) < 32 or ord(character) == 127
             for character in value
         ):
             raise ValueError(
-                "Provider base_url must not contain whitespace or control characters"
+                "Provider name must not contain whitespace or control characters"
+            )
+        return value
+
+    @staticmethod
+    def validateGateway(value: object) -> str:
+        if not isinstance(value, str) or not value:
+            raise ValueError("Provider gateway must be a nonempty HTTP or HTTPS URL")
+        if any(
+            character.isspace() or ord(character) < 32 or ord(character) == 127
+            for character in value
+        ):
+            raise ValueError(
+                "Provider gateway must not contain whitespace or control characters"
             )
         parts = urlsplit(value)
         if parts.scheme not in {"http", "https"} or not parts.netloc or not parts.hostname:
-            raise ValueError("Provider base_url must be an absolute HTTP or HTTPS URL")
+            raise ValueError("Provider gateway must be an absolute HTTP or HTTPS URL")
         if parts.username is not None or parts.password is not None:
-            raise ValueError("Provider base_url must not contain user information")
+            raise ValueError("Provider gateway must not contain user information")
         if "?" in value or "#" in value or parts.query or parts.fragment:
-            raise ValueError("Provider base_url must not contain a query or fragment")
+            raise ValueError("Provider gateway must not contain a query or fragment")
         try:
             port = parts.port
         except ValueError as error:
-            raise ValueError("Provider base_url has an invalid port") from error
+            raise ValueError("Provider gateway has an invalid port") from error
         if port is not None and not 0 < port < 65536:
-            raise ValueError("Provider base_url has an invalid port")
-        return value
-
-    @classmethod
-    def _validateApiKeyEnv(cls, value: object) -> str | None:
-        if value is None:
-            return None
-        if (
-            not isinstance(value, str)
-            or cls._environmentName.fullmatch(value) is None
-        ):
-            raise ValueError(
-                "Provider api_key_env must be an environment variable name or None"
-            )
+            raise ValueError("Provider gateway has an invalid port")
         return value
 
     @property
-    def provider(self) -> str:
-        return self._provider
+    def providers(self) -> Mapping[str, ProviderEntry]:
+        return MappingProxyType(dict(self._providers))
 
-    @property
-    def base_url(self) -> str:
-        return self._base_url
+    def get(self, name: str) -> ProviderEntry | None:
+        return self._providers.get(name)
 
-    @property
-    def api_key_env(self) -> str | None:
-        return self._api_key_env
+    def require(self, name: str) -> ProviderEntry:
+        try:
+            return self._providers[name]
+        except KeyError:
+            raise KeyError(f"Provider is not configured: {name}") from None
+
+    def names(self) -> tuple[str, ...]:
+        return tuple(self._providers)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._providers
+
+    def __iter__(self):
+        return iter(self._providers)
+
+    def __len__(self) -> int:
+        return len(self._providers)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ProviderConfig):
+            return NotImplemented
+        return self._providers == other._providers
+
+    def __repr__(self) -> str:
+        return f"ProviderConfig(providers={self._providers!r})"
 
 
 class ModelSpec:
@@ -265,158 +394,16 @@ class ModelSpec:
 
 
 class HarnessConfig:
-    """One harness: implementation type, provider, environment and options."""
+    """The single harness implementation selected by the Agent."""
 
-    def __init__(
-        self,
-        impl: type | None = None,
-        options: Mapping[str, JsonValue] | None = None,
-        *,
-        executable: str | None = None,
-        provider: ProviderConfig | None = None,
-        config_file: str | Path | None = None,
-        environment: Mapping[str, str] | None = None,
-        base: Path | None = None,
-    ) -> None:
+    def __init__(self, impl: type | None = None) -> None:
         if impl is not None and not isinstance(impl, type):
             raise ValueError("Harness impl must be a type or None")
-        if executable is not None and (
-            not isinstance(executable, str) or not executable
-        ):
-            raise ValueError("Harness executable must be nonempty text or None")
-        if provider is not None and not isinstance(provider, ProviderConfig):
-            raise ValueError("Harness provider must be a ProviderConfig or None")
         self._impl = impl
-        self._options = self._validateOptions(options)
-        self._executable = executable
-        self._provider = provider
-        self._config_file = self._validateConfigFile(config_file, base=base)
-        self._environment = self._validateEnvironment(environment)
-
-    @staticmethod
-    def _validateConfigFile(
-        value: str | Path | None, *, base: Path | None = None,
-    ) -> Path | None:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            if not value.strip():
-                raise ValueError("Harness config_file must be a path or None")
-            path = Path(value).expanduser()
-        elif isinstance(value, Path):
-            path = value.expanduser()
-        else:
-            raise ValueError("Harness config_file must be a path or None")
-        if not path.is_absolute():
-            if base is None:
-                raise ValueError(
-                    "Harness config_file must be absolute or relative to the "
-                    "Agent directory"
-                )
-            path = Path(base).expanduser() / path
-        return path.resolve()
-
-    @classmethod
-    def _validateEnvironment(
-        cls, value: Mapping[str, str] | None,
-    ) -> dict[str, str]:
-        if value is None:
-            return {}
-        if not isinstance(value, Mapping):
-            raise ValueError("Harness environment must be a mapping")
-        result: dict[str, str] = {}
-        for key, item in value.items():
-            cls._validateEnvironmentName(key)
-            if not isinstance(item, str):
-                raise ValueError("Harness environment values must be strings")
-            result[key] = item
-        return result
-
-    @staticmethod
-    def _validateEnvironmentName(value: object) -> None:
-        if (
-            not isinstance(value, str) or not value
-            or "=" in value or "\x00" in value
-        ):
-            raise ValueError(
-                "Harness environment names must be nonempty and contain no '=' or NUL"
-            )
-
-    @classmethod
-    def _validateOptions(
-        cls, options: Mapping[str, JsonValue] | None,
-    ) -> dict[str, JsonValue]:
-        if options is None:
-            return {}
-        if not isinstance(options, Mapping):
-            raise ValueError("Harness options must be a mapping")
-        result: dict[str, JsonValue] = {}
-        for key, value in options.items():
-            if not isinstance(key, str) or not key:
-                raise ValueError("Harness option names must be nonempty strings")
-            result[key] = cls._jsonValue(value, set())
-        return result
-
-    @classmethod
-    def _jsonValue(cls, value: object, active: set[int]) -> JsonValue:
-        if value is None or isinstance(value, (str, bool)):
-            return value
-        if isinstance(value, int):
-            return value
-        if isinstance(value, float):
-            if not math.isfinite(value):
-                raise ValueError("Harness option numbers must be finite")
-            return value
-        if isinstance(value, list):
-            marker = id(value)
-            if marker in active:
-                raise ValueError("Harness options must not contain cycles")
-            active.add(marker)
-            try:
-                return [cls._jsonValue(item, active) for item in value]
-            finally:
-                active.remove(marker)
-        if isinstance(value, dict):
-            marker = id(value)
-            if marker in active:
-                raise ValueError("Harness options must not contain cycles")
-            active.add(marker)
-            try:
-                result: dict[str, JsonValue] = {}
-                for key, item in value.items():
-                    if not isinstance(key, str) or not key:
-                        raise ValueError(
-                            "Harness option object names must be nonempty strings"
-                        )
-                    result[key] = cls._jsonValue(item, active)
-                return result
-            finally:
-                active.remove(marker)
-        raise ValueError("Harness options must contain only JSON values")
 
     @property
     def impl(self) -> type | None:
         return self._impl
-
-    @property
-    def executable(self) -> str | None:
-        return self._executable
-
-    @property
-    def provider(self) -> ProviderConfig | None:
-        return self._provider
-
-    @property
-    def config_file(self) -> Path | None:
-        return self._config_file
-
-    @property
-    def environment(self) -> dict[str, str]:
-        return dict(self._environment)
-
-    @property
-    def options(self) -> dict[str, JsonValue]:
-        return deepcopy(self._options)
 
 
 class ModelConfig:
@@ -653,12 +640,12 @@ class ModelConfig:
 
 
 class AgentConfig:
-    """Shared configuration and the Agent-owned directory it persists in.
+    """Static Agent configuration plus the Agent-owned directory it persists in.
 
     This object owns the ``~/.agents/adapter`` layout: directory resolution,
     ``config.json`` with optimistic revisions, the discovered-model snapshot in
-    ``models.json`` and the ``contexts/`` location.  OpenLibr's business
-    configuration lives elsewhere and never supplies this directory.
+    ``models.json`` and the ``contexts/`` location.  Workspace, environment and
+    execution policy are application runtime inputs and are not stored here.
     """
 
     ENVIRONMENT = "OPENLIBR_AGENT_DIR"
@@ -666,30 +653,20 @@ class AgentConfig:
 
     def __init__(
         self,
-        paths: PathConfig,
-        environment: Mapping[str, str] | None = None,
-        exec: EnvironmentPolicy | None = None,
         harness: HarnessConfig | None = None,
+        provider_config: ProviderConfig | None = None,
         revision: int = 0,
         model: ModelSpec | None = None,
     ) -> None:
-        self._paths = deepcopy(paths)
-        self._environment = self._mapping(deepcopy(environment), "environment")
-        self._exec = deepcopy(exec) if exec is not None else EnvironmentPolicy()
         self._harness = deepcopy(harness) if harness is not None else None
+        self._provider_config = (
+            ProviderConfig() if provider_config is None else provider_config
+        )
         self._revision = revision
         if model is not None and not isinstance(model, ModelSpec):
             raise ValueError("AgentConfig model must be a ModelSpec or None")
         self._model = model
         self.validateStatic()
-
-    @staticmethod
-    def _mapping(value: Mapping | None, name: str) -> dict:
-        if value is None:
-            return {}
-        if not isinstance(value, Mapping):
-            raise ValueError(f"AgentConfig {name} must be a mapping")
-        return dict(value)
 
     @classmethod
     def builder(cls):
@@ -776,33 +753,36 @@ class AgentConfig:
     @classmethod
     def createFrom(
         cls, root: str | Path, sections: Mapping[str, object], *,
+        impl: type | None = None,
         implementations: Mapping[str, type] | None = None,
         validateCandidate: Callable[["AgentConfig"], None] | None = None,
     ) -> "AgentConfig":
         """Validate one creation request and publish it as a new configuration."""
         directory = cls.adapterDirectory(root)
-        base = cls(
-            PathConfig(Path.cwd(), directory),
-            harness=HarnessConfig(None, {}),
-        )
+        base = cls(None if impl is None else HarnessConfig(impl))
         candidate = base.withSections(
             sections, implementations=implementations, requireHarness=True,
         )
         if validateCandidate is not None:
             validateCandidate(candidate)
         candidate.saveTo(directory, expectedRevision=None)
-        return cls.loadFrom(directory, implementations=implementations)
+        return cls.loadFrom(
+            directory, impl=impl, implementations=implementations,
+        )
 
     @classmethod
     def updateFrom(
         cls, root: str | Path, patch: Mapping[str, object], *,
-        expectedRevision: int, implementations: Mapping[str, type] | None = None,
+        expectedRevision: int, impl: type | None = None,
+        implementations: Mapping[str, type] | None = None,
         validateCandidate: Callable[["AgentConfig"], None] | None = None,
     ) -> "AgentConfig":
         """Validate one update request and publish it against ``expectedRevision``."""
         directory = cls.adapterDirectory(root)
         expected = cls._expectedRevision(expectedRevision)
-        current = cls.loadFrom(directory, implementations=implementations)
+        current = cls.loadFrom(
+            directory, impl=impl, implementations=implementations,
+        )
         if expected is not None and current.revision != expected:
             raise cls._revisionConflict(expected, current.revision)
         candidate = current.withSections(
@@ -811,7 +791,9 @@ class AgentConfig:
         if validateCandidate is not None:
             validateCandidate(candidate)
         candidate.saveTo(directory, expectedRevision=expected)
-        return cls.loadFrom(directory, implementations=implementations)
+        return cls.loadFrom(
+            directory, impl=impl, implementations=implementations,
+        )
 
     def withSections(
         self, sections: Mapping[str, object], *,
@@ -821,57 +803,55 @@ class AgentConfig:
         """Return a validated candidate carrying the requested section patch."""
         if not isinstance(sections, Mapping):
             raise AgentConfigRequestError("The Agent configuration patch must be a mapping")
-        unknown = set(sections) - {"paths", "environment", "exec", "harness"}
+        unknown = set(sections) - {"provider_config"}
         if unknown:
             raise AgentConfigRequestError(
                 f"Unsupported Agent configuration fields: {sorted(unknown)}"
             )
         document = self.toDocument()
-        self._mergePaths(document, sections.get("paths"))
-        self._mergeEnvironment(document, sections.get("environment"))
-        self._mergeExec(document, sections.get("exec"))
-        self._mergeHarness(document, sections.get("harness"))
-        if requireHarness:
-            harness = document.get("harness")
-            impl = harness.get("impl") if isinstance(harness, dict) else None
-            if not isinstance(impl, str) or not impl.strip():
-                raise ValueError(
-                    "harness.impl is required when creating the Agent configuration"
-                )
-        candidate = self.fromDocument(
-            document, implementations=implementations,
+        self._mergeProviderConfig(document, sections.get("provider_config"))
+        impl = (
+            self._harness.impl
+            if self._harness is not None else None
         )
-        candidate.toBuilder().build()
+        candidate = self.fromDocument(
+            document, impl=impl, implementations=implementations,
+        )
+        if candidate.harness is not None and candidate.harness.impl is not None:
+            candidate.toBuilder().build()
         candidate._validateProtectedPaths()
         return candidate
 
-    def protectedPaths(self) -> tuple[Path, ...]:
+    def protectedPaths(
+        self, *, environment: Mapping[str, str] | None = None,
+    ) -> tuple[Path, ...]:
         """Return the adapter-owned resources this configuration protects."""
         group = self.harness
         if group is None or group.impl is None:
             return ()
-        environment = {**self.environment, **group.environment}
-        return tuple(group.impl.protectedPaths(group, environment=environment))
+        return tuple(
+            group.impl.protectedPaths(group, environment=environment)
+        )
 
-    @property
-    def models(self) -> ModelConfig:
+    def models(self, root: str | Path | None = None) -> ModelConfig:
         """Return this configuration's model cache, empty when undiscovered."""
-        snapshot = self.loadModels(self.paths.adapter)
+        snapshot = self.loadModels(root)
         return ModelConfig(stale=True) if snapshot is None else snapshot
 
-    def refreshModels(self) -> ModelConfig:
+    def refreshModels(self, root: str | Path | None = None) -> ModelConfig:
         """Discover this configuration's models and atomically refresh the cache."""
         group = self.harness
         if group is None or group.impl is None:
             raise ValueError(
                 "Harness impl must be bound before model discovery"
             )
+        directory = self.adapterDirectory(root)
         specs = group.impl(self).listModels()
         snapshot = ModelConfig(
             specs, ModelConfig.timestamp(), False, group.impl.name,
         )
-        snapshot.save(self.modelsPath(self.paths.adapter))
-        return ModelConfig.requireFresh(self.modelsPath(self.paths.adapter))
+        snapshot.save(self.modelsPath(directory))
+        return ModelConfig.requireFresh(self.modelsPath(directory))
 
     def _validateProtectedPaths(self) -> None:
         try:
@@ -881,77 +861,33 @@ class AgentConfig:
                 f"Agent protected paths failed: {error}"
             ) from None
 
-    def _mergePaths(self, document: dict, value: object) -> None:
-        if value is None:
-            return
-        if not isinstance(value, Mapping):
-            raise AgentConfigRequestError("paths must be a JSON object")
-        unknown = set(value) - {"workspace"}
-        if unknown:
-            raise AgentConfigRequestError(
-                f"Unsupported Agent path fields: {sorted(unknown)}"
-            )
-        if "workspace" in value:
-            workspace = value["workspace"]
-            if not isinstance(workspace, str) or not workspace.strip():
-                raise ValueError("paths.workspace must be a nonempty string")
-            document["paths"]["workspace"] = workspace
-
-    def _mergeExec(self, document: dict, value: object) -> None:
-        if value is None:
-            return
-        if not isinstance(value, Mapping):
-            raise AgentConfigRequestError("exec must be a JSON object")
-        document["exec"].update(deepcopy(dict(value)))
-
     def _mergeHarness(self, document: dict, value: object) -> None:
         if value is None:
             return
         if not isinstance(value, Mapping):
             raise AgentConfigRequestError("harness must be a JSON object")
+        unknown = set(value) - {"impl"}
+        if unknown:
+            raise AgentConfigRequestError(
+                f"Unsupported harness fields: {sorted(unknown)}"
+            )
         harness = document.get("harness")
         if not isinstance(harness, dict):
-            raise AgentConfigConflict("The Agent configuration has no harness")
-        for key, item in value.items():
-            if key == "environment":
-                self._mergeEnvironment(
-                    harness, item, "harness.environment", fullKey="environment",
-                )
-            elif key == "options":
-                if not isinstance(item, dict):
-                    raise ValueError("harness.options must be a JSON object")
-                harness[key] = deepcopy(item)
-            else:
-                harness[key] = deepcopy(item)
+            harness = {}
+            document["harness"] = harness
+        if "impl" in value:
+            harness["impl"] = deepcopy(value["impl"])
 
-    def _mergeEnvironment(
-        self, document: dict, value: object, label: str = "environment",
-        *, fullKey: str | None = None,
-    ) -> None:
+    def _mergeProviderConfig(self, document: dict, value: object) -> None:
         if value is None:
             return
-        if not isinstance(value, Mapping):
-            raise AgentConfigRequestError(f"{label} must be a JSON object")
-        key = "environment" if fullKey is None else fullKey
-        target = document.get(key)
-        if not isinstance(target, dict):
-            target = {}
-            document[key] = target
-        for name, item in value.items():
-            if (
-                item is None
-                or (
-                    isinstance(item, str)
-                    and item.strip().lower() in {"***", "<redacted>"}
-                )
-            ):
-                raise AgentConfigRequestError(
-                    f"{label}.{name} must be omitted, not sent as a redacted "
-                    "placeholder"
-                )
-            if not isinstance(item, str):
-                raise ValueError(f"{label}.{name} must be a string")
-            target[name] = item
+        from .configcodec import AgentConfigCodec
+
+        document["provider_config"] = AgentConfigCodec.providerConfigDocument(
+            AgentConfigCodec.providerConfigFromDocument(
+                value, "provider_config",
+            )
+        )
 
     def toBuilder(self):
         from .configbuilder import AgentConfigBuilder
@@ -959,20 +895,12 @@ class AgentConfig:
         return AgentConfigBuilder(self)
 
     @property
-    def paths(self) -> PathConfig:
-        return self._paths
-
-    @property
-    def environment(self) -> dict[str, str]:
-        return dict(self._environment)
-
-    @property
-    def exec(self) -> EnvironmentPolicy:
-        return self._exec
-
-    @property
     def harness(self) -> HarnessConfig | None:
         return self._harness
+
+    @property
+    def provider_config(self) -> ProviderConfig:
+        return self._provider_config
 
     @property
     def revision(self) -> int:
@@ -982,61 +910,23 @@ class AgentConfig:
         return self._model
 
     def validateStatic(self) -> None:
-        if not isinstance(self._paths, PathConfig):
-            raise ValueError("AgentConfig paths must be a PathConfig")
-        if not isinstance(self._exec, EnvironmentPolicy):
-            raise ValueError("AgentConfig exec must be an EnvironmentPolicy")
         if self._harness is not None and not isinstance(
             self._harness, HarnessConfig,
         ):
             raise ValueError(
                 "AgentConfig harness must be a HarnessConfig or None"
             )
+        if not isinstance(self._provider_config, ProviderConfig):
+            raise ValueError(
+                "AgentConfig provider_config must be a ProviderConfig"
+            )
         if type(self._revision) is not int or self._revision < 0:
             raise ValueError("AgentConfig revision must be a nonnegative integer")
-        if not isinstance(self._environment, Mapping):
-            raise ValueError("AgentConfig environment must be a mapping")
-        for key, value in self._environment.items():
-            HarnessConfig._validateEnvironmentName(key)
-            if not isinstance(value, str):
-                raise ValueError("Environment values must be strings")
         group = self._harness
-        if group is not None:
-            if group.impl is not None and not isinstance(group.impl, type):
-                raise ValueError("Harness impl must be a type or None")
-            if group.executable is not None and (
-                not isinstance(group.executable, str) or not group.executable
-            ):
-                raise ValueError("Harness executable must be nonempty text or None")
-            if group.provider is not None and not isinstance(
-                group.provider, ProviderConfig,
-            ):
-                raise ValueError("Harness provider must be a ProviderConfig or None")
-            if group.config_file is not None and not isinstance(
-                group.config_file, Path,
-            ):
-                raise ValueError("Harness config_file must be a Path or None")
-            if (
-                group.config_file is not None
-                and not group.config_file.is_absolute()
-            ):
-                raise ValueError(
-                    "Harness config_file must be anchored to the Agent "
-                    "directory or an absolute path"
-                )
-            if not isinstance(group.environment, Mapping):
-                raise ValueError("Harness environment must be a mapping")
-            for key, value in group.environment.items():
-                HarnessConfig._validateEnvironmentName(key)
-                if not isinstance(value, str):
-                    raise ValueError(
-                        "Harness environment values must be strings"
-                    )
-            for key in group.options:
-                if not isinstance(key, str) or not key:
-                    raise ValueError(
-                        "Harness option names must be nonempty strings"
-                    )
+        if group is not None and group.impl is not None and not isinstance(
+            group.impl, type,
+        ):
+            raise ValueError("Harness impl must be a type or None")
 
     def explain(self, key: str) -> dict[str, object]:
         if not isinstance(key, str) or not key:
@@ -1045,25 +935,16 @@ class AgentConfig:
         value: object
         if parts == ["revision"]:
             value = self._revision
-        elif parts == ["environment"]:
-            value = self.environment
-        elif parts[0] == "paths" and len(parts) == 2 and parts[1] in {
-            "workspace", "adapter",
-        }:
-            value = getattr(self._paths, parts[1])
-        elif parts[0] == "environment" and len(parts) == 2:
-            if parts[1] not in self._environment:
+        elif parts == ["provider_config"]:
+            value = self._provider_config
+        elif (
+            len(parts) == 3 and parts[0] == "provider_config"
+            and parts[1] in self._provider_config
+        ):
+            entry = self._provider_config.require(parts[1])
+            if parts[2] not in {"gateway", "api_key", "models"}:
                 raise KeyError(key)
-            value = self._environment[parts[1]]
-        elif parts[0] == "exec":
-            if len(parts) == 1:
-                value = self._exec
-            elif len(parts) == 2 and parts[1] in {
-                item.name for item in fields(EnvironmentPolicy)
-            }:
-                value = getattr(self._exec, parts[1])
-            else:
-                raise KeyError(key)
+            value = getattr(entry, parts[2])
         elif parts[0] == "harness":
             group = self._harness
             if group is None:
@@ -1073,30 +954,8 @@ class AgentConfig:
                     raise KeyError(key)
             elif len(parts) == 1:
                 value = group
-            elif len(parts) == 2 and parts[1] in {
-                "impl", "executable", "provider", "config_file",
-            }:
-                value = getattr(group, parts[1])
-            elif len(parts) == 2 and parts[1] == "environment":
-                value = group.environment
-            elif len(parts) == 2 and parts[1] == "options":
-                value = group.options
-            elif len(parts) == 3 and parts[1] == "provider" and parts[2] in {
-                "provider", "base_url", "api_key_env",
-            }:
-                if group.provider is None:
-                    raise KeyError(key)
-                value = getattr(group.provider, parts[2])
-            elif (
-                len(parts) == 3 and parts[1] == "environment"
-                and parts[2] in group.environment
-            ):
-                value = group.environment[parts[2]]
-            elif (
-                len(parts) == 3 and parts[1] == "options"
-                and parts[2] in group.options
-            ):
-                value = group.options[parts[2]]
+            elif parts == ["harness", "impl"]:
+                value = group.impl
             else:
                 raise KeyError(key)
         else:
@@ -1115,6 +974,15 @@ class AgentConfig:
         return value
 
     @staticmethod
+    def _objectPairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate configuration key: {key}")
+            result[key] = value
+        return result
+
+    @staticmethod
     def _documentRevision(path: Path) -> int | None:
         """Return the published revision, or None when the file is absent."""
         try:
@@ -1122,8 +990,10 @@ class AgentConfig:
         except FileNotFoundError:
             return None
         try:
-            document = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            document = json.loads(
+                raw.decode("utf-8"), object_pairs_hook=AgentConfig._objectPairs,
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
             raise ValueError(
                 f"Existing Agent configuration is invalid and was not "
                 f"overwritten: {path}"
@@ -1166,7 +1036,7 @@ class AgentConfig:
         self.validateStatic()
         target = (
             Path(path).expanduser() if path is not None
-            else self.configPath(self._paths.adapter)
+            else self.configPath()
         )
         target = Path(os.path.abspath(target))
         provided = expectedRevision is not _EXPECTED_REVISION_UNSET
@@ -1214,14 +1084,14 @@ class AgentConfig:
             except FileNotFoundError:
                 pass
             raise
-        if target == Path(os.path.abspath(self.configPath(self._paths.adapter))):
+        if target == self.configPath(directory):
             group = self.harness
             harness = None if group is None or group.impl is None else getattr(
                 group.impl, "name", None,
             )
             try:
                 self.invalidateModels(
-                    root=self._paths.adapter,
+                    root=directory,
                     harness=(
                         harness
                         if isinstance(harness, str) and harness else None
@@ -1230,33 +1100,6 @@ class AgentConfig:
             except Exception:
                 pass
         return target
-
-    def reanchoredTo(self, root: str | Path) -> "AgentConfig":
-        """Return a copy whose adapter and relative config_file use ``root``.
-
-        The persisted revision belongs to the document, not to the mutable
-        builder, so re-anchoring keeps the current revision until a guarded
-        save either publishes the next one or explicitly overwrites it.
-        """
-        directory = self.adapterDirectory(root)
-        builder = self.toBuilder()
-        builder.paths.adapter(directory)
-        group = self.harness
-        if group is not None and group.config_file is not None:
-            try:
-                configFile = group.config_file.relative_to(self.paths.adapter)
-            except ValueError:
-                configFile = group.config_file
-            builder.harness.config_file(configFile)
-        reanchored = builder.build()
-        return AgentConfig(
-            reanchored.paths,
-            reanchored.environment,
-            reanchored.exec,
-            reanchored.harness,
-            self._revision,
-            reanchored.model(),
-        )
 
     def saveTo(
         self, root: str | Path, *,
@@ -1269,14 +1112,14 @@ class AgentConfig:
         basis because a stale cache must never roll back a published config.
         """
         directory = self.adapterDirectory(root)
-        prepared = self.reanchoredTo(directory)
-        return prepared.save(
-            prepared.configPath(directory), expectedRevision=expectedRevision,
+        return self.save(
+            self.configPath(directory), expectedRevision=expectedRevision,
         )
 
     @classmethod
     def open(
         cls, directory: str | Path | None = None, *,
+        impl: type | None = None,
         implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
         """Open the configuration owned by one Agent directory.
@@ -1286,7 +1129,9 @@ class AgentConfig:
         name is resolved through the caller's explicit mapping. Callers do not
         compose those two steps themselves.
         """
-        return cls.loadFrom(directory, implementations=implementations)
+        return cls.loadFrom(
+            directory, impl=impl, implementations=implementations,
+        )
 
     @classmethod
     def loadFrom(
@@ -1297,19 +1142,13 @@ class AgentConfig:
         directory = cls.adapterDirectory(root)
         path = directory / "config.json"
         try:
-            config = cls.load(
+            return cls.load(
                 path, impl=impl, implementations=implementations,
             )
         except FileNotFoundError:
             raise FileNotFoundError(
                 f"Agent configuration not found: {path}"
             ) from None
-        if config.paths.adapter != directory:
-            raise ValueError(
-                "Agent configuration paths.adapter must match the Agent "
-                f"directory: expected {directory}, found {config.paths.adapter}"
-            )
-        return config
 
     @classmethod
     def revisionOf(cls, root: str | Path | None = None) -> int | None:
@@ -1370,7 +1209,9 @@ class AgentConfig:
         except UnicodeDecodeError as error:
             raise ValueError("Configuration file is not UTF-8") from error
         try:
-            document = json.loads(text)
+            document = json.loads(
+                text, object_pairs_hook=cls._objectPairs,
+            )
         except json.JSONDecodeError as error:
             raise ValueError("Configuration file is not valid JSON") from error
         return cls.fromDocument(

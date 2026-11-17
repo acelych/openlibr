@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -35,7 +34,6 @@ class NativeHarness(Harness):
         "alwaysOn", "nativeTools", "cancellation", "streaming",
         "scopedEnvironment",
     )
-    _options = ("requestTimeout", "allowedTools")
     _transport = Path(__file__).with_name("transport.py").resolve()
     _probeScript = (
         "import json, sysconfig\n"
@@ -61,36 +59,13 @@ class NativeHarness(Harness):
             self.cancelled = cancelled
 
     @classmethod
-    def configSchema(cls) -> tuple[str, ...]:
-        return cls._options
-
-    @classmethod
     def transportPath(cls) -> Path:
         """Return the HTTP worker resource path used by this harness."""
         return cls._transport
 
     @classmethod
-    def resolveExecutable(cls, value: str) -> str:
-        """Resolve a configured interpreter without starting it."""
-        return cls._resolveExecutable(value)
-
-    @classmethod
-    def validateExecutable(cls, value: str) -> str:
-        """Resolve the interpreter and require a successful resource probe."""
-        resolved = cls.resolveExecutable(value)
-        cls._probePythonResources(resolved)
-        return resolved
-
-    @classmethod
-    def validateConfigFile(cls, configFile: Path | None, options) -> None:
-        """Validate residual options merged over the config_file contents."""
-        cls.validateConfig({**cls._readConfigFile(configFile), **options})
-
-    @classmethod
     def default(cls, cfg: "AgentConfigBuilder") -> None:
-        options = cfg.harness.options
-        options.setdefault("requestTimeout", 60)
-        options.setdefault("allowedTools", [])
+        return None
 
     @classmethod
     def parseModel(cls, value: object) -> ModelSpec:
@@ -104,7 +79,7 @@ class NativeHarness(Harness):
 
     @classmethod
     def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
-        return (cfg.config_file,) if cfg.config_file is not None else ()
+        return ()
 
     @classmethod
     def prerequisitePaths(cls, cfg) -> tuple[tuple[str, Path], ...]:
@@ -122,39 +97,6 @@ class NativeHarness(Harness):
     def formatModel(cls, model: ModelSpec) -> str:
         return model.name
 
-    @classmethod
-    def validateConfig(cls, options) -> None:
-        super().validateConfig(options)
-        unknown = set(options) - set(cls._options)
-        if unknown:
-            raise ValueError(f"Unknown native option: {sorted(unknown)[0]}")
-        cls._timeoutValue(options.get("requestTimeout", 60.0))
-        cls._toolValue(options.get("allowedTools"))
-
-    @staticmethod
-    def _timeoutValue(value: object) -> float:
-        if (
-            isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or value <= 0
-        ):
-            raise ValueError("requestTimeout must be a finite positive number")
-        return float(value)
-
-    @classmethod
-    def _toolValue(cls, value: object) -> tuple[str, ...]:
-        if value is None:
-            return ()
-        if not isinstance(value, (list, tuple)):
-            raise ValueError("allowedTools must be an array of tool names")
-        tools: list[str] = []
-        for name in value:
-            if not isinstance(name, str) or name not in NativeTools.KNOWN_TOOLS:
-                raise ValueError(f"Unknown native tool: {name!r}")
-            if name in tools:
-                raise ValueError(f"Duplicate native tool: {name}")
-            tools.append(name)
-        return tuple(tools)
-
     def _modelIdentifier(self) -> str:
         model = self._cfg.model()
         if model is None:
@@ -165,36 +107,6 @@ class NativeHarness(Harness):
                 f"{model.provider}/{model.name}"
             )
         return model.name
-
-    @classmethod
-    def _readConfigFile(cls, path: Path | None) -> dict:
-        if path is None:
-            return {}
-        if not path.exists():
-            raise FileNotFoundError(
-                f"Native config_file does not exist: {path}"
-            )
-        if not path.is_file():
-            raise ValueError(
-                f"Native config_file is not a regular file: {path}"
-            )
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError as error:
-            raise ValueError(
-                f"Native config_file is not valid UTF-8: {path}"
-            ) from error
-        try:
-            value = json.loads(text)
-        except ValueError as error:
-            raise ValueError(
-                f"Native config_file is not valid JSON: {path}"
-            ) from error
-        if not isinstance(value, dict):
-            raise ValueError(
-                f"Native config_file must contain a JSON object: {path}"
-            )
-        return value
 
     @classmethod
     def _validateFixedConfig(cls, config: AgentConfig) -> None:
@@ -210,35 +122,18 @@ class NativeHarness(Harness):
                 f"Native HTTP transport resource is missing: {transport}"
             )
 
-    def __init__(self, config) -> None:
-        if isinstance(config, AgentConfig):
-            group = config.harness
-            if group.executable is not None:
-                self._executable = self._resolveExecutable(
-                    self._configuredExecutable(config)
-                )
-                self._pythonResourcePaths = self._buildPythonResources(
-                    self._executable,
-                    self._probePythonResources(self._executable),
-                )
-            else:
-                self._executable = sys.executable
-                self._pythonResourcePaths = None
-            self._configFile = group.config_file
-            self._configOptions = self._readConfigFile(self._configFile)
-        super().__init__(config)
-        group = config.harness
-        options = {**self._configOptions, **group.options}
-        provider = group.provider
+    def __init__(self, config, runtime=None) -> None:
+        self._executable = sys.executable
+        self._pythonResourcePaths = None
+        super().__init__(config, runtime)
+        provider = config.provider_config.get(self.name)
         if provider is None:
             raise ValueError("Native harness requires a provider")
-        self._baseUrl = provider.base_url.rstrip("/")
+        self._baseUrl = provider.gateway.rstrip("/")
         self._endpoint = self._baseUrl + "/chat/completions"
-        self._apiKeyEnv = provider.api_key_env
-        self._requestTimeout = self._timeoutValue(
-            options.get("requestTimeout", 60.0)
-        )
-        self._allowedTools = self._toolValue(options.get("allowedTools"))
+        self._apiKey = provider.api_key
+        self._requestTimeout = 60.0
+        self._allowedTools = ()
         self._toolDefinitions = NativeTools.definitions(self._allowedTools)
 
     @staticmethod
@@ -384,10 +279,8 @@ class NativeHarness(Harness):
 
     def _requirements(self) -> EnvironmentRequirements:
         readOnly = self._pythonResources()
-        if self._configFile is not None:
-            readOnly = (self._configFile, *readOnly)
         return EnvironmentRequirements(
-            workDirectory=self._cfg.paths.workspace,
+            workDirectory=self._runtime.paths.workspace,
             executable=self._executable,
             readOnlyPaths=readOnly,
             environment=self._environment(),
@@ -404,19 +297,10 @@ class NativeHarness(Harness):
     def _listModels(self) -> list[ModelSpec]:
         with self._execution.open() as scope:
             environment = scope.environment(self._environment())
-            apiKey = None
-            if self._apiKeyEnv is not None:
-                apiKey = environment.get(self._apiKeyEnv)
-                if not apiKey:
-                    raise RuntimeError(
-                        "Missing API key environment variable: "
-                        f"{self._apiKeyEnv}"
-                    )
-                environment.pop(self._apiKeyEnv, None)
             payload = {
                 "operation": "models",
                 "url": self._baseUrl + "/models",
-                "apiKey": apiKey,
+                "apiKey": self._apiKey,
                 "requestTimeout": self._requestTimeout,
             }
             process = self._runner.run(
@@ -571,20 +455,12 @@ class NativeHarness(Harness):
         environment = scope.environment(
             self._environment(), self._variables,
         )
-        apiKey = None
-        if self._apiKeyEnv is not None:
-            apiKey = environment.get(self._apiKeyEnv)
-            if not apiKey:
-                raise RuntimeError(
-                    f"Missing API key environment variable: {self._apiKeyEnv}"
-                )
-            environment.pop(self._apiKeyEnv, None)
         payload = {
             "url": self._endpoint,
             "model": self._modelIdentifier(),
             "messages": messages,
             "tools": self._toolDefinitions,
-            "apiKey": apiKey,
+            "apiKey": self._apiKey,
             "requestTimeout": self._requestTimeout,
         }
         model = self._cfg.model()
@@ -663,8 +539,6 @@ class NativeHarness(Harness):
             )
         scope = self._runEnvironment
         environment = scope.environment(self._environment(), self._variables)
-        if self._apiKeyEnv is not None:
-            environment.pop(self._apiKeyEnv, None)
         process = self._runner.run(
             values["argv"],
             cwd=scope.workDirectory,

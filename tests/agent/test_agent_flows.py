@@ -35,7 +35,7 @@ class ExecEchoHarness(Harness):
         self.seenFeatures: list[str] = []
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("exec", "echo")]
@@ -67,7 +67,7 @@ class ExecBlockHarness(Harness):
         self.release: Event | None = None
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("exec", "block")]
@@ -236,7 +236,7 @@ def test_invalid_inputs_fail_before_the_harness_or_context_changes(tmp_path):
 
 def test_context_repository_round_trips_rules_resources_and_session(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    system = agent.cfg.paths.workspace / "system.md"
+    system = agent._runtime.paths.workspace / "system.md"
     system.write_text("SYSTEM BODY", encoding="utf-8")
     context = agent.newContext()
     context.setProductSessionID("session-9")
@@ -277,7 +277,7 @@ def test_conflicting_save_leaves_the_stored_context_untouched(tmp_path):
     storedContext.appendUser("first")
     agent.saveContext(storedContext)
     target = (
-        agent.cfg.paths.adapter / "contexts" / f"{storedContext.id}.json"
+        agent._runtime.paths.adapter / "contexts" / f"{storedContext.id}.json"
     )
     before = target.read_bytes()
 
@@ -300,7 +300,7 @@ def test_conflicting_save_leaves_the_stored_context_untouched(tmp_path):
 
 def test_save_rejects_an_invalid_context_id(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    context = AgentContext("../escape", agent.cfg.paths.workspace)
+    context = AgentContext("../escape", agent._runtime.paths.workspace)
     context.appendUser("escape")
 
     with pytest.raises(ValueError, match="Invalid context id"):

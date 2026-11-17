@@ -46,7 +46,7 @@ class AcceptanceEchoHarness(Harness):
         self.seenFeatures: list[str] = []
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("acceptance", "echo")]
@@ -80,7 +80,7 @@ class AcceptanceGateHarness(Harness):
         self.release: Event | None = None
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("acceptance", "gate")]
@@ -118,10 +118,7 @@ class AcceptanceNoModelHarness(Harness):
 
 class AcceptanceInvalidHarness(Harness):
     name = "acceptance-invalid"
-
-    @classmethod
-    def validateConfig(cls, options) -> None:
-        raise ValueError("acceptance invalid configuration")
+    providerRequired = True
 
     def _requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements()
@@ -224,7 +221,7 @@ def test_multiple_contexts_stay_isolated_and_persist_independently(tmp_path):
     agent.saveContext(gamma)
     assert sorted(agent.listContexts()) == sorted([alpha.id, gamma.id])
     assert not (
-        agent.cfg.paths.adapter / "contexts" / f"{beta.id}.json"
+        agent._runtime.paths.adapter / "contexts" / f"{beta.id}.json"
     ).exists()
 
     loaded = agent.loadContext(alpha.id)
@@ -320,7 +317,7 @@ def test_derived_builder_switches_harness_without_disturbing_a_running_agent(
 
     echo = other._harness
     echoCfg = other.cfg
-    with pytest.raises(ValueError, match="acceptance invalid"):
+    with pytest.raises(ValueError, match="requires a provider"):
         Agent(AgentConfigBuilder(makeConfig(tmp_path, name="acceptance-invalid")))
     assert other.cfg.harness.impl is echoCfg.harness.impl
     assert other.cfg.harness.impl is AcceptanceEchoHarness
@@ -375,7 +372,7 @@ def test_missing_tool_result_fails_run(tmp_path):
 
 def test_text_resources_enter_body_and_binary_resources_fall_back(tmp_path):
     agent = Agent(makeConfig(tmp_path))
-    base = agent.cfg.paths.workspace
+    base = agent._runtime.paths.workspace
     (base / "data.json").write_text('{"value": 1}', encoding="utf-8")
     (base / "settings.yaml").write_text("value: 1\n", encoding="utf-8")
     (base / "image.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"payload")
@@ -465,7 +462,7 @@ def test_workflow_runner_drives_the_agent_with_workflow_parameters(tmp_path):
     assert result.status == "incomplete"
     observation = AcceptanceEchoHarness.observations[-1]
     context = observation["context"]
-    assert context.base == agent.cfg.paths.workspace
+    assert context.base == agent._runtime.paths.workspace
     assert observation["message"]
     assert "what applies?" in observation["message"]
     assert "loopback" in observation["features"]

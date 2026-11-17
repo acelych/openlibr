@@ -15,14 +15,14 @@ from pathlib import Path
 from ..harness.base import Harness
 from .config import (
     AgentConfig,
+    AgentRuntime,
     EnvironmentPolicy,
-    ProviderConfig,
     HarnessConfig,
     ModelSpec,
     PathBinding,
     PathConfig,
+    ProviderConfig,
 )
-from .values import JsonValue
 
 
 _UNSET = object()
@@ -62,7 +62,7 @@ class PathConfigBuilder:
 
 
 class EnvironmentConfigBuilder:
-    """Open-key map scope shared by the root and one harness."""
+    """Open-key map scope for the root runtime environment."""
 
     def __init__(
         self,
@@ -273,37 +273,17 @@ class HarnessConfigBuilder:
             self._root._harnessImpl = value
             return self._root
         if isinstance(value, HarnessConfig):
-            self._assign(value)
+            self._root._harnessImpl = value.impl
             return self._root
         if isinstance(value, AgentConfigBuilder):
             self._root._harnessImpl = value._harnessImpl
-            self._root._harnessOptions = deepcopy(value._harnessOptions)
-            self._root._harnessExecutable = value._harnessExecutable
-            self._root._harnessProvider = deepcopy(value._harnessProvider)
-            self._root._harnessConfigFile = value._harnessConfigFile
-            self._root._harnessEnvironment = dict(value._harnessEnvironment)
             return self._root
         if isinstance(value, HarnessConfigBuilder):
             self._root._harnessImpl = value._root._harnessImpl
-            self._root._harnessOptions = deepcopy(value._root._harnessOptions)
-            self._root._harnessExecutable = value._root._harnessExecutable
-            self._root._harnessProvider = deepcopy(value._root._harnessProvider)
-            self._root._harnessConfigFile = value._root._harnessConfigFile
-            self._root._harnessEnvironment = dict(
-                value._root._harnessEnvironment,
-            )
             return self._root
         raise TypeError(
             "Harness value must be a type, HarnessConfig or builder"
         )
-
-    def _assign(self, group: HarnessConfig) -> None:
-        self._root._harnessImpl = group.impl
-        self._root._harnessOptions = group.options
-        self._root._harnessExecutable = group.executable
-        self._root._harnessProvider = deepcopy(group.provider)
-        self._root._harnessConfigFile = group.config_file
-        self._root._harnessEnvironment = group.environment
 
     def impl(
         self, value: type | None | object = _UNSET,
@@ -314,70 +294,6 @@ class HarnessConfigBuilder:
             raise ValueError("Harness impl must be a type or None")
         self._root._harnessImpl = value
         return self._root
-
-    def executable(
-        self, value: str | None | "AgentConfigBuilder" | object = _UNSET,
-    ) -> str | None | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._harnessExecutable
-        if isinstance(value, AgentConfigBuilder):
-            resolved = value._harnessExecutable
-        else:
-            resolved = value
-        self._root._harnessExecutable = resolved
-        return self._root
-
-    def provider(
-        self,
-        value: ProviderConfig | None | "AgentConfigBuilder" | object = _UNSET,
-    ) -> ProviderConfig | None | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._harnessProvider
-        if isinstance(value, AgentConfigBuilder):
-            resolved = value._harnessProvider
-        elif value is None or isinstance(value, ProviderConfig):
-            resolved = value
-        else:
-            raise ValueError(
-                "Harness provider must be a ProviderConfig or None; a bare URL "
-                "cannot identify a provider"
-            )
-        self._root._harnessProvider = deepcopy(resolved)
-        return self._root
-
-    def config_file(
-        self,
-        value: str | Path | None | "AgentConfigBuilder" | object = _UNSET,
-    ) -> Path | None | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._harnessConfigFile
-        if isinstance(value, AgentConfigBuilder):
-            resolved = value._harnessConfigFile
-        else:
-            resolved = value
-        self._root._harnessConfigFile = HarnessConfig._validateConfigFile(
-            resolved, base=self._root._adapter,
-        )
-        return self._root
-
-    @property
-    def environment(self) -> EnvironmentConfigBuilder:
-        return EnvironmentConfigBuilder(
-            self._root,
-            lambda: self._root._harnessEnvironment,
-            lambda mapping: setattr(
-                self._root, "_harnessEnvironment", dict(mapping),
-            ),
-            HarnessConfig._validateEnvironmentName,
-        )
-
-    @property
-    def options(self) -> dict[str, JsonValue]:
-        return self._root._harnessOptions
-
-    @options.setter
-    def options(self, value: Mapping[str, JsonValue]) -> None:
-        self._root._harnessOptions = HarnessConfig._validateOptions(value)
 
     def default(self) -> "AgentConfigBuilder":
         impl = self._root._harnessImpl
@@ -403,24 +319,16 @@ class AgentConfigBuilder:
             self._environment: dict[str, str] = {}
             self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
             self._harnessImpl: type | None = NativeHarness
-            self._harnessOptions: dict[str, JsonValue] = {}
-            self._harnessExecutable: str | None = None
-            self._harnessProvider: ProviderConfig | None = None
-            self._harnessConfigFile: Path | None = None
-            self._harnessEnvironment: dict[str, str] = {}
+            self._providerConfig: ProviderConfig | None = None
             self._model: ModelSpec | None = None
         elif isinstance(source, AgentConfig):
-            self._workspace = source.paths.workspace
-            self._adapter = source.paths.adapter
-            self._environment = source.environment
-            self._exec = deepcopy(source.exec)
+            self._workspace = Path.cwd().resolve()
+            self._adapter = AgentConfig.adapterDirectory()
+            self._environment = {}
+            self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
             group = source.harness
             self._harnessImpl = None if group is None else group.impl
-            self._harnessOptions = {} if group is None else group.options
-            self._harnessExecutable = None if group is None else group.executable
-            self._harnessProvider = None if group is None else deepcopy(group.provider)
-            self._harnessConfigFile = None if group is None else group.config_file
-            self._harnessEnvironment = {} if group is None else group.environment
+            self._providerConfig = source.provider_config
             self._model = source.model()
         else:
             if not isinstance(source, AgentConfigBuilder):
@@ -430,21 +338,27 @@ class AgentConfigBuilder:
             self._environment = dict(source._environment)
             self._exec = deepcopy(source._exec)
             self._harnessImpl = source._harnessImpl
-            self._harnessOptions = deepcopy(source._harnessOptions)
-            self._harnessExecutable = source._harnessExecutable
-            self._harnessProvider = deepcopy(source._harnessProvider)
-            self._harnessConfigFile = source._harnessConfigFile
-            self._harnessEnvironment = dict(source._harnessEnvironment)
+            self._providerConfig = source._providerConfig
             self._model = source._model
         self._pathView = PathConfigBuilder(self)
         self._environmentView = EnvironmentConfigBuilder(
             self,
             lambda: self._environment,
             lambda mapping: setattr(self, "_environment", dict(mapping)),
-            HarnessConfig._validateEnvironmentName,
+            AgentConfigBuilder._environmentName,
         )
         self._execView = ExecConfigBuilder(self)
         self._harnessView = HarnessConfigBuilder(self)
+
+    @staticmethod
+    def _environmentName(value: object) -> None:
+        if (
+            not isinstance(value, str) or not value
+            or "=" in value or "\x00" in value
+        ):
+            raise ValueError(
+                "Environment names must be nonempty and contain no '=' or NUL"
+            )
 
     @property
     def paths(self) -> PathConfigBuilder:
@@ -472,6 +386,14 @@ class AgentConfigBuilder:
         self._model = value
         return self
 
+    def runtime(self) -> AgentRuntime:
+        """Snapshot the application runtime inputs for one Agent construction."""
+        return AgentRuntime(
+            PathConfig(self._workspace, self._adapter),
+            dict(self._environment),
+            self._exec,
+        )
+
     def validate(self, config: AgentConfig | None = None) -> None:
         config = self._compose() if config is None else config
         self._requireHarness(config)
@@ -489,20 +411,23 @@ class AgentConfigBuilder:
 
     def _compose(self) -> AgentConfig:
         return AgentConfig(
-            PathConfig(self._workspace, self._adapter),
-            dict(self._environment),
-            self._exec,
-            HarnessConfig(
-                self._harnessImpl,
-                self._harnessOptions,
-                executable=self._harnessExecutable,
-                provider=self._harnessProvider,
-                config_file=self._harnessConfigFile,
-                environment=self._harnessEnvironment,
-            ),
+            HarnessConfig(self._harnessImpl),
+            self._providerConfigFromStore(),
             0,
             self._model,
         )
+
+    def _providerConfigFromStore(self) -> ProviderConfig:
+        if self._providerConfig is not None:
+            return self._providerConfig
+        try:
+            existing = AgentConfig.loadFrom(
+                self._adapter, impl=self._harnessImpl,
+            )
+        except FileNotFoundError:
+            return ProviderConfig()
+        self._providerConfig = existing.provider_config
+        return self._providerConfig
 
     @staticmethod
     def _path(value: Path | str, name: str) -> Path:

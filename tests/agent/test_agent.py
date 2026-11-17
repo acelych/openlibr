@@ -33,7 +33,7 @@ class EchoHarness(Harness):
         self.gate: Event | None = None
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("echo", "model")]
@@ -51,7 +51,7 @@ class NoStageHarness(Harness):
     contextStages = ()
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("no-stage", "model")]
@@ -67,7 +67,7 @@ class EchoTwoHarness(Harness):
     executed: list[str] = []
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("echo", "two-model")]
@@ -169,7 +169,7 @@ def test_new_context_save_load_and_list(tmp_path):
 
     assert context.id
     assert context.revision == 0
-    assert context.base == agent.cfg.paths.workspace
+    assert context.base == agent._runtime.paths.workspace
     assert agent.listContexts() == []
 
     agent.saveContext(context)
@@ -181,7 +181,7 @@ def test_new_context_save_load_and_list(tmp_path):
     assert loaded.revision == 1
     assert loaded.base == context.base
 
-    stored = agent.cfg.paths.adapter / "contexts" / f"{context.id}.json"
+    stored = agent._runtime.paths.adapter / "contexts" / f"{context.id}.json"
     assert stored.is_file()
     assert stored.stat().st_mode & 0o777 == 0o600
     assert stored.parent.stat().st_mode & 0o777 == 0o700
@@ -275,7 +275,6 @@ def test_config_to_builder_keeps_the_construction_time_model(tmp_path):
     oldCfg = agent.cfg
     context = agent.newContext()
     assert oldCfg.model() == listed
-    assert "model" not in oldCfg.toDocument()["harness"]
     assert "model" not in oldCfg.toDocument()
 
     other = Agent(oldCfg.toBuilder())
@@ -488,7 +487,7 @@ def test_load_context_rejects_mismatched_id(tmp_path):
     context.appendUser("hello")
     agent.saveContext(context)
 
-    stored = agent.cfg.paths.adapter / "contexts" / f"{context.id}.json"
+    stored = agent._runtime.paths.adapter / "contexts" / f"{context.id}.json"
     stored.rename(stored.with_name("other.json"))
 
     with pytest.raises(ValueError, match="id"):

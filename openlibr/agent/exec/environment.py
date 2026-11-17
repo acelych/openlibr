@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Mapping
 from uuid import uuid4
 
-from ..utils.config import AgentConfig, EnvironmentPolicy, PathBinding
+from ..utils.config import AgentRuntime, EnvironmentPolicy, PathBinding
 
 
 class EnvironmentUnavailable(RuntimeError):
@@ -66,11 +66,15 @@ class BindingTargets:
 class ExecutionEnvironment:
     """A build-time binding. The only resource deleted is a run-owned temp root."""
 
-    def __init__(self, config: AgentConfig, requirements: EnvironmentRequirements | None = None):
-        if not isinstance(config, AgentConfig):
-            raise TypeError("ExecutionEnvironment requires an AgentConfig")
-        self.cfg = config
-        policy = config.exec
+    def __init__(
+        self,
+        runtime: AgentRuntime,
+        requirements: EnvironmentRequirements | None = None,
+    ):
+        if not isinstance(runtime, AgentRuntime):
+            raise TypeError("ExecutionEnvironment requires an AgentRuntime")
+        self.runtime = runtime
+        policy = runtime.exec
         self.requirements = requirements or EnvironmentRequirements()
         self._backend = None
         for path in (*policy.read_only_paths, *(binding.source for binding in policy.bindings if not binding.writable), *self.requirements.readOnlyPaths):
@@ -122,7 +126,7 @@ class ExecutionEnvironment:
 class RunEnvironment:
     def __init__(self, owner: ExecutionEnvironment):
         self.owner = owner
-        self.cfg = owner.cfg
+        self.runtime = owner.runtime
         self.requirements = owner.requirements
         self._active = False
         self.root = None
@@ -132,7 +136,7 @@ class RunEnvironment:
         self.workDirectory = None
         self._bindings: list[tuple[Path, Path, bool]] = []
         self._protectedRoots = tuple(
-            path.expanduser().resolve() for path in self.cfg.exec.protected_roots
+            path.expanduser().resolve() for path in self.runtime.exec.protected_roots
         )
         self._declaredStatePaths = {
             path.expanduser().resolve()
@@ -141,9 +145,9 @@ class RunEnvironment:
 
     def __enter__(self):
         # Reject protected write locations before creating any directory.
-        self._assertOutsideProtected(self.cfg.exec.temp_root, target=False)
-        self.cfg.exec.temp_root.mkdir(parents=True, exist_ok=True)
-        self._temporary = TemporaryDirectory(prefix="run-", dir=self.cfg.exec.temp_root)
+        self._assertOutsideProtected(self.runtime.exec.temp_root, target=False)
+        self.runtime.exec.temp_root.mkdir(parents=True, exist_ok=True)
+        self._temporary = TemporaryDirectory(prefix="run-", dir=self.runtime.exec.temp_root)
         self.root = Path(self._temporary.name).resolve()
         self.home = self.root / "home"
         self.tmp = self.root / "tmp"
@@ -156,10 +160,10 @@ class RunEnvironment:
             source_work = self.root / "work"
             source_work.mkdir()
             self.workDirectory = self.requirements.workDirectory or source_work
-            if self.requirements.workDirectory is not None and self.cfg.exec.workspace_access != "none":
+            if self.requirements.workDirectory is not None and self.runtime.exec.workspace_access != "none":
                 source_work = self.requirements.workDirectory
-            self._bind(source_work, self.workDirectory, self.requirements.workDirectory is None or self.cfg.exec.workspace_access in {"read-write", "none"})
-            for path in self.cfg.exec.runtime_paths:
+            self._bind(source_work, self.workDirectory, self.requirements.workDirectory is None or self.runtime.exec.workspace_access in {"read-write", "none"})
+            for path in self.runtime.exec.runtime_paths:
                 if path.exists():
                     self._bind(path.resolve(), path.absolute(), False)
             if self.owner._executable is not None:
@@ -170,15 +174,15 @@ class RunEnvironment:
                 self._bind(
                     resolved, path.absolute(), False, allowedProtected={resolved},
                 )
-            for path in self.cfg.exec.read_only_paths:
+            for path in self.runtime.exec.read_only_paths:
                 self._bind(path.resolve(), path.absolute(), False)
-            for path in self.cfg.exec.writable_paths:
+            for path in self.runtime.exec.writable_paths:
                 self._assertOutsideProtected(path, target=False)
                 if not path.exists():
                     path.mkdir(parents=True)
                 self._bind(path.resolve(), path.resolve(), True)
             for name, path in self.requirements.statePaths.items():
-                if self.cfg.exec.persist_sessions:
+                if self.runtime.exec.persist_sessions:
                     parent = path.expanduser().resolve().parent
                     self._assertStateParentSafe(parent)
                     parent.mkdir(parents=True, exist_ok=True)
@@ -193,14 +197,14 @@ class RunEnvironment:
             # Private directories override any broader caller mounts.
             self._bind(self.root, self.root, True)
             self._bind(self.contextDirectory, self.contextDirectory, False)
-            self._bind(self.tmp, Path("/tmp") if self.cfg.exec.mode == "sandbox" else self.tmp, True)
-            for binding in self.cfg.exec.bindings:
+            self._bind(self.tmp, Path("/tmp") if self.runtime.exec.mode == "sandbox" else self.tmp, True)
+            for binding in self.runtime.exec.bindings:
                 if binding.writable:
                     self._assertOutsideProtected(binding.source, target=False)
                 if binding.writable and not binding.source.exists():
                     binding.source.mkdir(parents=True)
                 target = self._target(binding)
-                if self.cfg.exec.mode == "host" and target != binding.source.resolve():
+                if self.runtime.exec.mode == "host" and target != binding.source.resolve():
                     if not target.is_relative_to(self.root):
                         raise ValueError("Host-mode projections may only target the run's private directory")
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -247,7 +251,7 @@ class RunEnvironment:
             resolved = Path(path).expanduser().absolute()
         # /tmp is remapped to this run's private temporary directory in a
         # sandbox; the guest path is not the host /tmp protected-root location.
-        if target and self.cfg.exec.mode == "sandbox" and resolved == Path("/tmp"):
+        if target and self.runtime.exec.mode == "sandbox" and resolved == Path("/tmp"):
             return
         allowed = allowedProtected or ()
         for root in self._protectedRoots:
@@ -308,7 +312,7 @@ class RunEnvironment:
 
     def environment(self, *overrides: Mapping[str, str]) -> dict[str, str]:
         self._check()
-        values = {key: os.environ[key] for key in self.cfg.exec.inherit_environment if key in os.environ}
+        values = {key: os.environ[key] for key in self.runtime.exec.inherit_environment if key in os.environ}
         values.update(self.requirements.environment)
         for override in overrides:
             values.update(override)
@@ -316,7 +320,7 @@ class RunEnvironment:
         # A host run may explicitly inherit the ambient user's home and XDG
         # directories; temporary locations and the working directory stay
         # scoped to the run in every mode.
-        if self.cfg.exec.mode == "host" and self.cfg.exec.inherit_home:
+        if self.runtime.exec.mode == "host" and self.runtime.exec.inherit_home:
             home = os.environ.get("HOME") or str(Path.home())
             values.update({
                 "HOME": home,
@@ -355,10 +359,10 @@ class RunEnvironment:
 
     def launch(self, command: list[str], cwd: Path, environment: Mapping[str, str]):
         self._check()
-        if self.cfg.exec.mode == "host":
+        if self.runtime.exec.mode == "host":
             return command, cwd, dict(environment)
         prefix = [self.owner._backend, "--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev"]
-        if not self.cfg.exec.network:
+        if not self.runtime.exec.network:
             prefix.append("--unshare-net")
         # Parent mounts first, explicit child projections last. The empty root
         # has no host /home, /etc or /var except these enumerated bindings.
@@ -373,7 +377,7 @@ class RunEnvironment:
     def finish(self, artifacts: Mapping[str, Path], *, success: bool) -> dict[str, Path]:
         self._check()
         exported = {}
-        destination = self.cfg.exec.artifact_directory / uuid4().hex
+        destination = self.runtime.exec.artifact_directory / uuid4().hex
         ephemeral_state = self.root / "state"
         for name, path in artifacts.items():
             path = path.resolve()
@@ -397,7 +401,7 @@ class RunEnvironment:
             else:
                 # Only declared resources can become returned local artifacts.
                 exported[name] = path
-        if not success and self.cfg.exec.retain_on_failure:
+        if not success and self.runtime.exec.retain_on_failure:
             # Diagnostics never include the private HOME: mounted authentication
             # and native caches may be present there. Retain only run-owned work
             # and generated context, which are the materials needed to diagnose

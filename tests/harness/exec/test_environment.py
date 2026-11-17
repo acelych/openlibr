@@ -14,7 +14,7 @@ from openlibr.agent.exec.environment import (
     EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment, EnvironmentUnavailable, PathBinding,
 )
 from openlibr.agent.exec.process import ProcessRunner
-from openlibr.agent.utils import AgentConfig, HarnessConfig, PathConfig
+from openlibr.agent.utils import AgentRuntime, PathConfig
 
 
 pytestmark = pytest.mark.integration
@@ -25,11 +25,10 @@ def policy(tmp_path, **kwargs):
 
 
 def config(tmp_path, **kwargs):
-    return AgentConfig(
+    return AgentRuntime(
         PathConfig(tmp_path, tmp_path),
         {},
         policy(tmp_path, **kwargs),
-        HarnessConfig(None),
     )
 
 

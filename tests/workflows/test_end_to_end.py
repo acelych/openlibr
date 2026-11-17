@@ -14,12 +14,10 @@ import yaml
 
 from openlibr import Config
 from openlibr.agent import (
-    AgentConfig, AgentConfigBuilder, AgentContext, AgentResult,
-    EnvironmentPolicy, HarnessConfig, ModelSpec, PathBinding, PathConfig,
+    AgentConfig, AgentContext, AgentResult, AgentRuntime,
+    EnvironmentPolicy, HarnessConfig, PathBinding, PathConfig,
 )
 from openlibr.agent.harness.entry import OpenCodeHarness
-from openlibr.assembly.harness import HarnessProducts
-from openlibr.pipeline import environmentPolicyFromConfig
 from openlibr.cli.main import main
 from openlibr.cli.workflows import runAdd
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest
@@ -37,43 +35,18 @@ def agentHome(monkeypatch, tmp_path):
     monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
 
 
-def writeAgentConfig(
-    tmp_path, *, policy=None, harness=OpenCodeHarness, executable=None,
-    config_file=None, options=None,
-):
+def writeAgentConfig(tmp_path, *, harness=OpenCodeHarness):
     directory = AgentConfig.adapterDirectory()
-    builder = AgentConfigBuilder()
-    builder.paths.workspace(tmp_path)
-    builder.paths.adapter(directory)
-    builder.exec.policy(
-        policy if policy is not None
-        else EnvironmentPolicy(mode="sandbox", inherit_home=False)
-    )
-    builder.harness(harness)
-    if executable is not None:
-        builder.harness.executable(str(executable))
-    if config_file is not None:
-        builder.harness.config_file(config_file)
-    if options:
-        builder.harness.options = options
-    builder.build().saveTo(directory)
+    AgentConfig(HarnessConfig(harness)).saveTo(directory)
     return directory
 
 
-def configForPolicy(policy, workspace=None, harness="opencode", model=None, options=None):
-    """Build the AgentConfig an ExecutionEnvironment needs around a policy."""
+def runtimeForPolicy(policy, workspace=None, environment=None):
+    """Build the AgentRuntime an ExecutionEnvironment needs around a policy."""
     base = Path(policy.temp_root).parent
     work = Path(workspace) if workspace is not None else base
-    selected = None
-    if model is not None:
-        provider, name = model.split("/", 1) if "/" in model else (harness, model)
-        selected = ModelSpec(provider, name)
-    return AgentConfig(
-        PathConfig(work, base / "adapter"),
-        {},
-        policy,
-        HarnessConfig(HarnessProducts.resolve(harness), options),
-        model=selected,
+    return AgentRuntime(
+        PathConfig(work, base / "adapter"), environment or {}, policy,
     )
 
 
@@ -169,11 +142,11 @@ class CliDrivingAgent:
         raise AssertionError(f"Unexpected action: {action}")
 
 
-def configured(tmp_path, **agent):
+def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
     config.update({"paths": {"library": "library"}})
     config.save()
-    writeAgentConfig(tmp_path, **agent)
+    writeAgentConfig(tmp_path)
     return config
 
 
@@ -291,6 +264,17 @@ def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, 
     assert "must not overlap the knowledge library" in capsys.readouterr().err
 
 
+def sandboxPolicy(tmp_path, **overrides):
+    return replace(
+        EnvironmentPolicy(
+            mode="sandbox", inherit_home=False,
+            temp_root=tmp_path / "tmp",
+            artifact_directory=tmp_path / "artifacts",
+        ),
+        **overrides,
+    )
+
+
 @pytest.mark.parametrize("resource", [
     "read-only", "writable", "binding", "runtime",
     "state", "temporary", "artifacts",
@@ -298,36 +282,26 @@ def test_material_directory_cannot_enclose_or_live_inside_the_library(tmp_path, 
 def test_workflow_rejects_mounts_or_resource_paths_overlapping_the_library(
     tmp_path, resource,
 ):
+    from openlibr.assembly.isolation import WorkflowIsolation
+    from openlibr.assembly.target import WorkflowTarget
+
     config = configured(tmp_path)
     library = config.getPath("library")
-    if resource == "read-only":
-        writeAgentConfig(tmp_path, policy=replace(
-            EnvironmentPolicy(mode="sandbox", inherit_home=False),
-            read_only_paths=(library,),
-        ))
-    elif resource == "writable":
-        writeAgentConfig(tmp_path, policy=replace(
-            EnvironmentPolicy(mode="sandbox", inherit_home=False),
-            writable_paths=(library,),
-        ))
-    elif resource == "binding":
-        writeAgentConfig(tmp_path, policy=replace(
-            EnvironmentPolicy(mode="sandbox", inherit_home=False),
-            bindings=(PathBinding(library),),
-        ))
-    elif resource == "runtime":
-        writeAgentConfig(tmp_path, policy=replace(
-            EnvironmentPolicy(mode="sandbox", inherit_home=False),
-            runtime_paths=(tmp_path,),
-        ))
-    elif resource == "state":
-        config.update({"paths": {"state": "library/state.json"}})
-    elif resource == "temporary":
-        config.update({"paths": {"temporary": "library/tmp"}})
-    else:
-        config.update({"paths": {"artifacts": "library/artifacts"}})
+    if resource in {"state", "temporary", "artifacts"}:
+        config.update({"paths": {resource: f"library/{resource}"}})
+        with pytest.raises(ValueError, match="must not overlap the knowledge library"):
+            runAdd(config, WorkflowRequest("add", text="raw"), None)
+        return
+    fields = {
+        "read-only": {"read_only_paths": (library,)},
+        "writable": {"writable_paths": (library,)},
+        "binding": {"bindings": (PathBinding(library),)},
+        "runtime": {"runtime_paths": (tmp_path,)},
+    }[resource]
     with pytest.raises(ValueError, match="must not overlap the knowledge library"):
-        runAdd(config, WorkflowRequest("add", text="raw"), None)
+        WorkflowIsolation(resourcePaths={"library": library}).verify(
+            WorkflowTarget(libraryRoot=library), sandboxPolicy(tmp_path, **fields),
+        )
 
 
 @pytest.mark.parametrize("library_exists", [False, True])
@@ -350,15 +324,20 @@ def test_workflow_preflight_rejects_temporary_before_creating_it(tmp_path, libra
 
 
 def test_workflow_rejects_binding_targets_that_cover_the_library(tmp_path):
+    from openlibr.assembly.isolation import WorkflowIsolation
+    from openlibr.assembly.target import WorkflowTarget
+
     config = configured(tmp_path)
+    library = config.getPath("library")
     outside = tmp_path / "outside"
     outside.mkdir()
-    writeAgentConfig(tmp_path, policy=replace(
-        EnvironmentPolicy(mode="sandbox", inherit_home=False),
-        bindings=(PathBinding(outside, str(config.getPath("library"))),),
-    ))
+    policy = sandboxPolicy(
+        tmp_path, bindings=(PathBinding(outside, str(library)),),
+    )
     with pytest.raises(ValueError, match="binding target must not overlap"):
-        runAdd(config, WorkflowRequest("add", text="raw"), None)
+        WorkflowIsolation(resourcePaths={"library": library}).verify(
+            WorkflowTarget(libraryRoot=library), policy,
+        )
 
 
 @pytest.mark.parametrize("target,message", [
@@ -367,49 +346,55 @@ def test_workflow_rejects_binding_targets_that_cover_the_library(tmp_path):
     ("${UNKNOWN}/target", "Unsupported binding target placeholder"),
 ])
 def test_workflow_rejects_binding_targets_exec_does_not_allow(tmp_path, target, message):
+    from openlibr.assembly.isolation import WorkflowIsolation
+    from openlibr.assembly.target import WorkflowTarget
+
     config = configured(tmp_path)
+    library = config.getPath("library")
     outside = tmp_path / "outside"
     outside.mkdir()
-    writeAgentConfig(tmp_path, policy=replace(
-        EnvironmentPolicy(mode="sandbox", inherit_home=False),
-        bindings=(PathBinding(outside, target),),
-    ))
+    policy = sandboxPolicy(tmp_path, bindings=(PathBinding(outside, target),))
     with pytest.raises(ValueError, match=message):
-        runAdd(config, WorkflowRequest("add", text="raw"), None)
+        WorkflowIsolation(resourcePaths={"library": library}).verify(
+            WorkflowTarget(libraryRoot=library), policy,
+        )
 
 
 @pytest.mark.parametrize("kind", ["writable", "binding"])
 def test_workflow_rejects_writable_resources_overlapping_material(tmp_path, kind):
+    from openlibr.assembly.isolation import WorkflowIsolation
+    from openlibr.assembly.target import WorkflowTarget
+
     config = configured(tmp_path)
+    library = config.getPath("library")
     materials = tmp_path / "materials"
     materials.mkdir()
     writable = materials / "writable"
-    policy = EnvironmentPolicy(mode="sandbox", inherit_home=False)
-    if kind == "writable":
-        policy = replace(policy, writable_paths=(writable,))
-    else:
-        policy = replace(policy, bindings=(PathBinding(writable, writable=True),))
-    writeAgentConfig(tmp_path, policy=policy)
+    fields = (
+        {"writable_paths": (writable,)}
+        if kind == "writable"
+        else {"bindings": (PathBinding(writable, writable=True),)}
+    )
     with pytest.raises(ValueError, match="must not overlap material directory"):
-        runAdd(
-            config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
+        WorkflowIsolation(resourcePaths={"library": library}).verify(
+            WorkflowTarget(libraryRoot=library, materialPaths=(materials,)),
+            sandboxPolicy(tmp_path, **fields),
         )
 
 
-def test_workflow_rejects_temporary_directory_inside_material(tmp_path, capsys):
+def test_workflow_rejects_temporary_directory_inside_material(tmp_path):
+    from openlibr.assembly.isolation import WorkflowIsolation
+    from openlibr.assembly.target import WorkflowTarget
+
     config = configured(tmp_path)
+    library = config.getPath("library")
     materials = tmp_path / "materials"
     materials.mkdir()
-    writeAgentConfig(tmp_path, policy=replace(
-        EnvironmentPolicy(mode="sandbox", inherit_home=False),
-        temp_root=materials / "tmp",
-    ))
-    assert main([
-        "--config", str(config.configFile), "add", "raw", str(materials),
-    ]) == 1
-    assert "Temporary directory must not be inside material directory" in (
-        capsys.readouterr().err
-    )
+    with pytest.raises(ValueError, match="Temporary directory must not be inside"):
+        WorkflowIsolation(resourcePaths={"library": library}).verify(
+            WorkflowTarget(libraryRoot=library, materialPaths=(materials,)),
+            sandboxPolicy(tmp_path, temp_root=materials / "tmp"),
+        )
     assert not (materials / "tmp").exists()
 
 
@@ -459,18 +444,17 @@ def test_cli_rejects_run_record_paths_inside_library_without_pollution(
         assert not library.exists()
 
 
-def test_workflow_rejects_host_mode_instead_of_pretending_to_isolate(tmp_path, monkeypatch, capsys):
-    config = configured(
-        tmp_path,
-        policy=EnvironmentPolicy(mode="host", inherit_home=True),
-    )
+def test_workflow_rejects_host_mode_instead_of_pretending_to_isolate(tmp_path):
+    from openlibr.assembly.isolation import WorkflowIsolation
+    from openlibr.assembly.target import WorkflowTarget
 
-    def must_not_build(*args, **kwargs):
-        raise AssertionError("Host mode must be rejected before building an agent")
-
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
-    assert main(["--config", str(config.configFile), "add", "raw"]) == 1
-    assert "requires sandbox mode" in capsys.readouterr().err
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    with pytest.raises(ValueError, match="requires sandbox mode"):
+        WorkflowIsolation(resourcePaths={"library": library}).verify(
+            WorkflowTarget(libraryRoot=library),
+            EnvironmentPolicy(mode="host", inherit_home=True),
+        )
 
 
 def test_startup_carries_input_materials_and_readable_directory_index(tmp_path, monkeypatch):
@@ -653,7 +637,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         def run(self, context, message):
             environment = context.environment()
             invocationId = environment["OPENLIBR_INVOCATION_ID"]
-            config = configForPolicy(captured["policy"], workspace=captured["work"])
+            config = runtimeForPolicy(captured["policy"], workspace=captured["work"])
             try:
                 manager = ExecutionEnvironment(config, EnvironmentRequirements(
                     workDirectory=captured["work"], executable=sys.executable,
@@ -769,15 +753,12 @@ def test_agent_owned_opencode_resources_cannot_escape_a_protected_root(
     library.mkdir(parents=True)
     work = tmp_path / "work"
     work.mkdir()
-    options = {}
     config_file = None
     executable = None
     statePaths = {}
     readOnlyPaths = ()
     if case == "database":
-        database = library / "opencode.db"
-        options["database"] = str(database)
-        statePaths["database"] = database
+        statePaths["database"] = library / "opencode.db"
     elif case == "config":
         config_file = library / "native.jsonc"
         config_file.write_text("{}")
@@ -785,7 +766,6 @@ def test_agent_owned_opencode_resources_cannot_escape_a_protected_root(
     elif case == "always-on":
         alwaysOn = library / "AGENTS.md"
         alwaysOn.write_text("")
-        options["alwaysOnFile"] = str(alwaysOn)
         statePaths["alwaysOn"] = alwaysOn
     else:
         executable = library / "bin" / "opencode"
@@ -793,32 +773,24 @@ def test_agent_owned_opencode_resources_cannot_escape_a_protected_root(
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
 
-    directory = writeAgentConfig(
-        tmp_path, executable=executable, config_file=config_file, options=options,
-    )
-    stored = AgentConfig.loadFrom(
-        directory, implementations=HarnessProducts.mapping(),
-    )
-    assert stored.exec.mode == "sandbox"
+    directory = writeAgentConfig(tmp_path)
+    stored = AgentConfig.loadFrom(directory, impl=OpenCodeHarness)
+    assert stored.harness.impl is OpenCodeHarness
     if config_file is not None:
-        assert stored.harness.config_file == config_file.resolve()
-    if executable is not None:
-        assert stored.harness.executable == str(executable)
-    for name, value in options.items():
-        assert stored.harness.options[name] == value
+        assert config_file.resolve() in stored.protectedPaths(
+            environment={"OPENCODE_CONFIG": str(config_file)},
+        )
 
     roots = ProtectedResources(
         configFile=config.configFile,
         statePath=config.getPath("state"),
         logsPath=config.getPath("logs"),
         artifactPath=config.getPath("artifacts"),
-        agentConfig=AgentConfig.loadFrom(
-            AgentConfig.adapterDirectory(),
-            implementations=HarnessProducts.mapping(),
-        ),
+        agentConfig=stored,
+        agentDirectory=AgentConfig.adapterDirectory(),
     ).roots(library)
     policy = replace(
-        environmentPolicyFromConfig(config), protected_roots=roots,
+        sandboxPolicy(tmp_path), protected_roots=roots,
         workspace_access="read-only",
     )
     requirements = EnvironmentRequirements(
@@ -829,7 +801,7 @@ def test_agent_owned_opencode_resources_cannot_escape_a_protected_root(
     )
     try:
         manager = ExecutionEnvironment(
-            configForPolicy(policy, workspace=work), requirements,
+            runtimeForPolicy(policy, workspace=work), requirements,
         )
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
@@ -854,14 +826,14 @@ def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
         runtime_paths=(tree,),
     ), protected_roots=(library,))
     try:
-        manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
+        manager = ExecutionEnvironment(runtimeForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with pytest.raises(ValueError, match="protected root"):
         with manager.open():
             pass
     policy = replace(policy, runtime_paths=(), read_only_paths=(library,))
-    manager = ExecutionEnvironment(configForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
+    manager = ExecutionEnvironment(runtimeForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
     with pytest.raises(ValueError, match="protected root"):
         with manager.open():
             pass
@@ -898,7 +870,7 @@ def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library
         values["temp_root"] = library / "new"
     policy = replace(EnvironmentPolicy(**values), protected_roots=(library,))
     try:
-        manager = ExecutionEnvironment(configForPolicy(policy), requirements)
+        manager = ExecutionEnvironment(runtimeForPolicy(policy), requirements)
     except EnvironmentUnavailable as error:
         pytest.skip(str(error))
     with pytest.raises(ValueError, match="protected root"):
@@ -959,11 +931,11 @@ def test_default_paths_with_a_protected_library_still_open(tmp_path):
 
     config = configured(tmp_path)
     library = config.getPath("library")
-    policy = replace(environmentPolicyFromConfig(config), protected_roots=(library,))
+    policy = replace(sandboxPolicy(tmp_path), protected_roots=(library,))
     work = tmp_path / "work"
     work.mkdir()
     try:
-        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
         ))
     except EnvironmentUnavailable as error:
@@ -1016,7 +988,7 @@ def test_real_sandbox_keeps_library_hidden_and_task_metadata_writable(tmp_path):
     sibling = tmp_path / "not-submitted.txt"
     sibling.write_text("not authorized")
     try:
-        manager = ExecutionEnvironment(configForPolicy(EnvironmentPolicy(
+        manager = ExecutionEnvironment(runtimeForPolicy(EnvironmentPolicy(
             temp_root=tmp_path / "tmp", artifact_directory=tmp_path / "artifacts",
             workspace_access="read-only", writable_paths=(taskDirectory,),
             read_only_paths=(work, materialFile, materialDirectory), network=True,
@@ -1523,11 +1495,11 @@ def _split_host_resources(tmp_path):
         },
     })
     config.save()
-    writeAgentConfig(tmp_path, options={"database": str(_host_database(tmp_path))})
+    writeAgentConfig(tmp_path)
     return config
 
 
-@pytest.mark.parametrize("resource", ["state", "logs", "database", "config"])
+@pytest.mark.parametrize("resource", ["state", "logs", "config", "agent"])
 def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, resource):
     from openlibr.pipeline import validateWorkflowResources
 
@@ -1538,10 +1510,8 @@ def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, 
         config.update({"paths": {"state": str(material / "state.json")}})
     elif resource == "logs":
         config.update({"paths": {"logs": str(material / "logs")}})
-    elif resource == "database":
-        writeAgentConfig(
-            tmp_path, options={"database": str(material / "session.db")},
-        )
+    elif resource == "agent":
+        material = AgentConfig.adapterDirectory()
     else:
         material = config.configFile.parent
     with pytest.raises(ValueError, match="protected resource"):
@@ -1567,18 +1537,18 @@ def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path)
         logsPath=config.getPath("logs"),
         artifactPath=config.getPath("artifacts"),
         agentConfig=AgentConfig.loadFrom(
-            AgentConfig.adapterDirectory(),
-            implementations=HarnessProducts.mapping(),
+            AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
         ),
+        agentDirectory=AgentConfig.adapterDirectory(),
     ).roots(library)
     policy = replace(
-        environmentPolicyFromConfig(config), protected_roots=roots,
+        sandboxPolicy(tmp_path), protected_roots=roots,
         workspace_access="read-only",
     )
     work = tmp_path / "work"
     work.mkdir()
     try:
-        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             statePaths={"database": _host_database(tmp_path)},
         ))
@@ -1615,18 +1585,18 @@ def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(
         logsPath=config.getPath("logs"),
         artifactPath=config.getPath("artifacts"),
         agentConfig=AgentConfig.loadFrom(
-            AgentConfig.adapterDirectory(),
-            implementations=HarnessProducts.mapping(),
+            AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
         ),
+        agentDirectory=AgentConfig.adapterDirectory(),
     ).roots(library)
     work = tmp_path / "work"
     work.mkdir()
     policy = replace(
-        environmentPolicyFromConfig(config), protected_roots=roots,
+        sandboxPolicy(tmp_path), protected_roots=roots,
         workspace_access="read-only",
     )
     try:
-        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
             statePaths={"database": _host_database(tmp_path)},
@@ -1686,30 +1656,33 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     config = _split_host_resources(tmp_path)
     native = tmp_path / "native.jsonc"
     native.write_text("{}", encoding="utf-8")
-    writeAgentConfig(
-        tmp_path, config_file=native,
-        options={"database": str(_host_database(tmp_path))},
+    agentConfig = AgentConfig.loadFrom(
+        AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
     )
     roots = ProtectedResources(
         configFile=config.configFile,
         statePath=config.getPath("state"),
         logsPath=config.getPath("logs"),
         artifactPath=config.getPath("artifacts"),
-        agentConfig=AgentConfig.loadFrom(
-            AgentConfig.adapterDirectory(),
-            implementations=HarnessProducts.mapping(),
-        ),
+        agentConfig=agentConfig,
+        agentDirectory=AgentConfig.adapterDirectory(),
     ).roots(
         config.getPath("library"),
     )
+    roots = tuple(dict.fromkeys((
+        *roots,
+        *agentConfig.protectedPaths(
+            environment={"OPENCODE_CONFIG": str(native)},
+        ),
+    )))
     policy = replace(
-        environmentPolicyFromConfig(config), protected_roots=roots,
+        sandboxPolicy(tmp_path), protected_roots=roots,
         workspace_access="read-only",
     )
     work = tmp_path / "work"
     work.mkdir()
     try:
-        manager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
             workDirectory=work, executable=sys.executable,
             readOnlyPaths=(native,),
             statePaths={"database": _host_database(tmp_path)},
@@ -1719,7 +1692,7 @@ def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
     with manager.open():
         pass
 
-    parentManager = ExecutionEnvironment(configForPolicy(policy, workspace=work), EnvironmentRequirements(
+    parentManager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
         workDirectory=work, executable=sys.executable,
         readOnlyPaths=(native.parent,),
         statePaths={"database": _host_database(tmp_path)},

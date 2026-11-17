@@ -9,7 +9,7 @@ import pytest
 from openlibr.agent.harness import Harness
 from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.utils import (
-    AgentConfig, AgentContext, HarnessConfig, PathConfig,
+    AgentConfig, AgentContext, AgentRuntime, HarnessConfig, PathConfig,
 )
 
 
@@ -27,8 +27,8 @@ class ProbeHarness(Harness):
 
     features = tuple(FEATURES)
 
-    def __init__(self, config):
-        super().__init__(config)
+    def __init__(self, config, runtime=None):
+        super().__init__(config, runtime)
         self.action = lambda instance: None
         self.roots = []
 
@@ -40,7 +40,11 @@ class ProbeHarness(Harness):
         self.action(self)
 
 
-def config(tmp_path, **policy):
+def config(tmp_path):
+    return AgentConfig(HarnessConfig(ProbeHarness))
+
+
+def runtime(tmp_path, **policy):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
     execution = EnvironmentPolicy(
@@ -50,10 +54,13 @@ def config(tmp_path, **policy):
         workspace_access="read-write",
         **policy,
     )
-    return AgentConfig(
+    return AgentRuntime(
         PathConfig(work, tmp_path / "adapter"), {}, execution,
-        HarnessConfig(ProbeHarness),
     )
+
+
+def probe(tmp_path, **policy):
+    return ProbeHarness(config(tmp_path), runtime(tmp_path, **policy))
 
 
 def context(tmp_path, *alwaysOn):
@@ -69,7 +76,7 @@ def pythonStep(instance, code: str):
         [sys.executable, "-u", "-c", code],
         cwd=scope.workDirectory,
         environment=scope.environment(
-            instance._cfg.environment, instance._variables,
+            instance._runtime.environment, instance._variables,
         ),
         input="",
         cancellation=instance._cancelled,
@@ -87,7 +94,7 @@ def pythonStep(instance, code: str):
 
 
 def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
     loaded = context(tmp_path, "Context")
     events = []
 
@@ -125,23 +132,19 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
 def test_construction_and_configuration_are_validated(tmp_path):
     with pytest.raises(TypeError, match="AgentConfig"):
         ProbeHarness(object())
-    single = ProbeHarness(AgentConfig(
-        PathConfig(tmp_path / "work", tmp_path / "adapter"),
-        {}, EnvironmentPolicy(
-            mode="host",
-            temp_root=tmp_path / "tmp",
-            artifact_directory=tmp_path / "artifacts",
-        ),
-        HarnessConfig(ProbeHarness),
-    ))
+    single = ProbeHarness(
+        AgentConfig(HarnessConfig(ProbeHarness)), runtime(tmp_path),
+    )
     assert single.cfg.harness.impl is ProbeHarness
+    with pytest.raises(TypeError, match="AgentRuntime"):
+        ProbeHarness(config(tmp_path), object())
     with pytest.raises(ValueError, match="mapping"):
         ProbeHarness.validateConfig([])
     assert ProbeHarness.configSchema() == ()
 
 
 def test_run_requires_a_loaded_context_and_matching_types(tmp_path):
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
     with pytest.raises(RuntimeError, match="loaded context"):
         instance._runLocked({}, None, (), None)
     with pytest.raises(TypeError, match="AgentContext"):
@@ -158,14 +161,14 @@ def test_run_requires_a_loaded_context_and_matching_types(tmp_path):
 
 
 def test_unsupported_and_precancelled_runs_never_open_a_scope(tmp_path):
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
     instance.features = ()
     instance._runInContext(context(tmp_path, "Context"))
     assert instance.status == "unsupported" and instance.roots == []
     assert "alwaysOn" in instance.error
     assert not (tmp_path / "tmp").exists()
 
-    cancelled = ProbeHarness(config(tmp_path))
+    cancelled = probe(tmp_path)
     signal = Event()
     signal.set()
     cancelledContext = context(tmp_path)
@@ -184,7 +187,7 @@ def test_unsupported_and_precancelled_runs_never_open_a_scope(tmp_path):
 def test_running_rejects_second_run_until_cancelled(
     tmp_path, external,
 ):
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
     loaded = context(tmp_path, "Context")
     ready, signal = Event(), Event()
     errors = []
@@ -232,7 +235,7 @@ def test_running_rejects_second_run_until_cancelled(
 def test_native_exceptions_use_the_shared_exit_path(
     tmp_path, error, status, message,
 ):
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
 
     def action(harness):
         raise error
@@ -244,13 +247,13 @@ def test_native_exceptions_use_the_shared_exit_path(
 
 
 def test_keyboard_interrupt_cancels_while_system_exit_is_not_swallowed(tmp_path):
-    interrupted = ProbeHarness(config(tmp_path))
+    interrupted = probe(tmp_path)
     interrupted.action = lambda harness: (_ for _ in ()).throw(KeyboardInterrupt())
     interrupted._runInContext(context(tmp_path))
     assert interrupted.status == "cancelled"
     assert not interrupted.roots[0].exists()
 
-    exited = ProbeHarness(config(tmp_path))
+    exited = probe(tmp_path)
     exited.action = lambda harness: (_ for _ in ()).throw(SystemExit("stop"))
     with pytest.raises(SystemExit, match="stop"):
         exited._runInContext(context(tmp_path))
@@ -260,7 +263,7 @@ def test_keyboard_interrupt_cancels_while_system_exit_is_not_swallowed(tmp_path)
 def test_artifact_preservation_failure_is_reported_without_host_leak(tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("secret")
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
     instance.action = lambda harness: setattr(
         harness, "_artifacts", {"secret": outside},
     )
@@ -273,7 +276,7 @@ def test_artifact_preservation_failure_is_reported_without_host_leak(tmp_path):
 
 
 def test_observer_failure_stops_execution_and_reclaims_the_scope(tmp_path):
-    instance = ProbeHarness(config(tmp_path))
+    instance = probe(tmp_path)
 
     def observer(kind, value):
         raise ValueError("observer failed")

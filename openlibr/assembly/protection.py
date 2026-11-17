@@ -17,13 +17,14 @@ class ProtectedResources:
     def __init__(
         self, *, configFile: Path, statePath: Path | None,
         logsPath: Path | None, artifactPath: Path | None,
-        agentConfig: AgentConfig,
+        agentConfig: AgentConfig, agentDirectory: Path,
     ) -> None:
         self._configFile = Path(configFile)
         self._statePath = statePath
         self._logsPath = logsPath
         self._artifactPath = artifactPath
         self._agentConfig = agentConfig
+        self._agentDirectory = Path(agentDirectory)
 
     def roots(self, libraryRoot: Path) -> tuple[Path, ...]:
         config = self._agentConfig
@@ -32,18 +33,15 @@ class ProtectedResources:
             raise ValueError(
                 "Agent configuration must contain one harness implementation"
             )
-        environment = {**config.environment, **group.environment}
         roots = [
             libraryRoot,
             self._configFile,
             self._statePath,
             self._logsPath,
             self._artifactPath,
-            config.paths.adapter,
+            self._agentDirectory,
         ]
-        roots.extend(group.impl.protectedPaths(
-            group, environment=environment,
-        ))
+        roots.extend(group.impl.protectedPaths(group))
         unique = []
         for root in roots:
             if root is None:
@@ -60,7 +58,7 @@ class WorkflowPolicyAssembler:
     def __init__(
         self, *, configFile: Path, statePath: Path | None,
         logsPath: Path | None, artifactPath: Path | None,
-        agentConfig: AgentConfig,
+        agentConfig: AgentConfig, agentDirectory: Path,
     ) -> None:
         self._agentConfig = agentConfig
         self._protected = ProtectedResources(
@@ -69,11 +67,12 @@ class WorkflowPolicyAssembler:
             logsPath=logsPath,
             artifactPath=artifactPath,
             agentConfig=agentConfig,
+            agentDirectory=agentDirectory,
         )
         self._client = ClientResources()
 
     def assemble(self, target: WorkflowTarget) -> EnvironmentPolicy:
-        policy = self._agentConfig.exec
+        policy = EnvironmentPolicy()
         writablePaths = policy.writable_paths
         if target.taskDirectory is not None:
             writablePaths = (*writablePaths, target.taskDirectory)

@@ -8,12 +8,7 @@ import pytest
 
 from openlibr import Config
 from openlibr import pipeline
-from openlibr.agent import (
-    AgentConfig,
-    EnvironmentPolicy,
-    HarnessConfig,
-    PathConfig,
-)
+from openlibr.agent import AgentConfig, HarnessConfig
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.assembly.protection import WorkflowPolicyAssembler
 from openlibr.assembly.target import WorkflowTarget
@@ -26,19 +21,14 @@ def test_workflow_policy_declares_python_libraries_and_packages_only(tmp_path):
     config = Config.load(tmp_path / "config.json")
     config.update({"paths": {"library": "library"}})
     directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    AgentConfig(
-        PathConfig(tmp_path, directory),
-        harness=HarnessConfig(OpenCodeHarness, {}),
-        exec=EnvironmentPolicy(mode="sandbox", inherit_home=False),
-    ).saveTo(directory)
+    AgentConfig(HarnessConfig(OpenCodeHarness)).saveTo(directory)
     policy = WorkflowPolicyAssembler(
         configFile=config.configFile,
         statePath=config.getPath("state"),
         logsPath=config.getPath("logs"),
         artifactPath=config.getPath("artifacts"),
-        agentConfig=AgentConfig.loadFrom(
-            directory, implementations={OpenCodeHarness.name: OpenCodeHarness},
-        ),
+        agentConfig=AgentConfig.loadFrom(directory, impl=OpenCodeHarness),
+        agentDirectory=directory,
     ).assemble(
         WorkflowTarget(
             libraryRoot=config.getPath("library"), materialPaths=(),

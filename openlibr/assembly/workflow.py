@@ -18,7 +18,8 @@ class WorkflowAssembly:
     """Own the explicit OpenLibr values of one workflow invocation."""
 
     def __init__(
-        self, config: Config, agentConfig: AgentConfig,
+        self, config: Config, agentConfig: AgentConfig, *,
+        agentDirectory: str | Path | None = None,
     ) -> None:
         paths = {
             name: (
@@ -36,6 +37,7 @@ class WorkflowAssembly:
             logsPath=paths.get("logs"),
             artifactPath=paths.get("artifacts"),
             agentConfig=agentConfig,
+            agentDirectory=AgentConfig.adapterDirectory(agentDirectory),
         )
         self._isolation = WorkflowIsolation(resourcePaths=paths)
 

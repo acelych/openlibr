@@ -9,20 +9,20 @@ import pytest
 
 from openlibr.agent.exec import ProcessExecution
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.utils import AgentContext, ProviderConfig, ModelSpec
+from openlibr.agent.utils import AgentContext, ModelSpec
 
-from .support import completion, invoke, nativeConfig, toolCall
+from .support import completion, invoke, nativeHarness, nativeProvider, toolCall
 
 
 pytestmark = pytest.mark.integration
 
 
 def harnessFor(tmp_path, server, provider=None, **options):
-    return NativeHarness(nativeConfig(
+    return nativeHarness(
         tmp_path,
-        provider=provider or ProviderConfig(server.url + "/v1", provider="native"),
+        provider=provider or nativeProvider(server.url + "/v1"),
         **options,
-    ))
+    )
 
 
 def contextFor(tmp_path, *alwaysOn):
@@ -73,14 +73,13 @@ class BlockingTransportRunner(FakeTransportRunner):
 
 
 def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
-    harness = NativeHarness(nativeConfig(
+    harness = nativeHarness(
         tmp_path,
-        provider=ProviderConfig(
-            "http://127.0.0.1:9/v1/", "NATIVE_TEST_KEY", provider="native",
+        provider=nativeProvider(
+            "http://127.0.0.1:9/v1/", api_key="listing-secret",
         ),
-        environment={"NATIVE_TEST_KEY": "listing-secret"},
         requestTimeout=12.5,
-    ))
+    )
     runner = FakeTransportRunner(stdout={
         "ok": True,
         "body": {"data": [
@@ -112,7 +111,7 @@ def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
 
 @pytest.mark.parametrize("identifier", ["", "   ", 5, None])
 def test_list_models_rejects_invalid_model_ids(tmp_path, identifier):
-    harness = NativeHarness(nativeConfig(tmp_path))
+    harness = nativeHarness(tmp_path)
     harness._runner = FakeTransportRunner(stdout={
         "ok": True, "body": {"data": [{"id": "ok"}, {"id": identifier}]},
     })
@@ -122,7 +121,7 @@ def test_list_models_rejects_invalid_model_ids(tmp_path, identifier):
 
 
 def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
-    harness = NativeHarness(nativeConfig(tmp_path))
+    harness = nativeHarness(tmp_path)
     started, release = Event(), Event()
     harness._runner = BlockingTransportRunner(
         started, release,
@@ -155,11 +154,11 @@ def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
 
 
 def test_list_models_uses_static_environment_without_run_state(tmp_path):
-    harness = NativeHarness(nativeConfig(
+    harness = nativeHarness(
         tmp_path,
-        provider=ProviderConfig("http://127.0.0.1:9/v1", provider="native"),
+        provider=nativeProvider("http://127.0.0.1:9/v1"),
         environment={"STATIC": "value"},
-    ))
+    )
     harness._variables = {"RUN_ONLY": "value"}
     runner = FakeTransportRunner()
     harness._runner = runner
@@ -170,23 +169,6 @@ def test_list_models_uses_static_environment_without_run_state(tmp_path):
     assert call["cancellation"] is None
     assert call["environment"].get("STATIC") == "value"
     assert "RUN_ONLY" not in call["environment"]
-
-
-def test_list_models_requires_the_declared_api_key(tmp_path):
-    harness = NativeHarness(nativeConfig(
-        tmp_path,
-        provider=ProviderConfig(
-            "http://127.0.0.1:1/v1", "NATIVE_MISSING_KEY", provider="native",
-        ),
-    ))
-    runner = FakeTransportRunner()
-    harness._runner = runner
-
-    with pytest.raises(
-        RuntimeError, match="Missing API key environment variable",
-    ):
-        harness.listModels()
-    assert runner.calls == []
 
 
 @pytest.mark.parametrize(
@@ -201,7 +183,7 @@ def test_list_models_requires_the_declared_api_key(tmp_path):
     ],
 )
 def test_list_models_reports_invalid_results(tmp_path, stdout, message):
-    harness = NativeHarness(nativeConfig(tmp_path))
+    harness = nativeHarness(tmp_path)
     harness._runner = FakeTransportRunner(stdout=stdout)
 
     with pytest.raises(RuntimeError, match=message):
@@ -209,14 +191,14 @@ def test_list_models_reports_invalid_results(tmp_path, stdout, message):
 
 
 def test_list_models_reports_worker_failure_and_timeout(tmp_path):
-    failed = NativeHarness(nativeConfig(tmp_path))
+    failed = nativeHarness(tmp_path)
     failed._runner = FakeTransportRunner(
         response=ProcessExecution("failed", None, error="worker blew up"),
     )
     with pytest.raises(RuntimeError, match="worker blew up"):
         failed.listModels()
 
-    timedOut = NativeHarness(nativeConfig(tmp_path, requestTimeout=2.5))
+    timedOut = nativeHarness(tmp_path, requestTimeout=2.5)
     timedOut._runner = FakeTransportRunner(
         response=ProcessExecution("timed_out", None),
     )
@@ -231,42 +213,6 @@ def assistantCall(identifier="call-1", name="run_command", arguments=None):
     )
 
 
-def customExecutable(tmp_path):
-    path = tmp_path / "custom-python"
-    path.write_text(
-        "#!/bin/sh\n"
-        "printf '%s\\n' '{\"stdlib\":null,\"platstdlib\":null,"
-        "\"LIBDIR\":null,\"LDLIBRARY\":null,\"INSTSONAME\":null,"
-        "\"LIBRARY\":null,\"PY3LIBRARY\":null}'\n",
-        encoding="utf-8",
-    )
-    path.chmod(0o755)
-    return path
-
-
-def test_custom_executable_is_used_for_models_and_chat_transport(tmp_path):
-    executable = customExecutable(tmp_path)
-    harness = NativeHarness(nativeConfig(
-        tmp_path,
-        provider=ProviderConfig("http://127.0.0.1:9/v1", provider="native"),
-        executable=str(executable),
-    ))
-    expected = [str(executable), "-I", str(NativeHarness.transportPath())]
-
-    models = FakeTransportRunner(stdout={"ok": True, "body": {"data": []}})
-    harness._runner = models
-    assert harness.listModels() == []
-    assert models.calls[0]["command"] == expected
-
-    chat = FakeTransportRunner(
-        stdout={"ok": True, "body": completion("done")},
-    )
-    harness._runner = chat
-    invoke(harness, contextFor(tmp_path), "task")
-    assert harness.succeeded and harness.text == "done"
-    assert chat.calls[0]["command"] == expected
-
-
 @pytest.mark.parametrize(
     "reasoning,expected",
     [(None, None), ("high", "high"), ("minimal", "minimal")],
@@ -278,11 +224,10 @@ def test_reasoning_is_sent_as_reasoning_effort(
         return 200, completion("ok")
 
     server = modelServer(respond)
-    config = nativeConfig(
-        tmp_path, provider=ProviderConfig(server.url + "/v1", provider="native"),
+    harness = nativeHarness(
+        tmp_path, provider=nativeProvider(server.url + "/v1"),
         model=ModelSpec("native", "test/model", reasoning),
     )
-    harness = NativeHarness(config)
     invoke(harness, contextFor(tmp_path), "task")
 
     assert harness.succeeded
@@ -624,28 +569,17 @@ def test_observer_failure_stops_further_model_work(tmp_path, modelServer):
     assert history[-1].content == "real answer"
 
 
-def test_network_failure_and_missing_api_key_are_reported(tmp_path, modelServer):
+def test_network_failure_is_reported(tmp_path, modelServer):
     def respond(body, server):
         return 200, completion("must not arrive")
 
     server = modelServer(respond)
-    harness = NativeHarness(nativeConfig(
-        tmp_path, provider=ProviderConfig("http://127.0.0.1:1", provider="native"),
-    ))
+    harness = nativeHarness(
+        tmp_path, provider=nativeProvider("http://127.0.0.1:1"),
+    )
     invoke(harness, contextFor(tmp_path), "task")
     assert harness.status == "failed"
     assert "Model HTTP request failed" in harness.error
-    assert server.requests == []
-
-    missing = harnessFor(
-        tmp_path, server,
-        provider=ProviderConfig(
-            server.url + "/v1", "NATIVE_TEST_KEY", provider="native",
-        ),
-    )
-    invoke(missing, contextFor(tmp_path), "task")
-    assert missing.status == "failed"
-    assert "Missing API key environment variable" in missing.error
     assert server.requests == []
 
 
@@ -656,13 +590,10 @@ def test_api_key_from_configuration_is_sent_without_entering_worker_env(
         return 200, completion("ok")
 
     server = modelServer(respond)
-    harness = NativeHarness(nativeConfig(
+    harness = nativeHarness(
         tmp_path,
-        provider=ProviderConfig(
-            server.url + "/v1", "NATIVE_TEST_KEY", provider="native",
-        ),
-        environment={"NATIVE_TEST_KEY": "run-secret"},
-    ))
+        provider=nativeProvider(server.url + "/v1", api_key="run-secret"),
+    )
     invoke(harness, contextFor(tmp_path), "task")
     assert harness.succeeded
     assert server.requests[0]["headers"]["Authorization"] == (
@@ -671,9 +602,7 @@ def test_api_key_from_configuration_is_sent_without_entering_worker_env(
 
 
 def test_capabilities_match_native_features(tmp_path):
-    harness = NativeHarness(nativeConfig(
-        tmp_path, allowedTools=["run_command"],
-    ))
+    harness = nativeHarness(tmp_path, allowedTools=["run_command"])
     for feature in (
         "alwaysOn", "nativeTools", "cancellation", "streaming",
         "scopedEnvironment", "loopback",

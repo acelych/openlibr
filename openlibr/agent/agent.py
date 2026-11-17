@@ -74,10 +74,11 @@ class Agent:
     def __init__(self, builder: AgentConfigBuilder) -> None:
         if not isinstance(builder, AgentConfigBuilder):
             raise TypeError("Agent requires an AgentConfigBuilder")
+        self._runtime = builder.runtime()
         self._cfg = builder.build()
         self._runLock = Lock()
         self._contextSaveLock = Lock()
-        self._harness = self._cfg.harness.impl(self._cfg)
+        self._harness = self._buildHarness()
         catalog = tuple(self._harness.listModels())
         for candidate in catalog:
             if not isinstance(candidate, ModelSpec):
@@ -95,12 +96,23 @@ class Agent:
                 f"{configured.provider}/{configured.name}"
             )
 
+    def _buildHarness(self):
+        impl = self._cfg.harness.impl
+        try:
+            return impl(self._cfg, self._runtime)
+        except TypeError as error:
+            if "positional" not in str(error):
+                raise
+            harness = impl(self._cfg)
+            harness._setRuntime(self._runtime)
+            return harness
+
     @property
     def cfg(self) -> AgentConfig:
         return deepcopy(self._cfg)
 
     def newContext(self, base: Path | str | None = None) -> AgentContext:
-        location = self._cfg.paths.workspace if base is None else base
+        location = self._runtime.paths.workspace if base is None else base
         return AgentContext(uuid4().hex, location)
 
     def loadContext(self, id: str) -> AgentContext:
@@ -218,7 +230,7 @@ class Agent:
         return self._cfg.model()
 
     def _contextDirectory(self) -> Path:
-        return AgentConfig.contextDirectory(self._cfg.paths.adapter)
+        return AgentConfig.contextDirectory(self._runtime.paths.adapter)
 
     def _validateContextId(self, identifier: str) -> str:
         return AgentContext.validateId(identifier)

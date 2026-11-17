@@ -31,21 +31,21 @@ def test_unnamed_adapter_needs_no_catalog_or_implicit_default(tmp_path):
     builder = AgentConfigBuilder().harness(UnnamedHarness).paths.workspace(tmp_path)
     agent = Agent(builder)
     assert agent.cfg.harness.impl is UnnamedHarness
-    assert agent.cfg.harness.options == {}
+    assert agent._runtime.paths.workspace == tmp_path
 
 
 def test_prepare_copies_values_without_reconstructing_a_builder_subclass():
     class CustomBuilder(AgentConfigBuilder):
-        def __init__(self, *, instruction):
+        def __init__(self, *, environment):
             super().__init__()
             self.harness(EchoHarness)
-            self.harness.options["instruction"] = instruction
+            self.environment.set("SETUP", environment)
 
-    builder = CustomBuilder(instruction="keep this setup")
+    builder = CustomBuilder(environment="keep this setup")
     prepared = Harness.prepare(builder)
     assert prepared.harness.impl is EchoHarness
-    assert prepared.harness.options == {"instruction": "keep this setup"}
-    assert builder.harness.options == {"instruction": "keep this setup"}
+    assert builder.build().harness.impl is EchoHarness
+    assert builder.environment() == {"SETUP": "keep this setup"}
 
 
 class EchoHarness(Harness):
@@ -54,7 +54,7 @@ class EchoHarness(Harness):
     features = ("alwaysOn", "cancellation", "streaming")
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return []
@@ -91,12 +91,13 @@ def test_harness_binds_an_explicit_type_without_a_catalog():
 
 def test_base_configure_is_a_noop():
     builder = AgentConfig.builder().harness(EchoHarness)
-    builder.harness.options["keep"] = "value"
-    before = builder.build().harness.options
+    before = builder.build()
 
     assert EchoHarness._configure(builder) is None
 
-    assert builder.build().harness.options == before
+    after = builder.build()
+    assert after.harness.impl is before.harness.impl
+    assert after.provider_config == before.provider_config
 
 
 class PrepareHarness(Harness):
@@ -111,10 +112,9 @@ class PrepareHarness(Harness):
         cls.observations.append(
             (dict(environment or {}), paths, configDirectory, settings)
         )
-        rootBuilder.harness.options.setdefault("configured", True)
 
     def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements(workDirectory=self._cfg.paths.workspace)
+        return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return []
@@ -137,7 +137,6 @@ def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
         .harness(PrepareHarness)
     )
     builder.environment.update({"ROOT": "1"})
-    builder.harness.environment.update({"SCOPED": "2"})
     settings = {"setting": True}
 
     config = Harness.prepare(
@@ -148,16 +147,15 @@ def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
     )
 
     assert config.harness.impl is PrepareHarness
-    assert config.harness.options["configured"] is True
     assert PrepareHarness.observations == [
         (
-            {"ROOT": "1", "SCOPED": "2"},
+            {"ROOT": "1"},
             {"named": "value"},
             tmp_path,
             settings,
         ),
     ]
-    assert builder.build().harness.options == {}
+    assert builder.environment() == {"ROOT": "1"}
 
 
 def test_harness_exposes_no_public_run_entry():
@@ -331,13 +329,24 @@ def test_serializer_uses_none_content_for_tool_call_only_assistant(tmp_path):
 
 
 def test_token_usage_model_listing_and_exec_config(tmp_path):
-    config = makeConfig(tmp_path)
-    harness = EchoHarness(config)
+    builder = (
+        AgentConfig.builder()
+        .paths.workspace(tmp_path)
+        .paths.adapter(tmp_path / "adapter")
+        .exec.mode("host")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness(EchoHarness)
+    )
+    runtime = builder.runtime()
+    config = builder.build()
+    harness = EchoHarness(config, runtime)
 
     assert harness.tokenUsage(makeContext(tmp_path), "tokens") is None
     assert harness.listModels() == []
     assert Harness.listModels.__isabstractmethod__
     assert harness.cfg is config
-    assert harness._execution.cfg is config
-    assert harness._execution.cfg.exec is config.exec
-    assert harness._execution.cfg.exec.temp_root == (tmp_path / "runs")
+    assert harness.runtime is runtime
+    assert harness._execution.runtime is runtime
+    assert harness._execution.runtime.exec is runtime.exec
+    assert harness._execution.runtime.exec.temp_root == (tmp_path / "runs")

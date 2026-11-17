@@ -4,9 +4,9 @@ import sys
 
 import pytest
 
-from openlibr.agent.utils import ProviderConfig
-
-from .support import completion, hostPolicy, nativeAgent, toolCall
+from .support import (
+    completion, hostPolicy, nativeAgent, nativeProvider, toolCall,
+)
 
 
 pytestmark = pytest.mark.integration
@@ -15,7 +15,7 @@ pytestmark = pytest.mark.integration
 def agentFor(tmp_path, server, provider=None, **options):
     return nativeAgent(
         tmp_path,
-        provider=provider or ProviderConfig(server.url, provider="native"),
+        provider=provider or nativeProvider(server.url),
         policy=hostPolicy(tmp_path),
         **options,
     )
@@ -59,7 +59,7 @@ def test_agent_runs_a_tool_in_the_workspace_then_returns_final_text(
     assert [tool["function"]["name"] for tool in first["body"]["tools"]] == [
         "run_command",
     ]
-    assert "Authorization" not in first["headers"]
+    assert first["headers"]["Authorization"] == "Bearer test-key"
     toolMessage = next(
         message for message in second["body"]["messages"]
         if message["role"] == "tool"
@@ -128,11 +128,8 @@ def test_http_error_body_and_authorization_do_not_leak(tmp_path, modelServer):
     server = modelServer(respond)
     agent = nativeAgent(
         tmp_path,
-        provider=ProviderConfig(
-            server.url, "NATIVE_TEST_KEY", provider="native",
-        ),
+        provider=nativeProvider(server.url, api_key="sk-super-secret"),
         policy=hostPolicy(tmp_path),
-        environment={"NATIVE_TEST_KEY": "sk-super-secret"},
         requestTimeout=10,
     )
     result = agent.run(agent.newContext(), "task")

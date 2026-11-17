@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
@@ -29,98 +28,17 @@ class OpenCodeHarness(Harness):
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
         "streaming", "scopedEnvironment",
     )
-    _options = (
-        "database", "permissions", "agent", "promptMode", "alwaysOnFile",
-    )
-    _actions = frozenset({"allow", "deny", "ask"})
-
-    @classmethod
-    def configSchema(cls) -> tuple[str, ...]:
-        return cls._options
-
-    @classmethod
-    def validateConfig(cls, options) -> None:
-        super().validateConfig(options)
-        unknown = set(options) - set(cls._options)
-        if unknown:
-            raise ValueError(f"Unknown opencode option: {sorted(unknown)[0]}")
-        promptMode = options.get("promptMode", "append")
-        if promptMode not in {"append", "replace"}:
-            raise ValueError("promptMode must be 'append' or 'replace'")
-        agent = options.get("agent", "build")
-        if agent is not None and (
-            not isinstance(agent, str) or not agent
-        ):
-            raise ValueError("agent must be a nonempty string or null")
-        if promptMode == "replace" and agent is None:
-            raise ValueError("replace requires an explicit native agent name")
-        for name in ("database", "alwaysOnFile"):
-            cls._pathValue(options.get(name), name)
-        permissions = options.get("permissions")
-        if permissions is not None:
-            if isinstance(permissions, str):
-                if permissions not in cls._actions:
-                    raise ValueError(
-                        "permissions must be allow, deny, ask, or a native "
-                        "permission object"
-                    )
-            elif isinstance(permissions, dict):
-                for name, rule in permissions.items():
-                    values = rule.values() if isinstance(rule, dict) else [rule]
-                    if not isinstance(name, str) or any(
-                        not isinstance(value, str)
-                        or value not in cls._actions
-                        for value in values
-                    ):
-                        raise ValueError("Invalid native permission rule")
-            else:
-                raise ValueError(
-                    "permissions must use OpenCode V1 permission syntax"
-                )
-
     @classmethod
     def _validateFixedConfig(cls, cfg) -> None:
-        provider = cfg.harness.provider
-        if provider is None:
-            return
-        if not provider.provider:
-            raise ValueError(
-                "OpenCode provider configuration requires a provider id"
-            )
+        providers = cfg.provider_config.providers
         model = cfg.model()
-        if model is not None and model.provider != provider.provider:
+        if model is None or not providers:
+            return
+        if model.provider not in providers:
             raise ValueError(
                 "Configured provider does not match the model provider: "
-                f"expected {provider.provider}, found {model.provider}"
+                f"expected one of {sorted(providers)}, found {model.provider}"
             )
-
-    @classmethod
-    def validateConfigFile(cls, configFile: Path | None, options) -> None:
-        if configFile is not None and not configFile.is_file():
-            raise FileNotFoundError(configFile)
-
-    @classmethod
-    def validateExecutable(cls, value: str) -> str:
-        if os.sep in value or (os.altsep is not None and os.altsep in value):
-            candidate = Path(value).expanduser()
-            if not candidate.is_file():
-                raise FileNotFoundError(value)
-            if not os.access(candidate, os.X_OK):
-                raise PermissionError(value)
-            return str(candidate)
-        if shutil.which(value) is None:
-            raise FileNotFoundError(value)
-        return value
-
-    @staticmethod
-    def _pathValue(value: object, name: str) -> Path | None:
-        if value is None:
-            return None
-        if not isinstance(value, (str, Path)) or not str(value):
-            raise ValueError(
-                f"{name} must be a nonempty path string, Path, or null"
-            )
-        return Path(value).expanduser().resolve()
 
     @classmethod
     def parseModel(cls, value: object) -> ModelSpec:
@@ -130,107 +48,15 @@ class OpenCodeHarness(Harness):
 
     @classmethod
     def default(cls, cfg: "AgentConfigBuilder") -> None:
-        options = cfg.harness.options
-        options.setdefault("agent", "build")
-        options.setdefault("promptMode", "append")
-        if cfg.harness.executable() is None:
-            cfg.harness.executable("opencode")
-
-    @classmethod
-    def _configure(
-        cls, rootBuilder: "AgentConfigBuilder", *,
-        environment=None, paths=None, configDirectory=None, settings=None,
-    ) -> None:
-        builder = rootBuilder.harness
-        inheritHome = (
-            rootBuilder.exec.mode() == "host"
-            and rootBuilder.exec.inherit_home()
-        )
-        values = dict(os.environ) if inheritHome else {}
-        values.update(environment or {})
-        declared = dict(paths or {})
-        if settings is not None:
-            for name in ("database", "alwaysOnFile"):
-                if name in settings:
-                    raise ValueError(
-                        f"opencode {name} must use paths mapping"
-                    )
-        configFile = cls._anchoredPath(
-            declared.get("opencodeConfig"), configDirectory,
-        )
-        database = cls._anchoredPath(
-            declared.get("opencodeDatabase"), configDirectory,
-        )
-        alwaysOn = cls._anchoredPath(
-            declared.get("opencodeAlwaysOn"), configDirectory,
-        )
-
-        override = values.get("OPENCODE_CONFIG")
-        if "OPENCODE_CONFIG" in values:
-            nativeConfig = (
-                cls._anchoredPath(override, configDirectory) if override else None
-            )
-        elif "opencodeConfig" in declared:
-            nativeConfig = configFile
-            if nativeConfig is None and builder.config_file() is None:
-                # Preserve an explicit "no file" decision in the prepared
-                # product environment, including across toBuilder()/prepare.
-                builder.environment.set("OPENCODE_CONFIG", "")
-        elif inheritHome:
-            base = Path(
-                values.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-            ) / "opencode"
-            existing = [
-                path for path in (base / "opencode.json", base / "opencode.jsonc")
-                if path.is_file()
-            ]
-            nativeConfig = (
-                existing[0].expanduser().resolve() if len(existing) == 1 else None
-            )
-        else:
-            nativeConfig = None
-        if builder.config_file() is None and nativeConfig is not None:
-            builder.config_file(str(nativeConfig))
-
-        override = values.get("OPENCODE_DB", "")
-        if override:
-            database = None if override == ":memory:" else (
-                cls._anchoredPath(override, configDirectory)
-            )
-        elif "opencodeDatabase" not in declared and inheritHome:
-            candidate = Path(
-                values.get("XDG_DATA_HOME")
-                or Path.home() / ".local" / "share"
-            ) / "opencode" / "opencode.db"
-            database = candidate.expanduser().resolve() if candidate.is_file() else None
-        if database is not None:
-            builder.options.setdefault("database", str(database))
-        elif "opencodeDatabase" in declared:
-            builder.options.setdefault("database", None)
-        if "opencodeAlwaysOn" in declared:
-            builder.options.setdefault(
-                "alwaysOnFile", None if alwaysOn is None else str(alwaysOn),
-            )
-
-    @classmethod
-    def pathSettings(cls) -> tuple[str, ...]:
-        return ("opencodeConfig", "opencodeDatabase", "opencodeAlwaysOn")
-
-    @classmethod
-    def configPathSettings(cls) -> tuple[str, ...]:
-        return ("opencodeConfig",)
+        return None
 
     @classmethod
     def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
         paths: list[Path] = []
-        if cfg.config_file is not None:
-            paths.append(cfg.config_file)
-        for name in ("database", "alwaysOnFile"):
-            value = cfg.options.get(name)
-            if isinstance(value, str) and value:
-                paths.append(Path(value).expanduser().resolve())
         values = dict(os.environ if environment is None else environment)
-        values.update(cfg.environment)
+        configFile = values.get("OPENCODE_CONFIG")
+        if configFile:
+            paths.append(Path(configFile).expanduser().resolve())
         configHome = Path(
             values.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         ).expanduser().resolve()
@@ -247,49 +73,31 @@ class OpenCodeHarness(Harness):
                 unique.append(path)
         return tuple(unique)
 
-    @staticmethod
-    def _anchoredPath(value, configDirectory):
-        if value is None:
-            return None
-        path = Path(value).expanduser()
-        if not path.is_absolute() and configDirectory is not None:
-            path = Path(configDirectory) / path
-        return path.resolve() if configDirectory is not None else path
-
-    def __init__(self, config) -> None:
-        super().__init__(config)
-        options = config.harness.options
-        group = config.harness
-        self._executable = self._configuredExecutable(config) or "opencode"
-        self._configFile = group.config_file
-        self._provider = group.provider
-        self._permissions = options.get("permissions")
-        self._agent = options.get("agent", "build")
-        self._promptMode = options.get("promptMode", "append")
+    def __init__(self, config, runtime=None) -> None:
+        values = {} if runtime is None else runtime.environment
+        configFile = values.get("OPENCODE_CONFIG")
+        self._configFile = (
+            None if not configFile
+            else Path(configFile).expanduser().resolve()
+        )
+        self._executable = "opencode"
+        self._permissions = None
+        self._agent = "build"
+        self._promptMode = "append"
+        super().__init__(config, runtime)
 
     def _requirements(self) -> EnvironmentRequirements:
-        options = self._cfg.harness.options
-        group = self._cfg.harness
-        executable = self._configuredExecutable(self._cfg) or "opencode"
-        configFile = group.config_file
-        database = self._pathValue(options.get("database"), "database")
-        alwaysOnFile = self._pathValue(
-            options.get("alwaysOnFile"), "alwaysOnFile",
-        )
+        values = self._environment()
         state: dict[str, Path] = {}
-        if database is not None:
-            state["database"] = database
-        if (
-            alwaysOnFile is not None
-            and options.get("promptMode", "append") == "append"
-        ):
-            state["alwaysOn"] = alwaysOnFile
+        database = values.get("OPENCODE_DB")
+        if database and database != ":memory:":
+            state["database"] = Path(database).expanduser().resolve()
         return EnvironmentRequirements(
-            workDirectory=self._cfg.paths.workspace,
-            executable=executable,
-            readOnlyPaths=(configFile,) if configFile is not None else (),
+            workDirectory=self._runtime.paths.workspace,
+            executable="opencode",
+            readOnlyPaths=(self._configFile,) if self._configFile is not None else (),
             statePaths=state,
-            environment=self._environment(),
+            environment=values,
         )
 
     def listModels(self) -> list[ModelSpec]:
@@ -303,28 +111,30 @@ class OpenCodeHarness(Harness):
     def _applyProviderConfig(
         self, overlay: dict, environment: dict, model: ModelSpec | None,
     ) -> None:
-        if self._provider is None:
+        providers = self._cfg.provider_config.providers
+        if not providers:
             return
         if model is None:
             raise ValueError(
                 "OpenCode provider configuration requires a model with provider/name"
             )
-        provider = self._provider.provider
-        if model.provider != provider:
+        provider = model.provider
+        entry = self._cfg.provider_config.get(provider)
+        if entry is None:
             raise ValueError(
                 "Configured provider does not match the model provider: "
-                f"expected {provider}, found {model.provider}"
+                f"expected one of {sorted(providers)}, found {provider}"
             )
-        providers = overlay.get("provider")
-        if providers is None:
-            providers = {}
-            overlay["provider"] = providers
-        if not isinstance(providers, dict):
+        configured = overlay.get("provider")
+        if configured is None:
+            configured = {}
+            overlay["provider"] = configured
+        if not isinstance(configured, dict):
             raise ValueError("provider must be a native config object")
-        providerConfig = providers.get(provider)
+        providerConfig = configured.get(provider)
         if providerConfig is None:
             providerConfig = {}
-            providers[provider] = providerConfig
+            configured[provider] = providerConfig
         if not isinstance(providerConfig, dict):
             raise ValueError(
                 f"provider.{provider} must be a native config object"
@@ -337,16 +147,8 @@ class OpenCodeHarness(Harness):
             raise ValueError(
                 f"provider.{provider}.options must be a native config object"
             )
-        providerOptions["baseURL"] = self._provider.base_url
-        if self._provider.api_key_env is not None:
-            apiKey = environment.get(self._provider.api_key_env)
-            if not apiKey:
-                raise RuntimeError(
-                    "Missing API key environment variable: "
-                    f"{self._provider.api_key_env}"
-                )
-            providerOptions["apiKey"] = apiKey
-            environment.pop(self._provider.api_key_env, None)
+        providerOptions["baseURL"] = entry.gateway
+        providerOptions["apiKey"] = entry.api_key
 
     def _listModels(self) -> list[ModelSpec]:
         with self._execution.open() as scope:
@@ -355,7 +157,7 @@ class OpenCodeHarness(Harness):
             if self._configFile is not None:
                 environment["OPENCODE_CONFIG"] = str(self._configFile)
             model = self._cfg.model()
-            if self._provider is not None and model is not None:
+            if self._cfg.provider_config.providers and model is not None:
                 overlay = json.loads(
                     environment.get("OPENCODE_CONFIG_CONTENT") or "{}"
                 )
@@ -420,14 +222,14 @@ class OpenCodeHarness(Harness):
     def _executeNative(self) -> None:
         context = self._context
         scope = self._runEnvironment
-        workspace = self._cfg.paths.workspace
+        workspace = self._runtime.paths.workspace
         model = self._cfg.model()
-        if self._provider is not None and model is None:
+        if self._cfg.provider_config.providers and model is None:
             raise ValueError(
                 "OpenCode provider configuration requires a model with provider/name"
             )
         if (
-            self._cfg.exec.mode == "sandbox" and model is None
+            self._runtime.exec.mode == "sandbox" and model is None
             and self._configFile is None
         ):
             raise ValueError(
@@ -492,7 +294,7 @@ class OpenCodeHarness(Harness):
                 command.extend(["--variant", model.reasoning])
         session = context.productSessionID
         if session is not None:
-            if not self._cfg.exec.persist_sessions:
+            if not self._runtime.exec.persist_sessions:
                 raise ValueError(
                     "OpenCode session recovery is disabled for this invocation"
                 )
