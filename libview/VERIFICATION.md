@@ -87,15 +87,23 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 
 ## 设置页所有权分区与结构化表单重构（2026-11-01 补充）
 
-本轮最终范围同时包含 LibView 前端设置页和 LibView 管理后端；不改 OpenLibr 配置存储格式、管理 API 路径、认证方式或三份 JSONL 约定。
+本轮最终范围同时包含 LibView 前端设置页和 LibView 管理后端；不改变三份 JSONL 约定。**下列“后端能力调整”和浏览器断言记录的是当时实现。后续配置所有权调整已把 harness 移到 OpenLibr 配置，并移除 Agent 文档中的 harness、`schemaVersion`、paths、environment、exec、config_file、executable 与 options；这些历史断言不再表示现行行为。**
 
-后端能力调整：
+现行配置所有权：
 
-- `SettingsView.library` 增加 `writable: boolean` 和 `blockedReason: string|null`。顶层 `settings.writable`／`blockedReason` 只描述配置文件可写性与运行锁、未处理 checkpoint、配置目录权限等全局阻止；`library.writable`／`blockedReason` 描述知识库操作能力。坏库、库外条目、symlink 或未配置库路径不再阻止模型、执行环境、环境变量和应用路径修复的保存。
-- harness 写入校验按选中 Harness 子类的 `configSchema` 可编辑选项过滤：`database`、`alwaysOnFile`、`workDirectory`、`environment` 因已有独立 paths／environment 映射，不通过 `harnesses.<name>` 写入；未注册选项返回 400。`agent`／`promptMode`／`permissions` 仍作为已有底层值保留，但普通表单不再提交。
-- 仅当 patch 触及 `paths.library` 或 `paths.opencodeConfig` 时执行库路径校验。`paths.library=null` 时仍可保存 harness model、logging、environment 等通用设置；显式删除已有库路径返回 422；修复库路径不要求旧库是专用目录或非 symlink，库初始化／重置仍严格校验。
+- OpenLibr `~/.config/openlibr/config.json` 保存 `harness`、`model`、`paths`、`logging`；`harness` 是 adapter 产品名。
+- Agent `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`；不保存 harness、`schemaVersion`、paths、environment、exec、config_file、executable、options、headers 或 api_key_env。
+- `AgentConfig` 仍在内存持有 harness，由 OpenLibr 选中的 `impl` 注入；`HarnessProducts` 位于 `openlibr.agent.harness`，`openlibr.assembly.harness` 只再导出。
+- Agent 页编辑 provider/model；OpenLibr 设置页选择 harness 与默认 model；Agent create/update 请求不接受 harness。
+- `models.json` 是模型发现缓存，含来源 harness。
 
-前端页面把“Agent 执行系统”和“OpenLibr 应用”分成两个始终挂载、以 `hidden` 切换的 `tabpanel`，保留跨 tab 未提交输入；显式重读或保存成功后通过 epoch 重置局部表单状态。静态检查复用同一次 `checksQuery`：`path.library`／`path.logs`／`path.state` 归入应用区“应用资源检查”，执行系统区保留 Python、Git、harness、沙箱、原生配置和通用运行资源。
+后端能力调整（当时）：
+
+- `SettingsView.library` 增加 `writable: boolean` 和 `blockedReason: string|null`。顶层 `settings.writable`／`blockedReason` 只描述配置文件可写性与运行锁、未处理 checkpoint、配置目录权限等全局阻止；`library.writable`／`blockedReason` 描述知识库操作能力。坏库、库外条目、symlink 或未配置库路径不再阻止模型、业务路径和无关应用设置的保存。
+- 当时 harness 写入校验按选中 Harness 子类的 `configSchema` 可编辑选项过滤，`agent`／`promptMode`／`permissions` 作为已有底层值保留但普通表单不再提交。该 harness 写入路径已随后续所有权调整移除，现行 OpenLibr 设置只接受单值 `harness`、`model`、业务 `paths` 与 `logging`。
+- 当时仅当 patch 触及 `paths.library` 或 `paths.opencodeConfig` 时执行库路径校验，`paths.library=null` 时仍可保存 harness model、logging、environment 等通用设置。现行 OpenLibr 设置只保留业务 `paths`，`paths.opencodeConfig` 已移除；显式删除已有库路径仍返回 422，修复库路径不要求旧库是专用目录或非 symlink，库初始化／重置仍严格校验。
+
+前端页面（当时）把“Agent 执行系统”和“OpenLibr 应用”分成两个始终挂载、以 `hidden` 切换的 `tabpanel`，保留跨 tab 未提交输入；显式重读或保存成功后通过 epoch 重置局部表单状态。静态检查复用同一次 `checksQuery`：`path.library`／`path.logs`／`path.state` 归入应用区“应用资源检查”，执行系统区保留 Python、Git、harness、沙箱、原生配置和通用运行资源。后续所有权调整把 harness 选择移到 OpenLibr 设置页，Agent 区只维护 provider/model。
 
 主代理真实 Chromium 验收使用隔离 config、fake native version／models CLI、真实生产 FastAPI 和当前 `dist` 构建产物，不调用模型，不修改用户配置、知识库或认证数据：
 
@@ -103,12 +111,12 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 - 结果：`/tmp/opencode/openlibr-settings-ownership-bn3c6U/result.json`
 - 截图：同目录 `execution-mobile.png`、`application-mobile.png`
 
-实际通过的 7 项：
+以下 7 项为当时浏览器验收记录；其中 harness 在执行系统页、环境变量与 `agent`／`promptMode`／`permissions` 的断言已被后续所有权调整取代，只作为历史证据。实际通过的 7 项：
 
-1. harness 是执行系统第一个选项，OpenCode 字段随选中项渲染；应用区的日志／库字段不在执行页显示；页面无 JSON 编辑器和 native 内部字段编辑。
-2. 库路径为 `null` 时仍可保存模型修改，并保留已有 `agent`／`promptMode`／`permissions` 值。
-3. 跨 tab 后未点击“添加”的环境变量输入仍保留；无库时库初始化和重置按钮保持禁用。
-4. 结构化只读路径、路径绑定和继承变量 `TERM` 可保存；未知绑定目标被前端拦截。
+1. 当时 harness 是执行系统第一个选项，OpenCode 字段随选中项渲染；应用区的日志／库字段不在执行页显示；页面无 JSON 编辑器和 native 内部字段编辑。
+2. 当时库路径为 `null` 时仍可保存模型修改，并保留已有 `agent`／`promptMode`／`permissions` 值；这些 Agent 侧字段已随后续所有权调整退出普通表单。
+3. 当时跨 tab 后未点击“添加”的环境变量输入仍保留；无库时库初始化和重置按钮保持禁用。环境字段已随后续所有权调整移除。
+4. 当时结构化只读路径、路径绑定和继承变量 `TERM` 可保存；未知绑定目标被前端拦截。现行 Agent 文档不包含这些环境字段。
 5. 应用区保存日志等级和库路径不会改动 runtime 配置。
 6. 执行页和应用页在 390px 视口下均为 `scrollWidth = 390`，无文档横向溢出。
 7. 页面运行期间 JavaScript 异常为空（`[]`）。
