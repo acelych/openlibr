@@ -26,6 +26,7 @@ export function TextInput({
   mono = false,
   autoComplete,
   ariaLabel,
+  type = 'text',
 }: {
   id: string;
   value: string;
@@ -35,12 +36,13 @@ export function TextInput({
   mono?: boolean;
   autoComplete?: string;
   ariaLabel?: string;
+  type?: 'text' | 'password';
 }): JSX.Element {
   return (
     <input
       id={id}
       className={`text-input ${mono ? 'mono' : ''}`.trim()}
-      type="text"
+      type={type}
       value={value}
       onChange={(event: ChangeEvent<HTMLInputElement>) =>
         onChange(event.target.value)

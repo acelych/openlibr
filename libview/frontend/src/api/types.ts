@@ -303,17 +303,23 @@ export interface AdminModels {
   reason: string | null;
 }
 
+export interface AgentProviderModel {
+  name: string;
+  reasoning?: string;
+  context_window?: number;
+  max_tokens?: number;
+}
+
+export interface AgentProvider {
+  gateway: string;
+  api_key: string;
+  models: AgentProviderModel[];
+}
+
+export type AgentProviderConfig = { [name: string]: AgentProvider };
+
 export interface AgentHarnessView {
   name: string;
-  executable: string | null;
-  configFile: string | null;
-  provider: {
-    provider: string;
-    base_url: string;
-    api_key_env: string | null;
-  } | null;
-  options: string[];
-  environment: string[];
 }
 
 export interface AgentSettingsView {

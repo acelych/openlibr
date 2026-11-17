@@ -1,4 +1,4 @@
-import { RefreshCw, Terminal } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { errorMessage } from '../../api/client';
 import type { AdminCheck, AdminCheckStatus } from '../../api/types';
@@ -27,9 +27,15 @@ function checkTone(status: AdminCheckStatus): 'positive' | 'danger' | 'warn' {
   return 'warn';
 }
 
-function CheckRow({ check }: { check: AdminCheck }): JSX.Element {
+function CheckRow({
+  check,
+  compact,
+}: {
+  check: AdminCheck;
+  compact: boolean;
+}): JSX.Element {
   return (
-    <div className="check-row">
+    <div className={`check-row ${compact ? 'check-row--compact' : ''}`.trim()}>
       <div className="check-row__name">
         <strong>{check.name}</strong>
         <Chip tone={checkTone(check.status)}>
@@ -46,6 +52,8 @@ export function StaticChecksPanel({
   title,
   introTitle,
   intro,
+  introAsText = false,
+  compact = false,
   loadingLabel,
   emptyMessage,
   checks,
@@ -58,6 +66,8 @@ export function StaticChecksPanel({
   title: string;
   introTitle: string;
   intro: ReactNode;
+  introAsText?: boolean;
+  compact?: boolean;
   loadingLabel: string;
   emptyMessage: string;
   checks: AdminCheck[] | undefined;
@@ -85,13 +95,13 @@ export function StaticChecksPanel({
         </button>
       }
     >
-      <InlineNotice
-        tone="info"
-        title={introTitle}
-        icon={<Terminal size={17} />}
-      >
-        {intro}
-      </InlineNotice>
+      {introAsText ? (
+        <p className="form-hint check-intro">{intro}</p>
+      ) : (
+        <InlineNotice tone="info" title={introTitle}>
+          {intro}
+        </InlineNotice>
+      )}
 
       {isPending ? <LoadingState label={loadingLabel} compact /> : null}
       {error && !checks ? (
@@ -106,9 +116,13 @@ export function StaticChecksPanel({
         checks.length === 0 ? (
           <p className="form-hint check-empty">{emptyMessage}</p>
         ) : (
-          <div className="check-list">
+          <div
+            className={`check-list ${
+              compact ? 'check-list--compact' : ''
+            }`.trim()}
+          >
             {checks.map((check) => (
-              <CheckRow check={check} key={check.name} />
+              <CheckRow check={check} compact={compact} key={check.name} />
             ))}
           </div>
         )

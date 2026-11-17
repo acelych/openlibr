@@ -8,7 +8,6 @@ import { InlineNotice } from '../States';
 
 export function LibraryPanel({
   library,
-  revision,
   configExists,
   writable,
   blockedReason,
@@ -25,7 +24,6 @@ export function LibraryPanel({
   onReset,
 }: {
   library: AdminLibrary;
-  revision: string | null;
   configExists: boolean;
   writable: boolean;
   blockedReason: string | null;
@@ -64,16 +62,12 @@ export function LibraryPanel({
         </>
       }
     >
-      <div className="admin-status-grid">
+      <div className="admin-status-grid admin-status-grid--single">
         <div>
           <span>实际路径</span>
           <code className="mono break-all">
             {library.path ?? '尚未配置路径'}
           </code>
-        </div>
-        <div>
-          <span>配置 revision</span>
-          <code className="mono break-all">{revision ?? 'null'}</code>
         </div>
       </div>
 
@@ -87,10 +81,7 @@ export function LibraryPanel({
         <div className="library-action">
           <div>
             <h3>初始化空库</h3>
-            <p className="muted">
-              只在库尚不存在时创建符合既有存储约定的空库；不启动 Agent、不覆盖已有
-              JSONL，也不创建空 Git 提交。
-            </p>
+            <p className="muted">在库尚不存在时创建空库。</p>
           </div>
           <button
             type="button"
@@ -125,9 +116,6 @@ export function LibraryPanel({
               value={library.git ? '已初始化' : '未初始化'}
             />
           </div>
-          <p className="form-hint">
-            初始化只创建缺失空库，不会覆盖已存在的知识库。
-          </p>
         </>
       )}
 
@@ -202,8 +190,7 @@ export function LibraryPanel({
             <InlineNotice tone="danger" title="重置失败，未自动重试">
               <p>{errorMessage(resetError)}</p>
               <p>
-                如服务端返回运行锁、checkpoint 或外部改写冲突，请先刷新并核对现场；页面不会自动
-                retry 危险操作。
+                如服务端返回运行锁、checkpoint 或外部改写冲突，请先刷新并核对现场。
               </p>
             </InlineNotice>
           ) : null}

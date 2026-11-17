@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '../api/client';
@@ -11,6 +12,7 @@ import type {
   AdminChecks,
   AdminModels,
   AdminSettingsValues,
+  AgentSettingsView,
   SettingsView,
 } from '../api/types';
 import { SettingsPage } from './SettingsPage';
@@ -104,6 +106,39 @@ const models: AdminModels = {
   reason: null,
 };
 
+function makeAgentView(
+  overrides: Partial<AgentSettingsView> = {},
+): AgentSettingsView {
+  return {
+    configPath: '/home/user/.agents/adapter/config.json',
+    contextsPath: '/home/user/.agents/adapter/contexts',
+    exists: true,
+    revision: 'agent-rev-1',
+    writable: true,
+    blockedReason: null,
+    values: { harness: { impl: 'opencode' } },
+    redactedFields: [],
+    harness: { name: 'opencode' },
+    models,
+    contexts: [],
+    products: [
+      {
+        name: 'native',
+        description: 'Native harness',
+        providerRequired: true,
+        providerId: 'native',
+      },
+      {
+        name: 'opencode',
+        description: 'OpenCode CLI',
+        providerRequired: false,
+        providerId: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
 function renderPage(): ReturnType<typeof render> & { client: QueryClient } {
   const client = new QueryClient({
     defaultOptions: {
@@ -143,6 +178,7 @@ describe('OpenLibr configuration page', () => {
     vi.spyOn(api, 'adminSettings').mockResolvedValue(missing);
     vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
     vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
     const create = vi.spyOn(api, 'adminCreateConfig').mockResolvedValue({
       ...makeView(),
       revision: 'rev-created',
@@ -159,6 +195,7 @@ describe('OpenLibr configuration page', () => {
     vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
     vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
     vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
 
     renderPage();
 
@@ -174,12 +211,38 @@ describe('OpenLibr configuration page', () => {
     ]) {
       expect(await screen.findByText(name)).toBeVisible();
     }
+    expect(
+      screen.getByText(/检查 Python、Git 与 OpenLibr 配置/),
+    ).toHaveClass('form-hint');
+  });
+
+  it('keeps the config path and revision in the collapsed advanced section', async () => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+
+    renderPage();
+
+    const configPath = await screen.findByText('/tmp/openlibr/config.json');
+    const details = configPath.closest('details');
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute('open');
+    expect(
+      within(details as HTMLElement).getByText('配置文件'),
+    ).toBeInTheDocument();
+    expect(
+      within(details as HTMLElement).getByText('rev-1'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByLabelText(/^Harness/)).toHaveLength(1);
+    expect(screen.getAllByLabelText(/^默认 model/)).toHaveLength(1);
   });
 
   it('saves the default model selection as OpenLibr configuration only', async () => {
     vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
     vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
     vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
     const saved = makeView({
       revision: 'rev-2',
       values: makeValues({ model: 'openai/gpt-5' }),
@@ -206,12 +269,60 @@ describe('OpenLibr configuration page', () => {
     expect(save.mock.calls[0][1]).not.toHaveProperty('exec');
   });
 
+  it('lists harness options from the Agent adapter products', async () => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(
+      makeView({ values: makeValues({ harness: 'opencode' }) }),
+    );
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+
+    renderPage();
+    const select = await screen.findByLabelText(/^Harness/);
+    await waitFor(() => {
+      expect(within(select).getByRole('option', { name: 'native' })).toBeVisible();
+    });
+    expect(within(select).getByRole('option', { name: 'opencode' })).toBeVisible();
+    expect(within(select).getAllByRole('option')).toHaveLength(2);
+  });
+
+  it('saves a harness update in the OpenLibr settings patch', async () => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(
+      makeView({ values: makeValues({ harness: 'opencode' }) }),
+    );
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const saved = makeView({
+      revision: 'rev-2',
+      values: makeValues({ harness: 'native' }),
+    });
+    const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(saved);
+
+    renderPage();
+    const select = await screen.findByLabelText(/^Harness/);
+    await waitFor(() => {
+      expect(within(select).getByRole('option', { name: 'native' })).toBeVisible();
+    });
+    fireEvent.change(select, { target: { value: 'native' } });
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /^保存更改/ })[0],
+    );
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toBe('rev-1');
+    expect(save.mock.calls[0][1]).toEqual({ harness: 'native' });
+    expect(save.mock.calls[0][1]).not.toHaveProperty('model');
+    expect(save.mock.calls[0][1]).not.toHaveProperty('environment');
+  });
+
   it('shows model-cache failure as a pointer to the Agent area without faking options', async () => {
     vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
     vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
     vi.spyOn(api, 'adminModels').mockRejectedValue(
       new ApiError(409, 'The Agent model cache is stale; refresh it before selecting a model'),
     );
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
 
     renderPage();
     expect(
@@ -228,6 +339,7 @@ describe('OpenLibr configuration page', () => {
     vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
     vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
     vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
     const save = vi.spyOn(api, 'adminSaveSettings').mockRejectedValue(
       new ApiError(400, 'Unsupported configuration fields'),
     );

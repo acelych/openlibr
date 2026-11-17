@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
@@ -19,28 +20,22 @@ function makeValues(
   overrides: Partial<AdminJsonObject> = {},
 ): AdminJsonObject {
   return {
-    schemaVersion: 5,
-    paths: {
-      workspace: '/tmp/workspace',
-      adapter: '/home/user/.agents/adapter',
+    harness: { impl: 'opencode' },
+    provider_config: {
+      cannbot: {
+        gateway: 'https://gateway.example/v1',
+        api_key: 'secret',
+        models: [
+          {
+            name: 'DeepSeek-V4',
+            reasoning: 'high',
+            context_window: 128000,
+            max_tokens: 8192,
+          },
+        ],
+      },
     },
-    environment: { OPENAI_API_KEY: null, PLAIN: 'value' },
-    exec: {
-      mode: 'sandbox',
-      backend_executable: 'bwrap',
-      workspace_access: 'read-only',
-      network: true,
-      persist_sessions: true,
-    },
-    harness: {
-      impl: 'opencode',
-      executable: 'opencode',
-      provider: null,
-      config_file: null,
-      options: { agent: 'openlibr' },
-      environment: { OPENCODE_CONFIG: null },
-    },
-    revision: '0',
+    revision: 0,
     ...overrides,
   };
 }
@@ -94,18 +89,8 @@ function makeView(overrides: Partial<AgentSettingsView> = {}): AgentSettingsView
     writable: true,
     blockedReason: null,
     values: makeValues(),
-    redactedFields: [
-      'environment.OPENAI_API_KEY',
-      'harness.environment.OPENCODE_CONFIG',
-    ],
-    harness: {
-      name: 'opencode',
-      executable: 'opencode',
-      configFile: null,
-      provider: null,
-      options: ['agent'],
-      environment: ['OPENCODE_CONFIG'],
-    },
+    redactedFields: [],
+    harness: { name: 'opencode' },
     models,
     contexts: ['ctx-1', 'ctx-2'],
     products: [
@@ -189,172 +174,263 @@ describe('Agent configuration page', () => {
       .mockResolvedValue(makeView({ revision: 'agent-rev-created' }));
 
     renderPage();
-    const select = await screen.findByRole('combobox', { name: /Harness/ });
-    fireEvent.change(select, { target: { value: 'opencode' } });
     fireEvent.click(
       await screen.findByRole('button', { name: /^创建 Agent 配置/ }),
     );
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-    expect(create.mock.calls[0][0]).toEqual({
-      harness: { impl: 'opencode', options: {} },
-    });
+    expect(create.mock.calls[0][0]).toEqual({});
     expect(await screen.findByText('Agent 配置已创建')).toBeVisible();
   });
 
-  it('shows Agent config, model cache and contexts from the Agent boundary', async () => {
+  it('shows provider cards and their models from the Agent boundary', async () => {
     vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
 
     renderPage();
 
+    const advanced = await screen.findByText('高级配置');
+    fireEvent.click(advanced);
     expect(
-      await screen.findByText('/home/user/.agents/adapter/config.json'),
+      screen.getByText('/home/user/.agents/adapter/config.json'),
     ).toBeVisible();
+    const provider = screen.getByRole('article', { name: 'Provider cannbot' });
+    expect(within(provider).getByText('cannbot')).toBeVisible();
+    expect(within(provider).getByLabelText(/^Gateway/)).toHaveValue(
+      'https://gateway.example/v1',
+    );
+    const apiKey = within(provider).getByLabelText(/^API Key/);
+    expect(apiKey).toHaveValue('secret');
+    expect(apiKey).toHaveAttribute('type', 'text');
+    expect(within(provider).getByLabelText(/^Name/)).toHaveValue(
+      'DeepSeek-V4',
+    );
+    expect(within(provider).getByText(/已配置 3 项/)).toBeVisible();
+    const model = within(provider).getByRole('article', {
+      name: '模型 DeepSeek-V4',
+    });
+    const removeProvider = within(provider).getByRole('button', {
+      name: /删除 Provider cannbot/,
+    });
+    const removeModel = within(model).getByRole('button', {
+      name: /删除模型 DeepSeek-V4/,
+    });
+    expect(removeProvider).toHaveAttribute('title', '删除 Provider');
+    expect(removeProvider).toHaveTextContent('删除');
+    expect(removeModel).toHaveAttribute('title', '删除模型');
+    expect(removeModel).toHaveTextContent('删除');
     expect(screen.getByText('openai/gpt-5')).toBeVisible();
-    expect(screen.getByText(/cannbot\/GLM-5 · reasoning high/)).toBeVisible();
+    expect(screen.getByText('cannbot/GLM-5')).toBeVisible();
+    expect(screen.getByText('reasoning high')).toBeVisible();
+    const settingsLink = screen.getByRole('link', { name: 'OpenLibr 配置' });
+    expect(settingsLink).toHaveAttribute('href', '#/settings');
     expect(
-      screen.getByRole('link', { name: 'OpenLibr 配置' }),
-    ).toHaveAttribute('href', '#/settings');
-    expect(screen.getByText(/context window 暂不提供/)).toBeVisible();
-    expect(screen.getByText(/不能在页面手工添加/)).toBeVisible();
-    expect(screen.getByText(/reasoning 仅用于展示和执行/)).toBeVisible();
-    expect(screen.getByText('ctx-1')).toBeVisible();
-    expect(screen.getByText('ctx-2')).toBeVisible();
-    expect(screen.getAllByText('已脱敏').length).toBeGreaterThan(0);
+      screen.getAllByRole('link', { name: 'OpenLibr 配置' }),
+    ).toHaveLength(1);
+    expect(
+      screen.queryByText('默认模型在 OpenLibr 配置页选择'),
+    ).toBeNull();
+    expect(screen.getByText(/默认模型在/)).toBeVisible();
+    expect(screen.queryByText(/Base URL/)).toBeNull();
+    expect(screen.queryByText(/api_key_env/)).toBeNull();
+    expect(screen.queryByText(/Workspace/)).toBeNull();
+    expect(screen.queryByText(/Harness options/)).toBeNull();
   });
 
-  it('keeps the OpenCode provider optional and never silently clears a partial provider', async () => {
+  it('adds a provider and a model using the provider_config document shape', async () => {
     vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
     const save = vi
       .spyOn(api, 'adminSaveAgentSettings')
       .mockResolvedValue(makeView({ revision: 'agent-rev-2' }));
 
     renderPage();
-    expect(
-      await screen.findByText(/opencode 的 Provider 可选/),
-    ).toBeVisible();
-
-    fireEvent.change(screen.getByLabelText(/^Base URL/), {
-      target: { value: 'http://127.0.0.1:8080/v1' },
+    fireEvent.click(
+      await screen.findByRole('button', { name: /添加 Provider/ }),
+    );
+    const addCard = screen.getByRole('group', { name: '添加 Provider' });
+    fireEvent.change(within(addCard).getByLabelText(/^Name/), {
+      target: { value: 'second' },
     });
-    expect(
-      await screen.findByText(/Provider ID 与 Base URL 必须同时填写/),
-    ).toBeVisible();
-    expect(
-      screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
-    ).toBeDisabled();
-
-    fireEvent.change(screen.getByLabelText(/^Provider ID/), {
-      target: { value: 'cannbot' },
+    fireEvent.change(within(addCard).getByLabelText(/^Gateway/), {
+      target: { value: 'https://second.example/v1' },
     });
-    expect(
-      screen.queryByText(/Provider ID 与 Base URL 必须同时填写/),
-    ).toBeNull();
+    fireEvent.change(within(addCard).getByLabelText(/^API Key/), {
+      target: { value: 'second-secret' },
+    });
+    fireEvent.click(within(addCard).getByRole('button', { name: '添加' }));
+
+    const provider = await screen.findByRole('article', {
+      name: 'Provider second',
+    });
+    fireEvent.click(
+      within(provider).getByRole('button', { name: /添加 Model/ }),
+    );
+    fireEvent.change(within(provider).getByLabelText(/^Name/), {
+      target: { value: 'GLM-5' },
+    });
+    fireEvent.click(within(provider).getByText(/可选参数/));
+    fireEvent.change(within(provider).getByLabelText(/^Reasoning/), {
+      target: { value: 'high' },
+    });
+    fireEvent.change(within(provider).getByLabelText(/^Context Window/), {
+      target: { value: '128000' },
+    });
+    fireEvent.change(within(provider).getByLabelText(/^Max Tokens/), {
+      target: { value: '8192' },
+    });
 
     fireEvent.click(
       screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
     );
+
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toBe('agent-rev-1');
     expect(save.mock.calls[0][1]).toEqual({
-      harness: {
-        provider: {
-          provider: 'cannbot',
-          base_url: 'http://127.0.0.1:8080/v1',
-          api_key_env: null,
+      provider_config: {
+        cannbot: {
+          gateway: 'https://gateway.example/v1',
+          api_key: 'secret',
+          models: [
+            {
+              name: 'DeepSeek-V4',
+              reasoning: 'high',
+              context_window: 128000,
+              max_tokens: 8192,
+            },
+          ],
+        },
+        second: {
+          gateway: 'https://second.example/v1',
+          api_key: 'second-secret',
+          models: [
+            {
+              name: 'GLM-5',
+              reasoning: 'high',
+              context_window: 128000,
+              max_tokens: 8192,
+            },
+          ],
         },
       },
     });
   });
 
-  it('requires a Native provider and fixes its provider id to native', async () => {
-    const values = makeValues({
-      harness: {
-        ...(makeValues().harness as AdminJsonObject),
-        impl: 'native',
-        executable: 'python',
+  it('removes a model from a provider', async () => {
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
+    const save = vi
+      .spyOn(api, 'adminSaveAgentSettings')
+      .mockResolvedValue(makeView({ revision: 'agent-rev-2' }));
+
+    renderPage();
+    const provider = await screen.findByRole('article', {
+      name: 'Provider cannbot',
+    });
+    const model = within(provider).getByRole('article', {
+      name: '模型 DeepSeek-V4',
+    });
+    fireEvent.click(
+      within(model).getByRole('button', { name: /删除模型/ }),
+    );
+
+    expect(within(provider).getByText('暂无模型')).toBeVisible();
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
+    );
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][1]).toEqual({
+      provider_config: {
+        cannbot: {
+          gateway: 'https://gateway.example/v1',
+          api_key: 'secret',
+          models: [],
+        },
       },
+    });
+  });
+
+  it('removes a provider from the Agent configuration', async () => {
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
+    const save = vi
+      .spyOn(api, 'adminSaveAgentSettings')
+      .mockResolvedValue(makeView({ revision: 'agent-rev-2' }));
+
+    renderPage();
+    const provider = await screen.findByRole('article', {
+      name: 'Provider cannbot',
+    });
+    fireEvent.click(
+      within(provider).getByRole('button', { name: /删除 Provider/ }),
+    );
+
+    expect(
+      screen.queryByRole('article', { name: 'Provider cannbot' }),
+    ).toBeNull();
+    expect(screen.getByText('暂无 Provider')).toBeVisible();
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
+    );
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][1]).toEqual({ provider_config: {} });
+  });
+
+  it('blocks saving an invalid provider before calling the Agent endpoint', async () => {
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
+    const save = vi.spyOn(api, 'adminSaveAgentSettings');
+
+    renderPage();
+    const provider = await screen.findByRole('article', {
+      name: 'Provider cannbot',
+    });
+    fireEvent.change(within(provider).getByLabelText(/^API Key/), {
+      target: { value: '' },
+    });
+
+    expect(await screen.findByText(/API Key 不能为空/)).toBeVisible();
+    expect(
+      screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
+    ).toBeDisabled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('requires a Native provider and fixes its provider name to native', async () => {
+    const values = makeValues({
+      harness: { impl: 'native' },
+      provider_config: {},
     });
     vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(
       makeView({
         values,
-        harness: {
-          name: 'native',
-          executable: 'python',
-          configFile: null,
-          provider: null,
-          options: ['agent'],
-          environment: ['OPENCODE_CONFIG'],
-        },
+        harness: { name: 'native' },
         models: { ...models, harness: 'native' },
       }),
     );
 
     renderPage();
     expect(
-      (await screen.findAllByText(/native 必须配置 Provider/)).length,
+      (await screen.findAllByText(/native 需要至少一个 Provider/)).length,
     ).toBeGreaterThan(0);
 
-    fireEvent.change(screen.getByLabelText(/^Provider ID/), {
+    fireEvent.click(screen.getByRole('button', { name: /添加 Provider/ }));
+    const addCard = screen.getByRole('group', { name: '添加 Provider' });
+    expect(within(addCard).getByText(/固定名称：native/)).toBeVisible();
+    fireEvent.change(within(addCard).getByLabelText(/^Name/), {
       target: { value: 'vendor' },
     });
-    fireEvent.change(screen.getByLabelText(/^Base URL/), {
-      target: { value: 'http://127.0.0.1:8080/v1' },
+    fireEvent.change(within(addCard).getByLabelText(/^Gateway/), {
+      target: { value: 'https://gateway.example/v1' },
     });
-    expect(
-      await screen.findByText(/native 的 Provider ID 固定为 native/),
-    ).toBeVisible();
+    fireEvent.change(within(addCard).getByLabelText(/^API Key/), {
+      target: { value: 'secret' },
+    });
+    fireEvent.click(within(addCard).getByRole('button', { name: '添加' }));
 
-    fireEvent.change(screen.getByLabelText(/^Provider ID/), {
-      target: { value: 'native' },
-    });
     expect(
-      screen.queryByText(/native 的 Provider ID 固定为 native/),
-    ).toBeNull();
-  });
-
-  it('drives provider requirements from the product DTO for unknown adapters', async () => {
-    const values = makeValues({
-      harness: {
-        ...(makeValues().harness as AdminJsonObject),
-        impl: 'third',
-        executable: 'third-cli',
-      },
-    });
-    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(
-      makeView({
-        values,
-        products: [
-          {
-            name: 'third',
-            description: 'Third adapter',
-            providerRequired: true,
-            providerId: 'third-fixed',
-          },
-        ],
-      }),
-    );
-
-    renderPage();
-    expect(
-      (
-        await screen.findAllByText(
-          /third 必须配置 Provider，Provider ID 固定为 third-fixed/,
-        )
-      ).length,
-    ).toBeGreaterThan(0);
-
-    fireEvent.change(screen.getByLabelText(/^Provider ID/), {
-      target: { value: 'vendor' },
-    });
-    fireEvent.change(screen.getByLabelText(/^Base URL/), {
-      target: { value: 'http://127.0.0.1:8080/v1' },
-    });
-    expect(
-      await screen.findByText(/third 的 Provider ID 固定为 third-fixed/),
+      await screen.findByText(/native 需要名称为 native 的 Provider/),
     ).toBeVisible();
   });
 
-  it('blocks creating a Native configuration without a provider', async () => {
+  it('creates an Agent configuration with providers through the explicit Agent endpoint', async () => {
     vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(
       makeView({
         exists: false,
@@ -374,65 +450,60 @@ describe('Agent configuration page', () => {
         contexts: [],
       }),
     );
-    const create = vi.spyOn(api, 'adminCreateAgentSettings');
+    const create = vi
+      .spyOn(api, 'adminCreateAgentSettings')
+      .mockResolvedValue(makeView({ revision: 'agent-rev-created' }));
 
     renderPage();
     fireEvent.click(
-      await screen.findByRole('button', { name: /^创建 Agent 配置/ }),
+      await screen.findByRole('button', { name: /添加 Provider/ }),
+    );
+    const addCard = screen.getByRole('group', { name: '添加 Provider' });
+    fireEvent.change(within(addCard).getByLabelText(/^Name/), {
+      target: { value: 'cannbot' },
+    });
+    fireEvent.change(within(addCard).getByLabelText(/^Gateway/), {
+      target: { value: 'https://gateway.example/v1' },
+    });
+    fireEvent.change(within(addCard).getByLabelText(/^API Key/), {
+      target: { value: 'secret' },
+    });
+    fireEvent.click(within(addCard).getByRole('button', { name: '添加' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /^创建 Agent 配置/ }),
     );
 
-    expect(await screen.findByText('创建表单无效')).toBeVisible();
-    expect(create).not.toHaveBeenCalled();
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toEqual({
+      provider_config: {
+        cannbot: {
+          gateway: 'https://gateway.example/v1',
+          api_key: 'secret',
+          models: [],
+        },
+      },
+    });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('harness');
+    expect(await screen.findByText('Agent 配置已创建')).toBeVisible();
   });
 
-  it('saves Agent fields to the Agent endpoint without touching OpenLibr settings', async () => {
+  it('does not display legacy Agent provider fields', async () => {
     vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
-    const save = vi
-      .spyOn(api, 'adminSaveAgentSettings')
-      .mockResolvedValue(makeView({
-        revision: 'agent-rev-2',
-        values: makeValues({
-          harness: {
-            ...(makeValues().harness as AdminJsonObject),
-            executable: 'opencode-next',
-          },
-        }),
-      }));
-    const openLibrSave = vi.spyOn(api, 'adminSaveSettings');
 
     renderPage();
-    fireEvent.change(await screen.findByLabelText(/^可执行程序/), {
-      target: { value: 'opencode-next' },
-    });
-    fireEvent.click(
-      screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
-    );
 
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save.mock.calls[0][0]).toBe('agent-rev-1');
-    expect(save.mock.calls[0][1]).toEqual({
-      harness: { executable: 'opencode-next' },
-    });
-    expect(openLibrSave).not.toHaveBeenCalled();
-  });
-
-  it('does not resend redacted environment values unless the user replaces them', async () => {
-    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
-    const save = vi
-      .spyOn(api, 'adminSaveAgentSettings')
-      .mockResolvedValue(makeView({ revision: 'agent-rev-2' }));
-
-    renderPage();
-    fireEvent.change(await screen.findByLabelText(/^可执行程序/), {
-      target: { value: 'opencode-next' },
-    });
-    fireEvent.click(
-      screen.getAllByRole('button', { name: /^保存 Agent 配置/ })[0],
-    );
-
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save.mock.calls[0][1]).not.toHaveProperty('environment');
-    expect(save.mock.calls[0][1]).not.toHaveProperty('harness.environment');
+    await screen.findByText('cannbot');
+    for (const text of [
+      'Base URL',
+      'api_key_env',
+      'config_file',
+      'executable',
+      'Workspace',
+      'Harness options',
+      'environment',
+    ]) {
+      expect(screen.queryByText(new RegExp(text))).toBeNull();
+    }
   });
 
   it('refreshes the Agent model cache through the Agent endpoint', async () => {
@@ -451,7 +522,7 @@ describe('Agent configuration page', () => {
       .mockResolvedValue({ ...models, discoveredAt: '2026-02-01T00:00:00Z' });
 
     renderPage();
-    expect(await screen.findByText('已失效，需要刷新')).toBeVisible();
+    expect(await screen.findByText('已失效')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /刷新模型/ }));
 
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));

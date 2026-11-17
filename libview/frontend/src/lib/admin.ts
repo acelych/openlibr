@@ -24,12 +24,6 @@ const fieldLabels: Record<string, string> = {
   'paths.workspace': 'Agent 工作区',
   'logging.level': '日志等级',
   'harness.impl': 'Harness 实现',
-  'harness.executable': '可执行程序',
-  'harness.config_file': '原生配置文件',
-  'harness.provider.provider': 'Provider ID',
-  'harness.provider.base_url': 'Provider Base URL',
-  'harness.provider.api_key_env': 'Provider API key 环境变量',
-  'harness.options': 'Harness options',
   'exec.mode': '执行模式',
   'exec.backend_executable': '沙箱后端程序',
   'exec.workspace_access': '工作区访问权限',
@@ -217,8 +211,15 @@ export function adminFieldLabel(path: AdminPath): string {
   if (segments[0] === 'environment') {
     return `环境变量 ${segments.slice(1).join('.')}`;
   }
-  if (segments[0] === 'harness' && segments[1] === 'environment') {
-    return `Harness 环境变量 ${segments.slice(2).join('.')}`;
+  if (segments[0] === 'provider_config') {
+    const fields: Record<string, string> = {
+      gateway: 'Gateway',
+      api_key: 'API Key',
+      models: 'Models',
+    };
+    return segments
+      .map((segment) => fields[segment] ?? segment)
+      .join(' · ');
   }
   return key;
 }

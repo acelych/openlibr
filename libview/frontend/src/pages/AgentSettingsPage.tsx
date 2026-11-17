@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
+  Plus,
   RefreshCw,
   Save,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import {
   useCallback,
@@ -23,7 +25,11 @@ import type {
   JsonValue,
 } from '../api/types';
 import { Chip } from '../components/Chip';
-import { FieldLabel, TextInput } from '../components/admin/FormControls';
+import {
+  CollapsibleSection,
+  FieldLabel,
+  TextInput,
+} from '../components/admin/FormControls';
 import { StaticChecksPanel } from '../components/admin/StaticChecksPanel';
 import { PageHeader, Panel } from '../components/Panel';
 import {
@@ -35,7 +41,6 @@ import {
   adminFieldLabel,
   type AdminPath,
   cloneJson,
-  deleteValue,
   diffValues,
   flattenDiff,
   formatAdminValue,
@@ -58,15 +63,21 @@ interface Flash {
   body: ReactNode;
 }
 
-const execModes = [
-  { value: 'sandbox', label: '沙箱隔离' },
-  { value: 'host', label: '宿主机（仅可信开发）' },
-];
-const workspaceModes = [
-  { value: 'none', label: '不挂载工作区' },
-  { value: 'read-only', label: '只读' },
-  { value: 'read-write', label: '可读写' },
-];
+interface AgentProviderModelDraft {
+  name: string;
+  reasoning?: string;
+  context_window?: number;
+  max_tokens?: number;
+}
+
+interface AgentProviderDraft {
+  name: string;
+  gateway: string;
+  api_key: string;
+  models: AgentProviderModelDraft[];
+}
+
+type OptionalModelField = 'reasoning' | 'context_window' | 'max_tokens';
 
 function asObject(value: JsonValue | undefined): AdminJsonObject {
   return isJsonObject(value) ? value : {};
@@ -76,291 +87,463 @@ function asString(value: JsonValue | undefined, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-function asBoolean(value: JsonValue | undefined, fallback = false): boolean {
-  return typeof value === 'boolean' ? value : fallback;
+function asPositiveInteger(value: JsonValue | undefined): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
 }
 
-function providerConfigurationProblem(
-  product: AgentProduct | undefined,
-  value: AdminJsonObject,
-): string | null {
-  const providerId = asString(value.provider).trim();
-  const baseUrl = asString(value.base_url).trim();
-  const apiKeyEnv = asString(value.api_key_env).trim();
-  const configured = Boolean(providerId || baseUrl || apiKeyEnv);
-  if (!configured) {
-    if (product?.providerRequired) {
-      const fixedId = product.providerId
-        ? `，Provider ID 固定为 ${product.providerId}`
-        : '';
-      return `${product.name} 必须配置 Provider${fixedId}；请同时填写 Provider ID 与 Base URL。`;
+function modelDrafts(value: JsonValue | undefined): AgentProviderModelDraft[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.flatMap((entry) => {
+    if (!isJsonObject(entry)) {
+      return [];
     }
-    return null;
+    const model: AgentProviderModelDraft = { name: asString(entry.name) };
+    if (typeof entry.reasoning === 'string' && entry.reasoning.trim()) {
+      model.reasoning = entry.reasoning;
+    }
+    const contextWindow = asPositiveInteger(entry.context_window);
+    if (contextWindow !== undefined) {
+      model.context_window = contextWindow;
+    }
+    const maxTokens = asPositiveInteger(entry.max_tokens);
+    if (maxTokens !== undefined) {
+      model.max_tokens = maxTokens;
+    }
+    return [model];
+  });
+}
+
+function providerDrafts(value: JsonValue | undefined): AgentProviderDraft[] {
+  const config = isJsonObject(value) ? value : {};
+  return Object.entries(config).flatMap(([name, raw]) => {
+    if (!isJsonObject(raw)) {
+      return [];
+    }
+    return [{
+      name,
+      gateway: asString(raw.gateway),
+      api_key: asString(raw.api_key),
+      models: modelDrafts(raw.models),
+    }];
+  });
+}
+
+function providerConfigValue(
+  providers: AgentProviderDraft[],
+): AdminJsonObject {
+  const config: AdminJsonObject = {};
+  for (const provider of providers) {
+    config[provider.name] = {
+      gateway: provider.gateway,
+      api_key: provider.api_key,
+      models: provider.models.map((model) => {
+        const entry: AdminJsonObject = { name: model.name };
+        if (model.reasoning !== undefined) {
+          entry.reasoning = model.reasoning;
+        }
+        if (model.context_window !== undefined) {
+          entry.context_window = model.context_window;
+        }
+        if (model.max_tokens !== undefined) {
+          entry.max_tokens = model.max_tokens;
+        }
+        return entry;
+      }),
+    };
   }
-  if (!providerId || !baseUrl) {
-    return 'Provider ID 与 Base URL 必须同时填写；只填写一项时不会保存 Provider 配置。';
+  return config;
+}
+
+function providerNameProblem(
+  name: string,
+  existing: readonly string[],
+): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return 'Provider 名称不能为空。';
   }
-  if (product?.providerId && providerId !== product.providerId) {
-    return `${product.name} 的 Provider ID 固定为 ${product.providerId}。`;
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+    return 'Provider 名称不能包含空白或控制字符。';
+  }
+  if (existing.includes(trimmed)) {
+    return 'Provider 名称已存在。';
   }
   return null;
 }
 
-function providerFieldsHint(product: AgentProduct | undefined): string {
-  if (!product) {
-    return 'Provider 是否必填由所选 Harness 决定。配置时与 Base URL 同时填写。';
+function gatewayProblem(value: string): string | null {
+  const gateway = value.trim();
+  if (!gateway) {
+    return 'Gateway 不能为空。';
   }
-  if (product.providerRequired) {
-    const fixedId = product.providerId
-      ? `，Provider ID 固定为 ${product.providerId}`
-      : '';
-    return `${product.name} 必须配置 Provider${fixedId}，并与 Base URL 同时填写。`;
+  if (/[\s\u0000-\u001f\u007f]/.test(gateway)) {
+    return 'Gateway 不能包含空白或控制字符。';
   }
-  return `${product.name} 的 Provider 可选；留空使用原生配置。配置时与 Base URL 同时填写。`;
+  let url: URL;
+  try {
+    url = new URL(gateway);
+  } catch {
+    return 'Gateway 必须是 HTTP 或 HTTPS 地址。';
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) {
+    return 'Gateway 必须是 HTTP 或 HTTPS 地址。';
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    return 'Gateway 不能包含用户信息、查询或片段。';
+  }
+  return null;
 }
 
-function ProviderFields({
-  value,
+function apiKeyProblem(value: string): string | null {
+  return value.trim() ? null : 'API Key 不能为空。';
+}
+
+function modelNameProblems(
+  models: readonly AgentProviderModelDraft[],
+): string[] {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  models.forEach((model, index) => {
+    const name = model.name.trim();
+    if (!name) {
+      problems.push(`模型 ${index + 1} 需要名称。`);
+      return;
+    }
+    if (seen.has(name)) {
+      problems.push(`模型名称重复：${name}`);
+      return;
+    }
+    seen.add(name);
+  });
+  return problems;
+}
+
+function providerEntryProblems(
+  provider: AgentProviderDraft,
+): string[] {
+  const problems: string[] = [];
+  const gateway = gatewayProblem(provider.gateway);
+  if (gateway) {
+    problems.push(gateway);
+  }
+  const apiKey = apiKeyProblem(provider.api_key);
+  if (apiKey) {
+    problems.push(apiKey);
+  }
+  problems.push(...modelNameProblems(provider.models));
+  return problems;
+}
+
+function providerRequirementProblem(
+  product: AgentProduct | undefined,
+  providers: readonly AgentProviderDraft[],
+): string | null {
+  if (product?.providerRequired && providers.length === 0) {
+    const fixedId = product.providerId
+      ? `，名称必须为 ${product.providerId}`
+      : '';
+    return `${product.name} 需要至少一个 Provider${fixedId}。`;
+  }
+  if (
+    product?.providerId &&
+    !providers.some((provider) => provider.name === product.providerId)
+  ) {
+    return `${product.name} 需要名称为 ${product.providerId} 的 Provider。`;
+  }
+  return null;
+}
+
+function providerConfigurationProblem(
+  product: AgentProduct | undefined,
+  providers: readonly AgentProviderDraft[],
+): string | null {
+  const requirement = providerRequirementProblem(product, providers);
+  if (requirement) {
+    return requirement;
+  }
+  for (const provider of providers) {
+    const problems = providerEntryProblems(provider);
+    if (problems.length > 0) {
+      return `${provider.name}：${problems[0]}`;
+    }
+  }
+  return null;
+}
+
+function updatedModels(
+  models: readonly AgentProviderModelDraft[],
+  index: number,
+  field: OptionalModelField | 'name',
+  value: string | number | undefined,
+): AgentProviderModelDraft[] {
+  return models.map((model, current) => {
+    if (current !== index) {
+      return model;
+    }
+    const next = { ...model };
+    if (field === 'name') {
+      next.name = String(value ?? '');
+      return next;
+    }
+    if (value === undefined) {
+      delete next[field];
+      return next;
+    }
+    if (field === 'reasoning') {
+      next.reasoning = String(value);
+      return next;
+    }
+    next[field] = Number(value);
+    return next;
+  });
+}
+
+function AddProviderForm({
+  names,
   product,
   disabled,
-  onChange,
+  onAdd,
+  onCancel,
 }: {
-  value: AdminJsonObject;
+  names: readonly string[];
   product: AgentProduct | undefined;
   disabled: boolean;
-  onChange: (next: AdminJsonObject | null) => void;
-}): JSX.Element {
-  const [provider, setProvider] = useState(asString(value.provider));
-  const [baseUrl, setBaseUrl] = useState(asString(value.base_url));
-  const [apiKeyEnv, setApiKeyEnv] = useState(asString(value.api_key_env));
-
-  useEffect(() => {
-    setProvider(asString(value.provider));
-    setBaseUrl(asString(value.base_url));
-    setApiKeyEnv(asString(value.api_key_env));
-  }, [value.provider, value.base_url, value.api_key_env]);
-
-  const commit = (
-    nextProvider: string,
-    nextBaseUrl: string,
-    nextKeyEnv: string,
-  ): void => {
-    const providerId = nextProvider.trim();
-    const baseUrlValue = nextBaseUrl.trim();
-    const keyEnvValue = nextKeyEnv.trim();
-    if (!providerId && !baseUrlValue && !keyEnvValue) {
-      onChange(null);
-      return;
-    }
-    onChange({
-      provider: providerId,
-      base_url: baseUrlValue,
-      api_key_env: keyEnvValue ? keyEnvValue : null,
-    });
-  };
-  const problem = providerConfigurationProblem(product, {
-    provider,
-    base_url: baseUrl,
-    api_key_env: apiKeyEnv,
-  });
-
-  return (
-    <>
-      <div className="form-field">
-        <FieldLabel
-          htmlFor="agent-provider-id"
-          hint={providerFieldsHint(product)}
-        >
-          Provider ID
-        </FieldLabel>
-        <TextInput
-          id="agent-provider-id"
-          value={provider}
-          onChange={(next) => {
-            setProvider(next);
-            commit(next, baseUrl, apiKeyEnv);
-          }}
-          disabled={disabled}
-          placeholder={product?.providerId ?? 'provider-id'}
-          mono
-        />
-      </div>
-      <div className="form-field">
-        <FieldLabel
-          htmlFor="agent-provider-url"
-          hint="配置 Provider 时必填；使用绝对 HTTP 或 HTTPS 端点。"
-        >
-          Base URL
-        </FieldLabel>
-        <TextInput
-          id="agent-provider-url"
-          value={baseUrl}
-          onChange={(next) => {
-            setBaseUrl(next);
-            commit(provider, next, apiKeyEnv);
-          }}
-          disabled={disabled}
-          placeholder="http://127.0.0.1:8080/v1"
-          mono
-        />
-      </div>
-      <div className="form-field">
-        <FieldLabel
-          htmlFor="agent-provider-key"
-          hint="可选。只保存环境变量名，不保存凭据。"
-        >
-          API Key 环境变量（可选）
-        </FieldLabel>
-        <TextInput
-          id="agent-provider-key"
-          value={apiKeyEnv}
-          onChange={(next) => {
-            setApiKeyEnv(next);
-            commit(provider, baseUrl, next);
-          }}
-          disabled={disabled}
-          placeholder="API_KEY_ENV"
-          mono
-        />
-      </div>
-      {problem ? (
-        <p className="form-error" role="alert">
-          {problem}
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-function EnvironmentEditor({
-  title,
-  hint,
-  prefix,
-  values,
-  baseline,
-  disabled,
-  onChange,
-  onDelete,
-}: {
-  title: string;
-  hint: string;
-  prefix: readonly string[];
-  values: AdminJsonObject;
-  baseline: AdminJsonObject;
-  disabled: boolean;
-  onChange: (path: AdminPath, value: JsonValue) => void;
-  onDelete: (path: AdminPath) => void;
+  onAdd: (provider: AgentProviderDraft) => void;
+  onCancel: () => void;
 }): JSX.Element {
   const [name, setName] = useState('');
-  const [value, setValue] = useState('');
+  const [gateway, setGateway] = useState('');
+  const [apiKey, setApiKey] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const entries = Object.entries(values);
 
-  const addVariable = (): void => {
-    if (!name) {
-      setError('变量名不能为空。');
-      return;
-    }
-    if (name.includes('=') || name.includes('\0')) {
-      setError('变量名不能包含 = 或 NUL。');
-      return;
-    }
-    if (Object.prototype.hasOwnProperty.call(values, name)) {
-      setError('同名变量已存在，请直接修改原值。');
-      return;
-    }
-    onChange([...prefix, name], value);
+  const reset = (): void => {
     setName('');
-    setValue('');
+    setGateway('');
+    setApiKey('');
     setError(null);
   };
 
+  const cancel = (): void => {
+    reset();
+    onCancel();
+  };
+
+  const add = (): void => {
+    const nameIssue = providerNameProblem(name, names);
+    if (nameIssue) {
+      setError(nameIssue);
+      return;
+    }
+    const gatewayIssue = gatewayProblem(gateway);
+    if (gatewayIssue) {
+      setError(gatewayIssue);
+      return;
+    }
+    const keyIssue = apiKeyProblem(apiKey);
+    if (keyIssue) {
+      setError(keyIssue);
+      return;
+    }
+    onAdd({
+      name: name.trim(),
+      gateway: gateway.trim(),
+      api_key: apiKey.trim(),
+      models: [],
+    });
+    reset();
+  };
+
   return (
-    <div className="env-scopes">
-      <p className="form-hint">{hint}</p>
-      {entries.length === 0 ? (
-        <p className="muted">尚未配置环境变量。</p>
-      ) : (
-        <div className="env-list">
-          {entries.map(([key, current]) => {
-            const redacted = current === null;
-            const isNew = !Object.prototype.hasOwnProperty.call(baseline, key);
-            return (
-              <div className="env-row" key={key}>
-                <div className="env-row__name">
-                  <code className="mono">{key}</code>
-                  {redacted ? <Chip tone="warn">已脱敏</Chip> : null}
-                  {isNew ? <Chip tone="info">新增</Chip> : null}
-                </div>
-                <div className="env-row__value">
-                  <input
-                    className="text-input mono"
-                    type="text"
-                    aria-label={`${title} ${key} 的值`}
-                    value={typeof current === 'string' ? current : ''}
-                    onChange={(event) =>
-                      onChange([...prefix, key], event.target.value)
-                    }
-                    disabled={disabled}
-                    placeholder={
-                      redacted ? '输入替换值；留空会显式设为空字符串' : '变量值'
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </div>
-                <div className="env-row__actions">
-                  {isNew ? (
-                    <button
-                      type="button"
-                      className="button button--ghost button--small"
-                      disabled={disabled}
-                      onClick={() => onDelete([...prefix, key])}
-                    >
-                      撤销新增
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <div className="env-add">
-        <div>
-          <input
-            className="text-input mono"
-            type="text"
-            aria-label={`${title} 新变量名`}
+    <div
+      className="provider-add-card"
+      role="group"
+      aria-label="添加 Provider"
+    >
+      <div className="admin-form-grid provider-add-card__fields">
+        <div className="form-field">
+          <FieldLabel
+            htmlFor="agent-new-provider-name"
+            hint={
+              product?.providerId
+                ? `固定名称：${product.providerId}`
+                : undefined
+            }
+          >
+            Name *
+          </FieldLabel>
+          <TextInput
+            id="agent-new-provider-name"
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={setName}
             disabled={disabled}
-            placeholder="变量名"
-            autoComplete="off"
-            spellCheck={false}
+            placeholder={product?.providerId ?? 'provider-name'}
+            mono
           />
         </div>
-        <div>
-          <input
-            className="text-input mono"
-            type="text"
-            aria-label={`${title} 新变量值`}
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
+        <div className="form-field">
+          <FieldLabel htmlFor="agent-new-provider-gateway">
+            Gateway *
+          </FieldLabel>
+          <TextInput
+            id="agent-new-provider-gateway"
+            value={gateway}
+            onChange={setGateway}
             disabled={disabled}
-            placeholder="值"
-            autoComplete="off"
-            spellCheck={false}
+            placeholder="https://gateway.example/v1"
+            mono
           />
         </div>
+        <div className="form-field form-field--wide">
+          <FieldLabel htmlFor="agent-new-provider-key">
+            API Key *
+          </FieldLabel>
+          <TextInput
+            id="agent-new-provider-key"
+            value={apiKey}
+            onChange={setApiKey}
+            disabled={disabled}
+            placeholder="API key"
+            mono
+            type="password"
+          />
+        </div>
+      </div>
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="provider-add-card__actions">
         <button
           type="button"
           className="button button--ghost button--small"
+          onClick={cancel}
           disabled={disabled}
-          onClick={addVariable}
         >
-          添加变量
+          取消
         </button>
+        <button
+          type="button"
+          className="button button--primary button--small"
+          onClick={add}
+          disabled={disabled}
+        >
+          添加
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ModelOptionalFields({
+  model,
+  providerIndex,
+  modelIndex,
+  disabled,
+  onChange,
+}: {
+  model: AgentProviderModelDraft;
+  providerIndex: number;
+  modelIndex: number;
+  disabled: boolean;
+  onChange: (field: OptionalModelField, value: string | number | undefined) => void;
+}): JSX.Element {
+  const [reasoning, setReasoning] = useState(model.reasoning ?? '');
+  const [contextWindow, setContextWindow] = useState(
+    model.context_window?.toString() ?? '',
+  );
+  const [maxTokens, setMaxTokens] = useState(
+    model.max_tokens?.toString() ?? '',
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setReasoning(model.reasoning ?? '');
+  }, [model.reasoning]);
+
+  useEffect(() => {
+    setContextWindow(model.context_window?.toString() ?? '');
+  }, [model.context_window]);
+
+  useEffect(() => {
+    setMaxTokens(model.max_tokens?.toString() ?? '');
+  }, [model.max_tokens]);
+
+  const changeInteger = (
+    text: string,
+    setter: (value: string) => void,
+    field: 'context_window' | 'max_tokens',
+  ): void => {
+    setter(text);
+    const trimmed = text.trim();
+    if (trimmed === '') {
+      setError(null);
+      onChange(field, undefined);
+      return;
+    }
+    if (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0) {
+      setError('context_window 和 max_tokens 必须是正整数。');
+      return;
+    }
+    setError(null);
+    onChange(field, Number(trimmed));
+  };
+
+  const prefix = `agent-provider-${providerIndex}-model-${modelIndex}`;
+
+  return (
+    <div className="model-optional-fields">
+      <div className="admin-form-grid">
+        <div className="form-field">
+          <FieldLabel htmlFor={`${prefix}-reasoning`}>
+            Reasoning
+          </FieldLabel>
+          <TextInput
+            id={`${prefix}-reasoning`}
+            value={reasoning}
+            onChange={(value) => {
+              setReasoning(value);
+              onChange('reasoning', value.trim() ? value : undefined);
+            }}
+            disabled={disabled}
+            placeholder="high"
+            mono
+          />
+        </div>
+        <div className="form-field">
+          <FieldLabel htmlFor={`${prefix}-context`}>
+            Context Window
+          </FieldLabel>
+          <TextInput
+            id={`${prefix}-context`}
+            value={contextWindow}
+            onChange={(value) =>
+              changeInteger(value, setContextWindow, 'context_window')
+            }
+            disabled={disabled}
+            placeholder="128000"
+            mono
+          />
+        </div>
+        <div className="form-field">
+          <FieldLabel htmlFor={`${prefix}-max-tokens`}>
+            Max Tokens
+          </FieldLabel>
+          <TextInput
+            id={`${prefix}-max-tokens`}
+            value={maxTokens}
+            onChange={(value) =>
+              changeInteger(value, setMaxTokens, 'max_tokens')
+            }
+            disabled={disabled}
+            placeholder="8192"
+            mono
+          />
+        </div>
       </div>
       {error ? (
         <p className="form-error" role="alert">
@@ -371,12 +554,368 @@ function EnvironmentEditor({
   );
 }
 
-function DefaultModelNotice(): JSX.Element {
+function ModelRow({
+  model,
+  providerIndex,
+  modelIndex,
+  disabled,
+  onChange,
+  onRemove,
+}: {
+  model: AgentProviderModelDraft;
+  providerIndex: number;
+  modelIndex: number;
+  disabled: boolean;
+  onChange: (
+    field: OptionalModelField | 'name',
+    value: string | number | undefined,
+  ) => void;
+  onRemove: () => void;
+}): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const label = model.name.trim() || String(modelIndex + 1);
+  const optionalCount = [
+    model.reasoning,
+    model.context_window,
+    model.max_tokens,
+  ].filter((value) => value !== undefined && value !== '').length;
+  const optionalId = `agent-provider-${providerIndex}-model-${modelIndex}-optional`;
+
   return (
-    <InlineNotice tone="info" title="默认模型在 OpenLibr 配置页选择">
-      默认模型由 OpenLibr 业务配置保存，Agent 配置和模型缓存由本页维护。
-      请前往 <a href="#/settings">OpenLibr 配置</a> 选择默认模型。
-    </InlineNotice>
+    <article className="model-row" aria-label={`模型 ${label}`}>
+      <div className="model-row__line">
+        <span className="model-row__index" aria-hidden="true">
+          {modelIndex + 1}
+        </span>
+        <div className="model-row__name">
+          <FieldLabel
+            htmlFor={`agent-provider-${providerIndex}-model-${modelIndex}-name`}
+          >
+            Name *
+          </FieldLabel>
+          <TextInput
+            id={`agent-provider-${providerIndex}-model-${modelIndex}-name`}
+            value={model.name}
+            onChange={(value) => onChange('name', value)}
+            disabled={disabled}
+            placeholder="model-id"
+            mono
+          />
+        </div>
+        <button
+          type="button"
+          className="model-row__toggle"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          aria-controls={optionalId}
+          disabled={disabled}
+        >
+          可选参数
+          {optionalCount > 0 ? `（已配置 ${optionalCount} 项）` : ''}
+        </button>
+        <button
+          type="button"
+          className="button button--ghost button--small icon-button model-row__remove"
+          onClick={onRemove}
+          disabled={disabled}
+          title="删除模型"
+          aria-label={`删除模型 ${label}`}
+        >
+          <Trash2 size={13} />
+          <span>删除</span>
+        </button>
+      </div>
+      {expanded ? (
+        <div className="model-row__optional" id={optionalId}>
+          <ModelOptionalFields
+            model={model}
+            providerIndex={providerIndex}
+            modelIndex={modelIndex}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+function ProviderCard({
+  provider,
+  index,
+  disabled,
+  onChange,
+  onAddModel,
+  onChangeModel,
+  onRemoveModel,
+  onRemove,
+}: {
+  provider: AgentProviderDraft;
+  index: number;
+  disabled: boolean;
+  onChange: (field: 'gateway' | 'api_key', value: string) => void;
+  onAddModel: () => void;
+  onChangeModel: (
+    modelIndex: number,
+    field: OptionalModelField | 'name',
+    value: string | number | undefined,
+  ) => void;
+  onRemoveModel: (modelIndex: number) => void;
+  onRemove: () => void;
+}): JSX.Element {
+  const problems = providerEntryProblems(provider);
+  return (
+    <article
+      className="provider-card"
+      aria-label={`Provider ${provider.name}`}
+    >
+      <header className="provider-card__head">
+        <h3 className="provider-card__name">{provider.name}</h3>
+        <div className="provider-card__meta">
+          <span className="provider-card__count">
+            {provider.models.length} 个模型
+          </span>
+          <button
+            type="button"
+            className="button button--ghost button--small icon-button"
+            onClick={onRemove}
+            disabled={disabled}
+            title="删除 Provider"
+            aria-label={`删除 Provider ${provider.name}`}
+          >
+            <Trash2 size={14} />
+            <span>删除</span>
+          </button>
+        </div>
+      </header>
+      <div className="admin-form-grid provider-card__fields">
+        <div className="form-field">
+          <FieldLabel htmlFor={`agent-provider-${index}-gateway`}>
+            Gateway *
+          </FieldLabel>
+          <TextInput
+            id={`agent-provider-${index}-gateway`}
+            value={provider.gateway}
+            onChange={(value) => onChange('gateway', value)}
+            disabled={disabled}
+            placeholder="https://gateway.example/v1"
+            mono
+          />
+        </div>
+        <div className="form-field">
+          <FieldLabel htmlFor={`agent-provider-${index}-key`}>
+            API Key *
+          </FieldLabel>
+          <TextInput
+            id={`agent-provider-${index}-key`}
+            value={provider.api_key}
+            onChange={(value) => onChange('api_key', value)}
+            disabled={disabled}
+            placeholder="API key"
+            mono
+          />
+        </div>
+      </div>
+      <section className="provider-models">
+        <div className="provider-models__head">
+          <h4>Models</h4>
+          <button
+            type="button"
+            className="button button--ghost button--small add-action"
+            onClick={onAddModel}
+            disabled={disabled}
+          >
+            <Plus size={14} />
+            添加 Model
+          </button>
+        </div>
+        {provider.models.length === 0 ? (
+          <p className="provider-empty">暂无模型</p>
+        ) : (
+          <div className="model-list">
+            {provider.models.map((model, modelIndex) => (
+              <ModelRow
+                key={`${provider.name}-${modelIndex}`}
+                model={model}
+                providerIndex={index}
+                modelIndex={modelIndex}
+                disabled={disabled}
+                onChange={(field, value) =>
+                  onChangeModel(modelIndex, field, value)
+                }
+                onRemove={() => onRemoveModel(modelIndex)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+      {problems.length > 0 ? (
+        <ul className="provider-card__errors">
+          {problems.map((problem) => (
+            <li key={problem}>{problem}</li>
+          ))}
+        </ul>
+      ) : null}
+    </article>
+  );
+}
+
+function ProviderConfigEditor({
+  providers,
+  product,
+  disabled,
+  onChange,
+}: {
+  providers: AgentProviderDraft[];
+  product: AgentProduct | undefined;
+  disabled: boolean;
+  onChange: (next: AgentProviderDraft[]) => void;
+}): JSX.Element {
+  const problem = providerRequirementProblem(product, providers);
+  const updateProvider = (
+    index: number,
+    field: 'gateway' | 'api_key',
+    value: string,
+  ): void => {
+    onChange(
+      providers.map((provider, current) =>
+        current === index ? { ...provider, [field]: value } : provider,
+      ),
+    );
+  };
+  const addModel = (index: number): void => {
+    onChange(
+      providers.map((provider, current) =>
+        current === index
+          ? { ...provider, models: [...provider.models, { name: '' }] }
+          : provider,
+      ),
+    );
+  };
+  const changeModel = (
+    providerIndex: number,
+    modelIndex: number,
+    field: OptionalModelField | 'name',
+    value: string | number | undefined,
+  ): void => {
+    onChange(
+      providers.map((provider, current) =>
+        current === providerIndex
+          ? {
+              ...provider,
+              models: updatedModels(provider.models, modelIndex, field, value),
+            }
+          : provider,
+      ),
+    );
+  };
+  const removeProvider = (index: number): void => {
+    onChange(providers.filter((_, current) => current !== index));
+  };
+  const removeModel = (providerIndex: number, modelIndex: number): void => {
+    onChange(
+      providers.map((provider, current) =>
+        current === providerIndex
+          ? {
+              ...provider,
+              models: provider.models.filter(
+                (_, modelCurrent) => modelCurrent !== modelIndex,
+              ),
+            }
+          : provider,
+      ),
+    );
+  };
+  return (
+    <div className="provider-editor">
+      {providers.length === 0 ? (
+        <div className="provider-empty-card">
+          <strong>暂无 Provider</strong>
+        </div>
+      ) : (
+        <div className="provider-list">
+          {providers.map((provider, index) => (
+            <ProviderCard
+              key={provider.name}
+              provider={provider}
+              index={index}
+              disabled={disabled}
+              onChange={(field, value) =>
+                updateProvider(index, field, value)
+              }
+              onAddModel={() => addModel(index)}
+              onChangeModel={(modelIndex, field, value) =>
+                changeModel(index, modelIndex, field, value)
+              }
+              onRemoveModel={(modelIndex) => removeModel(index, modelIndex)}
+              onRemove={() => removeProvider(index)}
+            />
+          ))}
+        </div>
+      )}
+      {problem ? (
+        <p className="form-error" role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function ProviderPanel({
+  providers,
+  product,
+  disabled,
+  onChange,
+}: {
+  providers: AgentProviderDraft[];
+  product: AgentProduct | undefined;
+  disabled: boolean;
+  onChange: (next: AgentProviderDraft[]) => void;
+}): JSX.Element {
+  const [adding, setAdding] = useState(false);
+
+  const addProvider = (provider: AgentProviderDraft): void => {
+    onChange([...providers, provider]);
+    setAdding(false);
+  };
+
+  return (
+    <Panel
+      title="Provider 与模型"
+      actions={
+        <div className="provider-panel__actions">
+          <span className="provider-panel__count">
+            {providers.length} 个
+          </span>
+          <button
+            type="button"
+            className="button button--ghost button--small add-action"
+            onClick={() => setAdding(true)}
+            disabled={disabled || adding}
+          >
+            <Plus size={15} />
+            添加 Provider
+          </button>
+        </div>
+      }
+    >
+      {adding ? (
+        <AddProviderForm
+          names={providers.map((provider) => provider.name)}
+          product={product}
+          disabled={disabled}
+          onAdd={addProvider}
+          onCancel={() => setAdding(false)}
+        />
+      ) : null}
+      <ProviderConfigEditor
+        providers={providers}
+        product={product}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </Panel>
   );
 }
 
@@ -387,16 +926,14 @@ function AgentCreationPanel({
   agent: AgentSettingsView;
   onCreated: (view: AgentSettingsView) => void;
 }): JSX.Element {
-  const [harness, setHarness] = useState(
-    agent.products[0]?.name ?? '',
-  );
-  const [workspace, setWorkspace] = useState('');
-  const [executable, setExecutable] = useState('');
-  const [configFile, setConfigFile] = useState('');
-  const [providerDraft, setProviderDraft] = useState<AdminJsonObject>({});
-  const [optionsText, setOptionsText] = useState('{}');
+  const [providers, setProviders] = useState<AgentProviderDraft[]>([]);
+  const [adding, setAdding] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const product = agent.products.find((item) => item.name === harness);
+
+  const addProvider = (provider: AgentProviderDraft): void => {
+    setProviders((previous) => [...previous, provider]);
+    setAdding(false);
+  };
 
   const createMutation = useMutation({
     mutationFn: (patch: AdminSettingsValues) =>
@@ -406,44 +943,9 @@ function AgentCreationPanel({
   });
 
   const create = (): void => {
-    if (!harness) {
-      setFormError('请选择 harness 实现。');
-      return;
-    }
-    const providerProblem = providerConfigurationProblem(product, providerDraft);
-    if (providerProblem) {
-      setFormError(providerProblem);
-      return;
-    }
-    let options: JsonValue = {};
-    try {
-      const parsed = JSON.parse(optionsText || '{}') as unknown;
-      if (
-        parsed === null ||
-        typeof parsed !== 'object' ||
-        Array.isArray(parsed)
-      ) {
-        setFormError('options 必须是 JSON 对象。');
-        return;
-      }
-      options = parsed as JsonValue;
-    } catch {
-      setFormError('options 不是合法 JSON。');
-      return;
-    }
-    const harnessPatch: AdminJsonObject = { impl: harness, options };
-    if (executable.trim()) {
-      harnessPatch.executable = executable.trim();
-    }
-    if (configFile.trim()) {
-      harnessPatch.config_file = configFile.trim();
-    }
-    if (Object.keys(providerDraft).length > 0) {
-      harnessPatch.provider = providerDraft;
-    }
-    const patch: AdminSettingsValues = { harness: harnessPatch };
-    if (workspace.trim()) {
-      patch.paths = { workspace: workspace.trim() };
+    const patch: AdminSettingsValues = {};
+    if (providers.length > 0) {
+      patch.provider_config = providerConfigValue(providers);
     }
     setFormError(null);
     createMutation.mutate(patch);
@@ -469,11 +971,8 @@ function AgentCreationPanel({
       }
     >
       <p className="muted">
-        还没有 Agent 配置。选择 Harness；Provider 是否必填、是否固定 Provider ID
-        由所选 Harness 决定，未要求时留空使用原生配置。配置 Provider 时
-        Provider ID 与 Base URL 同时填写；API Key 环境变量可选。LibView
-        只在本次显式创建时写入{' '}
-        <code className="mono">{agent.configPath}</code>，读取不会自动创建文件。
+        按需添加 Provider；创建时写入{' '}
+        <code className="mono">{agent.configPath}</code>。
       </p>
       {agent.blockedReason ? (
         <InlineNotice tone="warn" title="当前不可创建">
@@ -490,96 +989,31 @@ function AgentCreationPanel({
           {formError}
         </InlineNotice>
       ) : null}
-      <div className="admin-form-grid">
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-create-harness" hint="选择执行产品">
-            Harness
-          </FieldLabel>
-          <select
-            id="agent-create-harness"
-            className="select-input"
-            value={harness}
-            onChange={(event) => setHarness(event.target.value)}
-            disabled={disabled}
-          >
-            {agent.products.length === 0 ? (
-              <option value="">没有可用 Harness</option>
-            ) : null}
-            {agent.products.map((item) => (
-              <option value={item.name} key={item.name}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <ProviderFields
-          value={providerDraft}
-          product={product}
+      {adding ? (
+        <AddProviderForm
+          names={providers.map((provider) => provider.name)}
+          product={undefined}
           disabled={disabled}
-          onChange={(next) => setProviderDraft(next ?? {})}
+          onAdd={addProvider}
+          onCancel={() => setAdding(false)}
         />
-      </div>
-      <details className="advanced-settings">
-        <summary>高级 / 自动检测</summary>
-        <div className="admin-form-grid">
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-create-executable" hint="留空使用产品默认定位">
-              可执行程序
-            </FieldLabel>
-            <TextInput
-              id="agent-create-executable"
-              value={executable}
-              onChange={setExecutable}
-              disabled={disabled}
-              placeholder="opencode / python"
-              mono
-            />
-          </div>
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-create-config-file" hint="留空使用产品原生配置">
-              原生配置文件
-            </FieldLabel>
-            <TextInput
-              id="agent-create-config-file"
-              value={configFile}
-              onChange={setConfigFile}
-              disabled={disabled}
-              placeholder="绝对路径或相对 Agent 目录"
-              mono
-            />
-          </div>
-          <div className="form-field">
-            <FieldLabel
-              htmlFor="agent-create-workspace"
-              hint="仅 standalone Agent 使用；OpenLibr workflow 始终使用自己的 work directory"
-            >
-              Workspace（standalone）
-            </FieldLabel>
-            <TextInput
-              id="agent-create-workspace"
-              value={workspace}
-              onChange={setWorkspace}
-              disabled={disabled}
-              placeholder="留空使用服务当前工作目录"
-              mono
-            />
-          </div>
-        </div>
-        <div className="form-field">
-          <FieldLabel htmlFor="agent-create-options" hint="Harness options（JSON 对象）">
-            Harness options
-          </FieldLabel>
-          <textarea
-            id="agent-create-options"
-            className="text-input mono"
-            value={optionsText}
-            onChange={(event) => setOptionsText(event.target.value)}
-            disabled={disabled}
-            rows={5}
-            spellCheck={false}
-          />
-        </div>
-      </details>
+      ) : (
+        <button
+          type="button"
+          className="button button--ghost button--small provider-add-button add-action"
+          onClick={() => setAdding(true)}
+          disabled={disabled}
+        >
+          <Plus size={15} />
+          添加 Provider
+        </button>
+      )}
+      <ProviderConfigEditor
+        providers={providers}
+        product={undefined}
+        disabled={disabled}
+        onChange={setProviders}
+      />
     </Panel>
   );
 }
@@ -587,8 +1021,6 @@ function AgentCreationPanel({
 export function AgentSettingsPage(): JSX.Element {
   const queryClient = useQueryClient();
   const [edits, setEdits] = useState<EditState | null>(null);
-  const [optionsText, setOptionsText] = useState('{}');
-  const [optionsError, setOptionsError] = useState<string | null>(null);
   const [flash, setFlash] = useState<Flash | null>(null);
 
   const agentQuery = useQuery({
@@ -617,11 +1049,6 @@ export function AgentSettingsPage(): JSX.Element {
         revision: view.revision,
         externalRevision: null,
       });
-      const options = asObject(
-        asObject(getValue(values, 'harness')).options,
-      );
-      setOptionsText(JSON.stringify(options, null, 2));
-      setOptionsError(null);
     },
     [queryClient],
   );
@@ -659,16 +1086,6 @@ export function AgentSettingsPage(): JSX.Element {
     });
   }, [agent]);
 
-  useEffect(() => {
-    if (!agent?.values) {
-      return;
-    }
-    const options = asObject(
-      asObject(getValue(agent.values, 'harness')).options,
-    );
-    setOptionsText(JSON.stringify(options, null, 2));
-  }, [agent?.revision, agent?.values]);
-
   const draft = edits?.draft;
   const baseline = edits?.baseline;
 
@@ -690,7 +1107,7 @@ export function AgentSettingsPage(): JSX.Element {
       setFlash({
         tone: 'positive',
         title: 'Agent 配置已保存',
-        body: `配置写入 ${view.configPath}，并已把模型缓存标记为需要刷新；OpenLibr 业务配置未被修改。`,
+        body: `配置已写入 ${view.configPath}；模型缓存需要刷新。`,
       });
     },
   });
@@ -707,7 +1124,7 @@ export function AgentSettingsPage(): JSX.Element {
       setFlash({
         tone: 'positive',
         title: '模型缓存已刷新',
-        body: '模型发现结果已写入 Agent 模型缓存，不包含凭据。',
+        body: '模型发现结果已写入 Agent 模型缓存。',
       });
     },
   });
@@ -721,54 +1138,47 @@ export function AgentSettingsPage(): JSX.Element {
     );
   }, []);
 
-  const deleteDraft = useCallback((path: AdminPath): void => {
-    setFlash(null);
-    setEdits((previous) =>
-      previous
-        ? { ...previous, draft: deleteValue(previous.draft, path) }
-        : previous,
-    );
-  }, []);
+  const updateProviders = useCallback(
+    (next: AgentProviderDraft[]): void => {
+      updateDraft('provider_config', providerConfigValue(next));
+    },
+    [updateDraft],
+  );
 
   const dirty = edits ? !jsonEqual(edits.draft, edits.baseline) : false;
-  const patch = useMemo(
-    () => (edits ? diffValues(edits.baseline, edits.draft) : {}),
-    [edits],
-  );
-  const changes = useMemo(() => flattenDiff(patch), [patch]);
-
-  const updateOptions = (text: string): void => {
-    setOptionsText(text);
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setOptionsError('options 必须是 JSON 对象。');
-        return;
-      }
-      setOptionsError(null);
-      updateDraft('harness.options', parsed as AdminJsonObject);
-    } catch {
-      setOptionsError('options 不是合法 JSON。');
+  const patch = useMemo(() => {
+    if (!edits) {
+      return {};
     }
-  };
+    const next = diffValues(edits.baseline, edits.draft);
+    const providerConfigChanged = !jsonEqual(
+      asObject(edits.baseline.provider_config),
+      asObject(edits.draft.provider_config),
+    );
+    if (providerConfigChanged) {
+      next.provider_config = cloneJson(asObject(edits.draft.provider_config));
+    }
+    return next;
+  }, [edits]);
+  const changes = useMemo(() => flattenDiff(patch), [patch]);
 
   const fieldsDisabled = !agent?.exists || !agent.writable || saveMutation.isPending;
   const draftHarness = edits
     ? asObject(getValue(edits.draft, 'harness'))
     : {};
-  const providerProblem = providerConfigurationProblem(
-    agent?.products.find(
-      (item) => item.name === asString(draftHarness.impl),
-    ),
-    asObject(draftHarness.provider),
+  const providers = providerDrafts(
+    edits ? getValue(edits.draft, 'provider_config') : undefined,
   );
+  const draftProduct = agent?.products.find(
+    (item) => item.name === asString(draftHarness.impl),
+  );
+  const providerProblem = providerConfigurationProblem(draftProduct, providers);
 
   const canSave = Boolean(
     agent?.exists &&
       agent.writable &&
       edits?.revision &&
       dirty &&
-      !optionsError &&
       !providerProblem &&
       !saveMutation.isPending,
   );
@@ -801,7 +1211,7 @@ export function AgentSettingsPage(): JSX.Element {
       <>
         <PageHeader
           title="Agent 配置"
-          description="读取 Agent 自有 config.json、模型缓存与上下文。"
+          description="读取 Agent 配置。"
         />
         <Panel>
           <LoadingState label="正在读取 Agent 配置…" />
@@ -815,7 +1225,7 @@ export function AgentSettingsPage(): JSX.Element {
       <>
         <PageHeader
           title="Agent 配置"
-          description="读取 Agent 自有 config.json、模型缓存与上下文。"
+          description="读取 Agent 配置。"
         />
         <Panel>
           <ErrorState
@@ -833,7 +1243,7 @@ export function AgentSettingsPage(): JSX.Element {
       <>
         <PageHeader
           title="Agent 配置"
-          description="读取 Agent 自有 config.json、模型缓存与上下文。"
+          description="读取 Agent 配置。"
         />
         <Panel>
           <LoadingState label="正在整理 Agent 配置…" />
@@ -847,9 +1257,8 @@ export function AgentSettingsPage(): JSX.Element {
       <>
         <PageHeader
           title="Agent 配置"
-          description="读取 Agent 自有 config.json、模型缓存与上下文。"
+          description="读取 Agent 配置。"
         />
-        <DefaultModelNotice />
         <AgentCreationPanel
           agent={agent}
           onCreated={(view) => {
@@ -863,7 +1272,7 @@ export function AgentSettingsPage(): JSX.Element {
             setFlash({
               tone: 'positive',
               title: 'Agent 配置已创建',
-              body: '已写入 Agent 自有 config.json；请按需刷新模型缓存并在 OpenLibr 配置页选择默认 model。',
+              body: '已写入 Agent config.json，可刷新模型缓存。',
             });
           }}
         />
@@ -871,7 +1280,9 @@ export function AgentSettingsPage(): JSX.Element {
           eyebrow="Agent checks"
           title="Agent 环境检查"
           introTitle="Agent 静态环境可见性"
-          intro="检查 Agent 自有配置、harness 安装资源、执行环境和模型缓存；只做静态探测，不调用模型。"
+          intro="检查 Agent 自有配置、harness 安装资源、执行环境和模型缓存。"
+          introAsText
+          compact
           loadingLabel="正在执行 Agent 环境检查…"
           emptyMessage="服务端未返回 Agent 环境检查结果。"
           checks={checksQuery.data?.checks}
@@ -889,7 +1300,7 @@ export function AgentSettingsPage(): JSX.Element {
       <>
         <PageHeader
           title="Agent 配置"
-          description="读取 Agent 自有 config.json、模型缓存与上下文。"
+          description="读取 Agent 配置。"
         />
         <Panel>
           {agent.problem ? (
@@ -905,14 +1316,6 @@ export function AgentSettingsPage(): JSX.Element {
   }
 
   const harness = asObject(getValue(draft, 'harness'));
-  const provider = asObject(harness.provider);
-  const environment = asObject(getValue(draft, 'environment'));
-  const baselineEnvironment = asObject(getValue(baseline, 'environment'));
-  const harnessEnvironment = asObject(harness.environment);
-  const baselineHarnessEnvironment = asObject(
-    asObject(getValue(baseline, 'harness')).environment,
-  );
-  const exec = asObject(getValue(draft, 'exec'));
   const selectedHarness = asString(harness.impl);
   const product = agent.products.find((item) => item.name === selectedHarness);
   const models = agent.models;
@@ -930,7 +1333,7 @@ export function AgentSettingsPage(): JSX.Element {
     <>
       <PageHeader
         title="Agent 配置"
-        description="管理 Agent 自有的 Harness、Provider、options、exec、environment、模型缓存和上下文。保存不会写入 OpenLibr 业务 config.json。"
+        description="管理 Provider 与模型。"
         actions={
           <div className="settings-toolbar">
             <span
@@ -965,8 +1368,6 @@ export function AgentSettingsPage(): JSX.Element {
           </div>
         }
       />
-
-      <DefaultModelNotice />
 
       {agentQuery.isError ? (
         <InlineNotice tone="warn" title="刷新失败，保留上次 Agent 配置">
@@ -1023,7 +1424,7 @@ export function AgentSettingsPage(): JSX.Element {
 
       {agent.problem ? (
         <InlineNotice tone="danger" title="Agent 配置无效">
-          {agent.problem}。当前不能通过本页保存；请修正文件或重新创建 Agent 配置。
+          {agent.problem}。请修正文件或重新创建 Agent 配置。
         </InlineNotice>
       ) : null}
 
@@ -1033,290 +1434,20 @@ export function AgentSettingsPage(): JSX.Element {
         </InlineNotice>
       ) : null}
 
-      <Panel
-        eyebrow="Agent configuration"
-        title="Agent 自有配置"
-        actions={
-          <>
-            <Chip tone={agent.exists ? 'positive' : 'warn'}>
-              {agent.exists ? '配置已存在' : '配置缺失'}
-            </Chip>
-            <Chip tone={agent.writable ? 'info' : 'neutral'}>
-              {agent.writable ? '配置可写' : '配置不可写'}
-            </Chip>
-            {dirty ? <Chip tone="active">有未保存修改</Chip> : null}
-          </>
-        }
-      >
-        <div className="admin-status-grid">
-          <div>
-            <span>Agent 配置文件</span>
-            <code className="mono break-all">{agent.configPath}</code>
-          </div>
-          <div>
-            <span>revision</span>
-            <code className="mono break-all">{agent.revision ?? 'null'}</code>
-          </div>
-          <div>
-            <span>上下文目录</span>
-            <code className="mono break-all">{agent.contextsPath}</code>
-          </div>
-          <div>
-            <span>当前 harness</span>
-            <strong>{selectedHarness || '—'}</strong>
-          </div>
-        </div>
-      </Panel>
-
-      <Panel eyebrow="Harness" title="Harness 与 Provider">
-        <div className="admin-form-grid">
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-harness-impl" hint={product?.description ?? '选择执行产品'}>
-              Harness
-            </FieldLabel>
-            <select
-              id="agent-harness-impl"
-              className="select-input"
-              value={selectedHarness}
-              onChange={(event) =>
-                updateDraft('harness.impl', event.target.value)
-              }
-              disabled={fieldsDisabled}
-            >
-              {selectedHarness ? null : (
-                <option value="">未选择</option>
-              )}
-              {agent.products.map((item) => (
-                <option value={item.name} key={item.name}>
-                  {item.name}
-                </option>
-              ))}
-              {selectedHarness &&
-              !agent.products.some((item) => item.name === selectedHarness) ? (
-                <option value={selectedHarness}>
-                  {selectedHarness}（未注册，仅保留当前配置）
-                </option>
-              ) : null}
-            </select>
-          </div>
-          <ProviderFields
-            value={provider}
-            product={product}
-            disabled={fieldsDisabled}
-            onChange={(next) =>
-              next === null
-                ? deleteDraft('harness.provider')
-                : updateDraft('harness.provider', next)
-            }
-          />
-        </div>
-
-        <details className="advanced-settings">
-          <summary>高级 / 自动检测</summary>
-          <div className="admin-form-grid">
-            <div className="form-field">
-              <FieldLabel htmlFor="agent-executable" hint="留空使用产品默认定位">
-                可执行程序
-              </FieldLabel>
-              <TextInput
-                id="agent-executable"
-                value={asString(harness.executable)}
-                onChange={(value) =>
-                  updateDraft('harness.executable', value === '' ? null : value)
-                }
-                disabled={fieldsDisabled}
-                placeholder="opencode / python"
-                mono
-              />
-            </div>
-
-            <div className="form-field">
-              <FieldLabel htmlFor="agent-config-file" hint="留空使用产品原生配置">
-                原生配置文件
-              </FieldLabel>
-              <TextInput
-                id="agent-config-file"
-                value={asString(harness.config_file)}
-                onChange={(value) =>
-                  updateDraft(
-                    'harness.config_file',
-                    value === '' ? null : value,
-                  )
-                }
-                disabled={fieldsDisabled}
-                placeholder="绝对路径或相对 Agent 目录"
-                mono
-              />
-            </div>
-
-            <div className="form-field">
-              <FieldLabel
-                htmlFor="agent-workspace"
-                hint="仅 standalone Agent 使用；OpenLibr workflow 始终使用自己的 work directory"
-              >
-                Workspace（standalone）
-              </FieldLabel>
-              <TextInput
-                id="agent-workspace"
-                value={asString(getValue(draft, 'paths.workspace'))}
-                onChange={(value) => updateDraft('paths.workspace', value)}
-                disabled={fieldsDisabled}
-                placeholder="绝对路径"
-                mono
-              />
-            </div>
-          </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-options" hint="Harness options（JSON 对象）">
-              Harness options
-            </FieldLabel>
-            <textarea
-              id="agent-options"
-              className="text-input mono"
-              value={optionsText}
-              onChange={(event) => updateOptions(event.target.value)}
-              disabled={fieldsDisabled}
-              rows={6}
-              spellCheck={false}
-            />
-            {optionsError ? (
-              <p className="form-error" role="alert">
-                {optionsError}
-              </p>
-            ) : null}
-          </div>
-        </details>
-      </Panel>
-
-      <Panel eyebrow="Execution environment" title="Exec 与执行策略">
-        <div className="admin-form-grid">
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-exec-mode" hint="sandbox 使用隔离运行；host 仅用于可信开发">
-              执行模式
-            </FieldLabel>
-            <select
-              id="agent-exec-mode"
-              className="select-input"
-              value={asString(exec.mode, 'sandbox')}
-              onChange={(event) =>
-                updateDraft('exec.mode', event.target.value)
-              }
-              disabled={fieldsDisabled}
-            >
-              {execModes.map((item) => (
-                <option value={item.value} key={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-exec-workspace">工作区访问权限</FieldLabel>
-            <select
-              id="agent-exec-workspace"
-              className="select-input"
-              value={asString(exec.workspace_access, 'read-only')}
-              onChange={(event) =>
-                updateDraft('exec.workspace_access', event.target.value)
-              }
-              disabled={fieldsDisabled}
-            >
-              {workspaceModes.map((item) => (
-                <option value={item.value} key={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-field">
-            <FieldLabel htmlFor="agent-exec-backend" hint="沙箱模式使用的后端程序">
-              沙箱后端程序
-            </FieldLabel>
-            <TextInput
-              id="agent-exec-backend"
-              value={asString(exec.backend_executable, 'bwrap')}
-              onChange={(value) =>
-                updateDraft('exec.backend_executable', value)
-              }
-              disabled={fieldsDisabled}
-              mono
-            />
-          </div>
-
-          <div className="form-field form-field--checks">
-            <span className="form-label__text">执行开关</span>
-            <label className="check-line">
-              <input
-                type="checkbox"
-                checked={asBoolean(exec.network, true)}
-                onChange={(event) =>
-                  updateDraft('exec.network', event.target.checked)
-                }
-                disabled={fieldsDisabled}
-              />
-              允许沙箱网络访问
-            </label>
-            <label className="check-line">
-              <input
-                type="checkbox"
-                checked={asBoolean(exec.persist_sessions, true)}
-                onChange={(event) =>
-                  updateDraft('exec.persist_sessions', event.target.checked)
-                }
-                disabled={fieldsDisabled}
-              />
-              保留会话数据
-            </label>
-          </div>
-        </div>
-        <p className="form-hint">
-          高级 exec 路径、bindings、runtime paths 与 inherit environment 仍保存在 Agent
-          config.json；本页只编辑常用开关，未提交字段保持原样。
-        </p>
-      </Panel>
-
-      <Panel eyebrow="Environment" title="环境变量">
-        <InlineNotice tone="info" title="敏感值保护" icon={<ShieldAlert size={17} />}>
-          已脱敏变量在未显式替换时不会进入保存补丁；空白占位不会覆盖原秘密值。
-        </InlineNotice>
-        <div className="section-heading">
-          <h3>通用 environment</h3>
-          <span className="muted">AgentConfig.environment</span>
-        </div>
-        <EnvironmentEditor
-          title="通用环境变量"
-          hint="保存为 AgentConfig 根级 environment。"
-          prefix={['environment']}
-          values={environment}
-          baseline={baselineEnvironment}
-          disabled={fieldsDisabled}
-          onChange={updateDraft}
-          onDelete={deleteDraft}
-        />
-        <div className="section-heading">
-          <h3>Harness environment</h3>
-          <span className="muted">AgentConfig.harness.environment</span>
-        </div>
-        <EnvironmentEditor
-          title="Harness 环境变量"
-          hint="只作用于当前 harness；与通用 environment 合并时 harness 值优先。"
-          prefix={['harness', 'environment']}
-          values={harnessEnvironment}
-          baseline={baselineHarnessEnvironment}
-          disabled={fieldsDisabled}
-          onChange={updateDraft}
-          onDelete={deleteDraft}
-        />
-      </Panel>
+      <ProviderPanel
+        providers={providers}
+        product={product}
+        disabled={fieldsDisabled}
+        onChange={updateProviders}
+      />
 
       <StaticChecksPanel
         eyebrow="Agent checks"
         title="Agent 环境检查"
         introTitle="Agent 静态环境可见性"
-        intro="检查 Agent 自有配置、harness 安装资源、执行环境和模型缓存；只做静态探测，不调用模型，也不根据 TCP 连接宣称模型可用。"
+        intro="检查 Agent 自有配置、harness 安装资源、执行环境和模型缓存。"
+        introAsText
+        compact
         loadingLabel="正在执行 Agent 环境检查…"
         emptyMessage="服务端未返回 Agent 环境检查结果。"
         checks={agentChecks}
@@ -1327,7 +1458,7 @@ export function AgentSettingsPage(): JSX.Element {
       />
 
       <Panel
-        eyebrow="Model cache"
+        eyebrow="Models"
         title="模型缓存"
         actions={
           <button
@@ -1344,28 +1475,16 @@ export function AgentSettingsPage(): JSX.Element {
           </button>
         }
       >
-        <p className="muted">
-          缓存位于 <code className="mono">{agent.configPath.replace(/config\.json$/, 'models.json')}</code>，
-          只保存模型列表、发现时间和失效标记等元数据，不含凭据。模型列表来自
-          Harness 模型发现，不能在页面手工添加。reasoning 仅用于展示和执行，
-          不参与 OpenLibr 默认 model 选择；context window 暂不提供，页面不展示。
-          刷新模型会重新发现并更新缓存；保存 Agent 配置后缓存会标记为失效。
+        <p className="model-cache-hint">
+          默认模型在 <a href="#/settings">OpenLibr 配置</a> 选择。
         </p>
-        <div className="admin-status-grid">
-          <div>
-            <span>harness</span>
-            <strong>{models.harness ?? '—'}</strong>
-          </div>
-          <div>
-            <span>发现时间</span>
-            <code className="mono">{models.discoveredAt ?? '未发现'}</code>
-          </div>
-          <div>
-            <span>状态</span>
-            <Chip tone={models.stale ? 'warn' : models.available ? 'positive' : 'neutral'}>
-              {models.stale ? '已失效，需要刷新' : models.available ? '可用' : '不可用'}
-            </Chip>
-          </div>
+        <div className="model-cache-summary">
+          <Chip tone="neutral">{models.harness ?? '未发现'}</Chip>
+          <span>{models.entries.length} 个模型</span>
+          <span>更新于 {models.discoveredAt ?? '未发现'}</span>
+          <Chip tone={models.stale ? 'warn' : models.available ? 'positive' : 'neutral'}>
+            {models.stale ? '已失效' : models.available ? '可用' : '不可用'}
+          </Chip>
         </div>
         {models.reason ? (
           <InlineNotice tone="warn" title="模型缓存提示">
@@ -1378,35 +1497,43 @@ export function AgentSettingsPage(): JSX.Element {
           </InlineNotice>
         ) : null}
         {models.entries.length > 0 ? (
-          <div className="chip-row">
-            {models.entries.map((entry) => (
-              <Chip tone="neutral" key={entry.label}>
-                {entry.label}
-                {entry.reasoning ? ` · reasoning ${entry.reasoning}` : ''}
-              </Chip>
-            ))}
+          <div className="model-cache-table">
+            <div className="model-cache-table__head">
+              <span>模型</span>
+              <span>推理</span>
+            </div>
+            <ul className="model-cache-list">
+              {models.entries.map((entry) => (
+                <li key={entry.label}>
+                  <span className="model-cache-list__name">{entry.label}</span>
+                  <span className="model-cache-list__reasoning">
+                    {entry.reasoning ? `reasoning ${entry.reasoning}` : '—'}
+                  </span>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : (
-          <p className="muted">缓存中没有模型；请刷新或检查 Agent harness 配置。</p>
+          <p className="muted">缓存中没有模型。</p>
         )}
       </Panel>
 
-      <Panel eyebrow="Contexts" title="上下文">
-        <p className="muted">
-          上下文位于 <code className="mono">{agent.contextsPath}</code>，只列出已保存实例标识，不读取正文。
-        </p>
-        {agent.contexts.length === 0 ? (
-          <p className="muted">还没有保存的上下文。</p>
-        ) : (
-          <ul className="plain-list">
-            {agent.contexts.map((context) => (
-              <li key={context}>
-                <code className="mono">{context}</code>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
+      <CollapsibleSection title="高级配置">
+        <dl className="advanced-settings__list">
+          <div>
+            <dt>配置文件</dt>
+            <dd><code className="mono break-all">{agent.configPath}</code></dd>
+          </div>
+          <div>
+            <dt>revision</dt>
+            <dd><code className="mono break-all">{agent.revision ?? 'null'}</code></dd>
+          </div>
+          <div>
+            <dt>上下文目录</dt>
+            <dd><code className="mono break-all">{agent.contextsPath}</code></dd>
+          </div>
+        </dl>
+      </CollapsibleSection>
 
       {patchEntries.length > 0 ? (
         <Panel
@@ -1417,9 +1544,6 @@ export function AgentSettingsPage(): JSX.Element {
             </Chip>
           }
         >
-          <p className="muted">
-            仅提交下列 Agent 配置字段；未编辑字段保持原样，OpenLibr 业务 config.json 不会被修改。
-          </p>
           <div className="change-review">
             {patchEntries.map((entry) => (
               <div className="change-review__row" key={entry.key}>
@@ -1444,11 +1568,6 @@ export function AgentSettingsPage(): JSX.Element {
               </div>
             ))}
           </div>
-          {optionsError ? (
-            <InlineNotice tone="danger" title="options 输入无效">
-              请先修正 Harness options JSON 后再保存。
-            </InlineNotice>
-          ) : null}
           <div className="panel-actions-row">
             <button
               type="button"

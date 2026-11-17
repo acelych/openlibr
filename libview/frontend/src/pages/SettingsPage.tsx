@@ -24,6 +24,7 @@ import type {
 } from '../api/types';
 import { Chip } from '../components/Chip';
 import {
+  CollapsibleSection,
   FieldLabel,
   TextInput,
 } from '../components/admin/FormControls';
@@ -113,6 +114,13 @@ export function SettingsPage(): JSX.Element {
     retry: 1,
   });
 
+  const agentQuery = useQuery({
+    queryKey: queryKeys.adminAgent,
+    queryFn: ({ signal }) => api.adminAgentSettings(signal),
+    refetchOnWindowFocus: false,
+    retry: 1,
+  });
+
   const settings = settingsQuery.data;
 
   const applyView = useCallback(
@@ -184,7 +192,7 @@ export function SettingsPage(): JSX.Element {
       setFlash({
         tone: 'positive',
         title: 'OpenLibr 配置已保存',
-        body: '后续调用会读取新的业务配置和默认 model 选择；Agent 配置与模型缓存保持不变。',
+        body: '后续调用会读取新的业务配置和默认 model 选择。',
       });
     },
   });
@@ -262,6 +270,13 @@ export function SettingsPage(): JSX.Element {
 
   const fieldsDisabled = !settings?.exists || managementPending;
 
+  const rawHarness = draft ? getValue(draft, 'harness') : null;
+  const harnessValue = typeof rawHarness === 'string' ? rawHarness : '';
+  const harnessChoices = agentQuery.data?.products.map((product) => product.name) ?? [];
+  const harnessOptions =
+    harnessValue && !harnessChoices.includes(harnessValue)
+      ? [harnessValue, ...harnessChoices]
+      : harnessChoices;
   const rawModel = draft ? getValue(draft, 'model') : null;
   const modelValue = typeof rawModel === 'string' ? rawModel : '';
   const cachedModels = modelsQuery.data?.models ?? [];
@@ -435,7 +450,7 @@ export function SettingsPage(): JSX.Element {
     <>
       <PageHeader
         title="OpenLibr 配置"
-        description="编辑 OpenLibr 业务配置、默认 model 选择与知识库生命周期。Agent 配置、模型缓存和上下文在“Agent 配置”页独立管理；本页不会写回 Agent 配置文件。"
+        description="编辑 OpenLibr 业务配置、默认 model 选择与知识库生命周期。"
         actions={
           <div className="settings-toolbar">
             <span
@@ -535,49 +550,6 @@ export function SettingsPage(): JSX.Element {
         </InlineNotice>
       ) : null}
 
-      <Panel
-        eyebrow="OpenLibr configuration"
-        title="业务配置"
-        actions={
-          <>
-            <Chip tone={settings.exists ? 'positive' : 'warn'}>
-              {settings.exists ? '配置已存在' : '尚未创建配置'}
-            </Chip>
-            <Chip tone={settings.writable ? 'info' : 'neutral'}>
-              {settings.writable ? '配置可写' : '配置不可写'}
-            </Chip>
-            <Chip tone={libraryWritable ? 'info' : 'warn'}>
-              {libraryWritable ? '库操作可用' : '库操作不可用'}
-            </Chip>
-            {dirty ? <Chip tone="active">有未保存修改</Chip> : null}
-          </>
-        }
-      >
-        <div className="admin-status-grid">
-          <div>
-            <span>配置文件</span>
-            <code className="mono break-all">{settings.configPath}</code>
-          </div>
-          <div>
-            <span>revision</span>
-            <code className="mono break-all">{settings.revision ?? 'null'}</code>
-          </div>
-          <div>
-            <span>默认 model</span>
-            <strong>{modelValue || '产品原生默认'}</strong>
-          </div>
-          <div>
-            <span>知识库</span>
-            <code className="mono break-all">
-              {settings.library.path ?? '未配置'}
-            </code>
-          </div>
-        </div>
-        {settings.blockedReason ? (
-          <p className="form-hint">服务端阻止原因：{settings.blockedReason}</p>
-        ) : null}
-      </Panel>
-
       {!settings.exists ? (
         <Panel
           eyebrow="Create"
@@ -598,8 +570,7 @@ export function SettingsPage(): JSX.Element {
           }
         >
           <p className="muted">
-            配置尚不存在。GET 设置接口不会创建文件；下方展示默认值，仅供查看。显式创建后才会写入
-            <code className="mono"> {settings.configPath}</code>。
+            配置尚不存在，创建后写入配置文件。
           </p>
           {createBlockedReason ? (
             <p className="form-hint form-hint--warn">
@@ -614,24 +585,46 @@ export function SettingsPage(): JSX.Element {
         </Panel>
       ) : null}
 
-      <Panel eyebrow="Model selection" title="默认模型">
-        <p className="muted">
-          模型下拉选项来自 Agent 模型缓存，保存结果写回 OpenLibr 业务配置。
-          Agent 配置和模型缓存本身在“Agent 配置”页维护。
-        </p>
-        {modelsUnavailable ? (
-          <InlineNotice tone="warn" title="Agent 模型缓存不可用">
-            <p>
-              {errorMessage(modelsQuery.error)}。可前往{' '}
-              <a href="#/agent">Agent 配置</a> 刷新模型缓存后再选择。
-            </p>
-          </InlineNotice>
-        ) : null}
-        <div className="admin-form-grid">
+      <Panel eyebrow="Agent" title="Agent 执行">
+        <div className="admin-form-grid admin-form-grid--dense">
+          <div className="form-field">
+            <FieldLabel
+              htmlFor="admin-harness"
+              hint="决定 OpenLibr 调用哪个 harness；列表来自 Agent 适配器。"
+            >
+              Harness
+            </FieldLabel>
+            <select
+              id="admin-harness"
+              className="select-input"
+              value={harnessValue}
+              onChange={(event) =>
+                updateDraft('harness', event.target.value)
+              }
+              disabled={fieldsDisabled}
+            >
+              {harnessOptions.length === 0 ? (
+                <option value={harnessValue}>
+                  {harnessValue || '没有可用 Harness'}
+                </option>
+              ) : null}
+              {harnessOptions.map((name) => (
+                <option value={name} key={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            {agentQuery.isError ? (
+              <p className="form-hint">
+                无法读取 Harness 列表：{errorMessage(agentQuery.error)}
+              </p>
+            ) : null}
+          </div>
+
           <div className="form-field">
             <FieldLabel
               htmlFor="admin-default-model"
-              hint="留空使用产品原生默认模型；选项来自 Agent 模型缓存。"
+              hint="模型下拉选项来自 Agent 模型缓存；留空使用产品原生默认模型。"
             >
               默认 model
             </FieldLabel>
@@ -659,13 +652,21 @@ export function SettingsPage(): JSX.Element {
                 ? `缓存 harness：${modelsQuery.data.harness ?? '未知'} · 发现时间：${modelsQuery.data.discoveredAt ?? '未知'}`
                 : '尚未读取到模型缓存。'}
             </p>
+            {modelsUnavailable ? (
+              <InlineNotice tone="warn" title="Agent 模型缓存不可用">
+                <p>
+                  {errorMessage(modelsQuery.error)}。可前往{' '}
+                  <a href="#/agent">Agent 配置</a> 刷新模型缓存后再选择。
+                </p>
+              </InlineNotice>
+            ) : null}
           </div>
+        </div>
 
-          <div className="form-field">
-            <FieldLabel
-              htmlFor="admin-log-level"
-              hint="后续调用读取；不改变已运行进程的环境"
-            >
+        <div className="settings-run-policy">
+          <span className="settings-run-policy__label">运行策略</span>
+          <div className="form-field form-field--inline">
+            <FieldLabel htmlFor="admin-log-level">
               日志等级
             </FieldLabel>
             <select
@@ -688,10 +689,7 @@ export function SettingsPage(): JSX.Element {
       </Panel>
 
       <Panel eyebrow="Business paths" title="业务路径">
-        <p className="muted">
-          这里只编辑 OpenLibr 业务路径；Agent 配置目录、exec 与 environment 不属于本页。
-        </p>
-        <div className="admin-form-grid">
+        <div className="admin-form-grid admin-form-grid--dense">
           {pathFields.map((field) => {
             const path = `paths.${field.key}`;
             return (
@@ -733,7 +731,9 @@ export function SettingsPage(): JSX.Element {
         eyebrow="Application checks"
         title="应用资源检查"
         introTitle="应用资源可见性"
-        intro="显示完整的 OpenLibr 应用检查：Python、Git，以及配置、知识库、state、日志、临时和产物路径；不调用模型，也不根据 TCP 连接宣称模型可用。"
+        intro="检查 Python、Git 与 OpenLibr 配置、知识库、state、日志、临时和产物路径。"
+        introAsText
+        compact
         loadingLabel="正在执行应用资源检查…"
         emptyMessage="服务端未返回应用资源检查结果。"
         checks={checksQuery.data?.checks}
@@ -745,7 +745,6 @@ export function SettingsPage(): JSX.Element {
 
       <LibraryPanel
         library={settings.library}
-        revision={settings.revision}
         configExists={settings.exists}
         writable={libraryWritable}
         blockedReason={libraryBlockedReason}
@@ -777,6 +776,19 @@ export function SettingsPage(): JSX.Element {
         onReset={resetLibrary}
       />
 
+      <CollapsibleSection title="高级配置" hint="配置文件与 revision">
+        <dl className="advanced-settings__list">
+          <div>
+            <dt>配置文件</dt>
+            <dd><code className="mono break-all">{settings.configPath}</code></dd>
+          </div>
+          <div>
+            <dt>revision</dt>
+            <dd><code className="mono break-all">{settings.revision ?? 'null'}</code></dd>
+          </div>
+        </dl>
+      </CollapsibleSection>
+
       {patchEntries.length > 0 ? (
         <Panel
           title="保存前变更"
@@ -786,9 +798,7 @@ export function SettingsPage(): JSX.Element {
             </Chip>
           }
         >
-          <p className="muted">
-            仅提交下列用户改动字段；未编辑的业务配置保持原样。Agent 配置与模型缓存不会被本页修改。
-          </p>
+          <p className="muted">提交以下字段。</p>
           <div className="change-review">
             {patchEntries.map((entry) => (
               <div className="change-review__row" key={entry.key}>
@@ -815,7 +825,7 @@ export function SettingsPage(): JSX.Element {
           </div>
           {hasFormErrors ? (
             <InlineNotice tone="danger" title="存在未完成的表单输入">
-              请修正上方列出的问题后再保存；已输入的内容不会丢失。
+              请修正上方列出的问题后再保存。
             </InlineNotice>
           ) : null}
           <div className="panel-actions-row">

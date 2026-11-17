@@ -206,10 +206,6 @@ export function NetworkPage(): JSX.Element {
             </summary>
             <div className="notice__body" style={{ padding: '0 14px 12px' }}>
               <p>{data.note || '网卡流量是宿主机总计数，不是 OpenLibr 专属流量。'}</p>
-              <p>
-                网卡可用、TCP 已连接、模型 API 请求成功是三个不同事实。本页不展示模型
-                HTTP 健康、延迟或吞吐。
-              </p>
             </div>
           </details>
 
