@@ -169,17 +169,6 @@ def test_save_to_without_expected_revision_keeps_the_published_revision(tmp_path
     assert first.revision == 1
 
     first.saveTo(directory)
-
-    assert AgentConfig.loadFrom(
-        directory, impl=StoreHarness,
-    ).revision == 1
-
-
-def test_save_to_without_expected_revision_keeps_the_revision_when_values_change(
-    tmp_path,
-):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    configured(tmp_path).saveTo(directory, expectedRevision=None)
     assert AgentConfig.loadFrom(
         directory, impl=StoreHarness,
     ).revision == 1
@@ -192,21 +181,6 @@ def test_save_to_without_expected_revision_keeps_the_revision_when_values_change
     loaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
     assert loaded.revision == 1
     assert loaded.provider_config.require("vendor").api_key == "updated"
-
-
-def test_save_to_keeps_the_harness_in_memory_without_persisting_it(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    saved = configured(tmp_path)
-    saved.saveTo(directory, expectedRevision=None)
-
-    document = json.loads(
-        AgentConfig.configPath(directory).read_text(encoding="utf-8"),
-    )
-    assert set(document) == {"provider_config", "revision"}
-
-    loaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert loaded.harness.impl is StoreHarness
-    assert loaded.provider_config == saved.provider_config
 
 
 def test_first_configuration_is_created_explicitly_through_agent_config(tmp_path):

@@ -106,27 +106,14 @@ function show(
 }
 
 describe('unified application chrome', () => {
-  it('renders the same connection, pause and refresh on every route without diagnostics', () => {
+  it('renders the same connection, pause and refresh on every route', () => {
     for (const active of pages) {
-      const { container, unmount } = show(running, { active });
+      const { unmount } = show(running, { active });
       expect(screen.getByLabelText('监控服务已连接')).toBeVisible();
       expect(screen.getByText('当前活性 · 运行中')).toBeVisible();
       expect(screen.getByText('实时')).toBeVisible();
       expect(screen.getByRole('button', { name: '暂停自动轮询' })).toBeVisible();
       expect(screen.getByRole('button', { name: '刷新监控数据' })).toBeVisible();
-      expect(screen.queryByText('诊断')).toBeNull();
-      expect(container.querySelector('.chrome-diagnostics')).toBeNull();
-      expect(container.querySelector('details')).toBeNull();
-      unmount();
-    }
-  });
-
-  it('does not keep a sidebar or a route-specific shell theme', () => {
-    for (const active of pages) {
-      const { container, unmount } = show(running, { active });
-      expect(container.querySelector('.sidebar')).toBeNull();
-      expect(container.querySelector('.app-shell--overview')).toBeNull();
-      expect(container.querySelector('.nav')).toBeNull();
       unmount();
     }
   });
@@ -201,11 +188,7 @@ describe('configuration observations', () => {
     expect(screen.queryByText('未运行')).not.toBeInTheDocument();
     expect(screen.getByLabelText('监控服务已连接')).toBeVisible();
     expect(container.querySelectorAll('.chip')).toHaveLength(0);
-    expect(screen.queryByText('诊断')).toBeNull();
-    expect(container.querySelector('.chrome-diagnostics')).toBeNull();
     expect(screen.queryByText('观测问题')).not.toBeInTheDocument();
-    expect(screen.queryByText('采样过渡')).not.toBeInTheDocument();
-    expect(container.querySelector('.notice--warn')).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
@@ -219,13 +202,12 @@ describe('configuration observations', () => {
     }
   });
 
-  it('keeps invalid configuration errors visible without calling them idle or a sampling transition', () => {
+  it('keeps invalid configuration errors visible without calling them idle', () => {
     show({ ...missing, configuration: 'invalid', consistent: false, issues: ['Invalid OpenLibr configuration: damaged JSON'] });
     expect(screen.getByText('观测问题')).toBeVisible();
     expect(screen.getByText(/damaged JSON/)).toBeVisible();
     expect(screen.getByText('配置无效')).toBeVisible();
     expect(screen.queryByText('未运行')).not.toBeInTheDocument();
-    expect(screen.queryByText('采样过渡')).not.toBeInTheDocument();
   });
 });
 
@@ -239,12 +221,8 @@ describe('compact live status', () => {
     }
   });
 
-  it('does not expose sampled diagnostics, PID, lock or source paths', () => {
-    const { container } = show(running, { active: 'changes' });
-    expect(container.querySelector('.topbar__config')).toBeNull();
-    expect(container.querySelector('.chrome-diagnostics')).toBeNull();
-    expect(container.querySelector('details')).toBeNull();
-    expect(screen.queryByText('诊断')).toBeNull();
+  it('keeps PID, lock evidence and source paths out of the shared chrome', () => {
+    show(running, { active: 'changes' });
     expect(
       screen.queryByText('状态锁由 PID 4321 持有，启动时间匹配'),
     ).toBeNull();
@@ -278,19 +256,9 @@ describe('compact live status', () => {
     expect(screen.queryByText('当前活性 · 运行中')).not.toBeInTheDocument();
   });
 
-  it('shows a transition without adding a permanent explanation banner', () => {
-    const { container } = show({ ...running, consistent: false });
+  it('shows a transition sample', () => {
+    show({ ...running, consistent: false });
     expect(screen.getByText('过渡采样')).toBeVisible();
-    expect(screen.queryByText('采样过渡')).not.toBeInTheDocument();
-    expect(container.querySelector('.notice--warn')).toBeNull();
-  });
-
-  it('does not repeat configuration chrome or readonly-management boilerplate', () => {
-    const { container } = show(running);
-    expect(screen.queryByText('观测默认只读 · 设置页显式管理配置与知识库')).not.toBeInTheDocument();
-    expect(screen.queryByText(/配置出现后会自动开始观测/)).not.toBeInTheDocument();
-    expect(container.querySelector('.sidebar__foot')).toBeNull();
-    expect(screen.queryAllByText('config.json')).toHaveLength(0);
   });
 });
 

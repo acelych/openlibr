@@ -16,10 +16,6 @@ from .support import nativeHarness, nativeProvider
 pytestmark = pytest.mark.unit
 
 
-def test_native_has_no_product_options():
-    assert NativeHarness.configSchema() == ()
-
-
 def test_provider_is_required_but_a_missing_model_fails_the_run(tmp_path):
     harness = nativeHarness(tmp_path, model=None)
     context = AgentContext("no-model", tmp_path / "work")

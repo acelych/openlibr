@@ -1,8 +1,5 @@
 """Agent configuration values, provider documents and runtime separation."""
 
-import json
-from pathlib import Path
-
 import pytest
 
 from openlibr.agent import (
@@ -11,14 +8,13 @@ from openlibr.agent import (
     AgentConfigRequestError,
     AgentRuntime,
     EnvironmentPolicy,
+    Harness,
     HarnessConfig,
     ModelEntry,
-    ModelSpec,
-    PathConfig,
     ProviderConfig,
     ProviderEntry,
 )
-from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
+from openlibr.agent.harness.entry import OpenCodeHarness
 
 
 pytestmark = pytest.mark.unit
@@ -157,28 +153,6 @@ def test_harness_config_only_keeps_impl():
         assert not hasattr(group, name)
 
 
-def test_native_requires_the_native_provider_entry():
-    with pytest.raises(ValueError, match="requires a provider configuration"):
-        AgentConfigBuilder().harness(NativeHarness).build()
-
-    config = AgentConfig(
-        HarnessConfig(NativeHarness), providerConfig(name="vendor"),
-    )
-    with pytest.raises(ValueError, match="requires provider id 'native'"):
-        config.toBuilder().build()
-
-
-def test_opencode_model_provider_must_match_a_configured_provider():
-    config = AgentConfig(
-        HarnessConfig(OpenCodeHarness),
-        providerConfig(name="vendor"),
-        model=ModelSpec("other", "model"),
-    )
-
-    with pytest.raises(ValueError, match="does not match the model provider"):
-        config.toBuilder().build()
-
-
 def test_document_rejects_duplicate_json_keys(tmp_path):
     path = tmp_path / "config.json"
     path.write_text(
@@ -220,3 +194,82 @@ def test_with_sections_updates_provider_configuration_only():
     )
     with pytest.raises(AgentConfigRequestError, match="Unsupported"):
         config.withSections({"paths": {"workspace": "/tmp"}})
+
+
+class PrepareEchoHarness(Harness):
+    name = "prepare-echo-test"
+
+    def listModels(self):
+        return []
+
+    def _executeNative(self) -> None:
+        return None
+
+
+class PrepareHarness(Harness):
+    name = "prepare-harness-test"
+    observations: list[tuple] = []
+
+    @classmethod
+    def _configure(
+        cls, rootBuilder, *, environment=None, paths=None,
+        configDirectory=None, settings=None,
+    ) -> None:
+        cls.observations.append(
+            (dict(environment or {}), paths, configDirectory, settings),
+        )
+
+    def listModels(self):
+        return []
+
+    def _executeNative(self) -> None:
+        return None
+
+
+def test_prepare_copies_values_without_reconstructing_a_builder_subclass():
+    class CustomBuilder(AgentConfigBuilder):
+        def __init__(self, *, environment):
+            super().__init__()
+            self.harness(PrepareEchoHarness)
+            self.environment.set("SETUP", environment)
+
+    builder = CustomBuilder(environment="keep this setup")
+    prepared = Harness.prepare(builder)
+    assert prepared.harness.impl is PrepareEchoHarness
+    assert builder.build().harness.impl is PrepareEchoHarness
+    assert builder.environment() == {"SETUP": "keep this setup"}
+
+
+def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
+    PrepareHarness.observations.clear()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    builder = (
+        AgentConfig.builder()
+        .paths.workspace(workspace)
+        .paths.adapter(tmp_path / "adapter")
+        .exec.mode("host")
+        .exec.temp_root(tmp_path / "runs")
+        .exec.artifact_directory(tmp_path / "artifacts")
+        .harness(PrepareHarness)
+    )
+    builder.environment.update({"ROOT": "1"})
+    settings = {"setting": True}
+
+    config = Harness.prepare(
+        builder,
+        paths={"named": "value"},
+        configDirectory=tmp_path,
+        settings=settings,
+    )
+
+    assert config.harness.impl is PrepareHarness
+    assert PrepareHarness.observations == [
+        (
+            {"ROOT": "1"},
+            {"named": "value"},
+            tmp_path,
+            settings,
+        ),
+    ]
+    assert builder.environment() == {"ROOT": "1"}

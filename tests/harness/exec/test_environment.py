@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,14 +9,74 @@ import sysconfig
 
 import pytest
 
+from openlibr import Config
+from openlibr.agent import AgentConfig, HarnessConfig
 from openlibr.agent.exec.environment import (
     EnvironmentPolicy, EnvironmentRequirements, ExecutionEnvironment, EnvironmentUnavailable, PathBinding,
 )
 from openlibr.agent.exec.process import ProcessRunner
+from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.agent.utils import AgentRuntime, PathConfig
+from openlibr.assembly.protection import ProtectedResources
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def agentHome(monkeypatch, tmp_path):
+    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+
+
+def writeAgentConfig(tmp_path):
+    directory = AgentConfig.adapterDirectory()
+    AgentConfig(HarnessConfig(OpenCodeHarness)).saveTo(directory)
+    return directory
+
+
+def configured(tmp_path):
+    config = Config.load(tmp_path / "config.json")
+    config.update({"paths": {"library": "library"}})
+    config.save()
+    writeAgentConfig(tmp_path)
+    return config
+
+
+def sandboxPolicy(tmp_path, **overrides):
+    return replace(
+        EnvironmentPolicy(
+            mode="sandbox", inherit_home=False,
+            temp_root=tmp_path / "tmp",
+            artifact_directory=tmp_path / "artifacts",
+        ),
+        **overrides,
+    )
+
+
+def runtimeForPolicy(policy, workspace=None, environment=None):
+    base = Path(policy.temp_root).parent
+    work = Path(workspace) if workspace is not None else base
+    return AgentRuntime(
+        PathConfig(work, base / "adapter"), environment or {}, policy,
+    )
+
+
+def hostDatabase(tmp_path):
+    return tmp_path / "sessions" / "opencode.db"
+
+
+def splitHostResources(tmp_path):
+    config = Config.load(tmp_path / "host" / "config.json")
+    config.update({
+        "paths": {
+            "library": "../knowledge",
+            "state": "../state.json",
+            "logs": "../logs",
+        },
+    })
+    config.save()
+    writeAgentConfig(tmp_path)
+    return config
 
 
 def policy(tmp_path, **kwargs):
@@ -495,3 +554,339 @@ def test_sandbox_probe_timeout_is_an_explicit_environment_error(tmp_path, monkey
     monkeypatch.setattr(environmentModule.subprocess, "run", timeout)
     with pytest.raises(EnvironmentUnavailable, match="namespace probe timed out after 5 seconds"):
         ExecutionEnvironment(config(tmp_path))
+
+
+@pytest.mark.parametrize("case", ["database", "config", "always-on", "executable"])
+def test_agent_owned_opencode_resources_cannot_escape_a_protected_root(
+    tmp_path, case,
+):
+    config = Config.load(tmp_path / "config.json")
+    config.update({"paths": {"library": "sessions/library"}})
+    config.save()
+    library = config.getPath("library")
+    library.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    config_file = None
+    executable = None
+    statePaths = {}
+    readOnlyPaths = ()
+    if case == "database":
+        statePaths["database"] = library / "opencode.db"
+    elif case == "config":
+        config_file = library / "native.jsonc"
+        config_file.write_text("{}")
+        readOnlyPaths = (config_file,)
+    elif case == "always-on":
+        alwaysOn = library / "AGENTS.md"
+        alwaysOn.write_text("")
+        statePaths["alwaysOn"] = alwaysOn
+    else:
+        executable = library / "bin" / "opencode"
+        executable.parent.mkdir(parents=True)
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+
+    directory = writeAgentConfig(tmp_path)
+    stored = AgentConfig.loadFrom(directory, impl=OpenCodeHarness)
+    assert stored.harness.impl is OpenCodeHarness
+    if config_file is not None:
+        assert config_file.resolve() in stored.protectedPaths(
+            environment={"OPENCODE_CONFIG": str(config_file)},
+        )
+
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=stored,
+        agentDirectory=AgentConfig.adapterDirectory(),
+    ).roots(library)
+    policy = replace(
+        sandboxPolicy(tmp_path), protected_roots=roots,
+        workspace_access="read-only",
+    )
+    requirements = EnvironmentRequirements(
+        workDirectory=work,
+        executable=executable if executable is not None else sys.executable,
+        readOnlyPaths=readOnlyPaths,
+        statePaths=statePaths,
+    )
+    try:
+        manager = ExecutionEnvironment(
+            runtimeForPolicy(policy, workspace=work), requirements,
+        )
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with pytest.raises(ValueError, match="protected root"):
+        with manager.open():
+            pass
+
+
+def test_protected_root_covers_runtime_and_requirement_projections(tmp_path):
+    tree = tmp_path / "runtime-tree"
+    library = tree / "library"
+    library.mkdir(parents=True)
+    policy = replace(EnvironmentPolicy(
+        temp_root=tmp_path / "tmp", artifact_directory=tmp_path / "artifacts",
+        runtime_paths=(tree,),
+    ), protected_roots=(library,))
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with pytest.raises(ValueError, match="protected root"):
+        with manager.open():
+            pass
+    policy = replace(policy, runtime_paths=(), read_only_paths=(library,))
+    manager = ExecutionEnvironment(runtimeForPolicy(policy), EnvironmentRequirements(executable=sys.executable))
+    with pytest.raises(ValueError, match="protected root"):
+        with manager.open():
+            pass
+
+
+@pytest.mark.parametrize("library_exists", [False, True])
+@pytest.mark.parametrize("kind", ["state-parent", "writable", "binding-source", "temp-root"])
+def test_protected_preflight_creates_no_paths_before_rejection(tmp_path, library_exists, kind):
+    library = tmp_path / "library"
+    if library_exists:
+        library.mkdir()
+        (library / "fact.jsonl").write_text("")
+        before = {path.relative_to(library) for path in library.rglob("*")}
+    values = {
+        "temp_root": tmp_path / "tmp", "artifact_directory": tmp_path / "artifacts",
+    }
+    requirements = EnvironmentRequirements()
+    if kind == "state-parent":
+        requirements = EnvironmentRequirements(
+            statePaths={"database": library / "new" / "db.sqlite"},
+        )
+    elif kind == "writable":
+        values["writable_paths"] = (library / "new",)
+    elif kind == "binding-source":
+        values["bindings"] = (PathBinding(library / "new", writable=True),)
+    else:
+        values["temp_root"] = library / "new"
+    policy = replace(EnvironmentPolicy(**values), protected_roots=(library,))
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(policy), requirements)
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with pytest.raises(ValueError, match="protected root"):
+        with manager.open():
+            pass
+    if library_exists:
+        assert {path.relative_to(library) for path in library.rglob("*")} == before
+        assert not (library / "new").exists()
+    else:
+        assert not library.exists()
+
+
+def test_default_paths_with_a_protected_library_still_open(tmp_path):
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    policy = replace(sandboxPolicy(tmp_path), protected_roots=(library,))
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with manager.open():
+        pass
+
+
+def test_real_sandbox_keeps_library_hidden_and_task_metadata_writable(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    (library / "fact.jsonl").write_text('{"secret":"library"}\n')
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "materials.txt").write_text("raw material")
+    taskDirectory = work / "task"
+    taskDirectory.mkdir()
+    taskFile = taskDirectory / "current.task"
+    materialFile = tmp_path / "report.txt"
+    materialFile.write_text("file input")
+    materialDirectory = tmp_path / "inputs"
+    materialDirectory.mkdir()
+    (materialDirectory / "trace.txt").write_text("directory input")
+    sibling = tmp_path / "not-submitted.txt"
+    sibling.write_text("not authorized")
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(EnvironmentPolicy(
+            temp_root=tmp_path / "tmp", artifact_directory=tmp_path / "artifacts",
+            workspace_access="read-only", writable_paths=(taskDirectory,),
+            read_only_paths=(work, materialFile, materialDirectory), network=True,
+        ), workspace=work), EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    code = f'''
+import json, pathlib
+task = pathlib.Path({str(taskFile)!r})
+task.write_text("task metadata")
+library = pathlib.Path({str(library)!r})
+inputs = [pathlib.Path({str(materialFile)!r}), pathlib.Path({str(materialDirectory / 'trace.txt')!r})]
+contents = [path.read_text() for path in inputs]
+readOnly = []
+for path in inputs:
+    try:
+        path.write_text("must not write")
+    except OSError:
+        readOnly.append(True)
+    else:
+        readOnly.append(False)
+print(json.dumps({{"libraryExists": library.exists(), "contents": contents,
+                  "readOnly": readOnly, "siblingExists": pathlib.Path({str(sibling)!r}).exists()}}))
+'''
+    with manager.open() as scope:
+        execution = ProcessRunner().run(
+            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
+        )
+    assert execution.status == "exited" and execution.returncode == 0, execution.stderr
+    assert json.loads(execution.stdout) == {
+        "libraryExists": False, "contents": ["file input", "directory input"],
+        "readOnly": [True, True], "siblingExists": False,
+    }
+    assert taskFile.read_text() == "task metadata"
+
+
+def test_native_session_database_can_mount_its_own_dedicated_directory(tmp_path):
+    config = splitHostResources(tmp_path)
+    library = config.getPath("library")
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
+        ),
+        agentDirectory=AgentConfig.adapterDirectory(),
+    ).roots(library)
+    policy = replace(
+        sandboxPolicy(tmp_path), protected_roots=roots,
+        workspace_access="read-only",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            statePaths={"database": hostDatabase(tmp_path)},
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with manager.open():
+        pass
+
+
+def test_real_sandbox_hides_config_state_and_logs_while_keeping_native_session(tmp_path):
+    config = splitHostResources(tmp_path)
+    for name in ("state", "logs"):
+        path = config.getPath(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name == "logs":
+            path.mkdir(exist_ok=True)
+        else:
+            path.write_text("{}", encoding="utf-8")
+    library = config.getPath("library")
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=AgentConfig.loadFrom(
+            AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
+        ),
+        agentDirectory=AgentConfig.adapterDirectory(),
+    ).roots(library)
+    work = tmp_path / "work"
+    work.mkdir()
+    policy = replace(
+        sandboxPolicy(tmp_path), protected_roots=roots,
+        workspace_access="read-only",
+    )
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            readOnlyPaths=(Path(sys.base_prefix) / "lib", Path(sys.prefix) / "lib"),
+            statePaths={"database": hostDatabase(tmp_path)},
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    code = f'''
+import json, pathlib
+paths = {{
+    "config": {str(config.configFile)!r},
+    "state": {str(config.getPath("state"))!r},
+    "logs": {str(config.getPath("logs"))!r},
+    "library": {str(library)!r},
+}}
+print(json.dumps({{name: pathlib.Path(path).exists() for name, path in paths.items()}}))
+'''
+    with manager.open() as scope:
+        execution = ProcessRunner().run(
+            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            environment=scope.environment(), input="", timeout=10,
+            runEnvironment=scope,
+        )
+    assert execution.status == "exited" and execution.returncode == 0, execution.stderr
+    assert json.loads(execution.stdout) == {
+        "config": False, "state": False, "logs": False, "library": False,
+    }
+
+
+def test_native_opencode_config_stays_readable_only_at_its_exact_path(tmp_path):
+    config = splitHostResources(tmp_path)
+    native = tmp_path / "native.jsonc"
+    native.write_text("{}", encoding="utf-8")
+    agentConfig = AgentConfig.loadFrom(
+        AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
+    )
+    roots = ProtectedResources(
+        configFile=config.configFile,
+        statePath=config.getPath("state"),
+        logsPath=config.getPath("logs"),
+        artifactPath=config.getPath("artifacts"),
+        agentConfig=agentConfig,
+        agentDirectory=AgentConfig.adapterDirectory(),
+    ).roots(config.getPath("library"))
+    roots = tuple(dict.fromkeys((
+        *roots,
+        *agentConfig.protectedPaths(
+            environment={"OPENCODE_CONFIG": str(native)},
+        ),
+    )))
+    policy = replace(
+        sandboxPolicy(tmp_path), protected_roots=roots,
+        workspace_access="read-only",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        manager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
+            workDirectory=work, executable=sys.executable,
+            readOnlyPaths=(native,),
+            statePaths={"database": hostDatabase(tmp_path)},
+        ))
+    except EnvironmentUnavailable as error:
+        pytest.skip(str(error))
+    with manager.open():
+        pass
+
+    parentManager = ExecutionEnvironment(runtimeForPolicy(policy, workspace=work), EnvironmentRequirements(
+        workDirectory=work, executable=sys.executable,
+        readOnlyPaths=(native.parent,),
+        statePaths={"database": hostDatabase(tmp_path)},
+    ))
+    with pytest.raises(ValueError, match="Declared resource"):
+        with parentManager.open():
+            pass

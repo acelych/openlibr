@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type cytoscape from 'cytoscape';
 import {
   animateKnowledgeGraphViewport,
@@ -69,12 +69,6 @@ function snapshot(
   return { layoutKey, nodes, edges };
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
-}
-
 function createCore(): cytoscape.Core {
   return createKnowledgeGraphCore(null);
 }
@@ -88,6 +82,7 @@ function trackedCore(): cytoscape.Core {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const core of cores) {
     core.destroy();
   }
@@ -142,6 +137,7 @@ describe('cytoscape knowledge graph adapter', () => {
   });
 
   it('animates a refresh viewport with the Cytoscape camera', async () => {
+    vi.useFakeTimers();
     const core = trackedCore();
     core.viewport({ zoom: 0.7, pan: { x: -300, y: -180 } });
 
@@ -150,7 +146,7 @@ describe('cytoscape knowledge graph adapter', () => {
       { x: 120, y: 80, zoom: 1.1 },
       120,
     );
-    await delay(180);
+    await vi.advanceTimersByTimeAsync(180);
 
     expect(readKnowledgeGraphViewport(core)).toEqual({
       x: 120,
@@ -160,6 +156,7 @@ describe('cytoscape knowledge graph adapter', () => {
   });
 
   it('keeps exiting nodes until their native fade completes while entering nodes fade in', async () => {
+    vi.useFakeTimers();
     const core = trackedCore();
     applyKnowledgeGraphSnapshot(
       core,
@@ -179,7 +176,7 @@ describe('cytoscape knowledge graph adapter', () => {
     expect(freshNode.nonempty()).toBe(true);
     expect(Number(freshNode.style('opacity'))).toBeLessThan(1);
 
-    await delay(350);
+    await vi.advanceTimersByTimeAsync(350);
 
     expect(core.getElementById('old').nonempty()).toBe(false);
     expect(core.getElementById('e-old').nonempty()).toBe(false);
@@ -192,6 +189,7 @@ describe('cytoscape knowledge graph adapter', () => {
   });
 
   it('retargets from the current visual frame and never lets old exit callbacks remove new state', async () => {
+    vi.useFakeTimers();
     const core = trackedCore();
     applyKnowledgeGraphSnapshot(
       core,
@@ -207,7 +205,7 @@ describe('cytoscape knowledge graph adapter', () => {
       snapshot([node('a', 200, 0)], []),
       { duration: 500, instant: false },
     );
-    await delay(140);
+    await vi.advanceTimersByTimeAsync(140);
     const mid = core.getElementById('a').position().x;
     expect(mid).toBeGreaterThan(0);
     expect(mid).toBeLessThan(200);
@@ -224,7 +222,7 @@ describe('cytoscape knowledge graph adapter', () => {
     const retargetStart = core.getElementById('a').position().x;
     expect(Math.abs(retargetStart - mid)).toBeLessThan(2);
 
-    await delay(450);
+    await vi.advanceTimersByTimeAsync(450);
 
     expect(core.getElementById('a').position()).toEqual({ x: 0, y: 0 });
     expect(core.getElementById('b').nonempty()).toBe(true);
@@ -232,6 +230,7 @@ describe('cytoscape knowledge graph adapter', () => {
   });
 
   it('lands the final state atomically when finishing during an animation', async () => {
+    vi.useFakeTimers();
     const core = trackedCore();
     applyKnowledgeGraphSnapshot(
       core,
@@ -247,7 +246,7 @@ describe('cytoscape knowledge graph adapter', () => {
       ),
       { duration: 500, instant: false },
     );
-    await delay(100);
+    await vi.advanceTimersByTimeAsync(100);
     finishKnowledgeGraphAnimations(core);
 
     expect(core.getElementById('old').nonempty()).toBe(false);

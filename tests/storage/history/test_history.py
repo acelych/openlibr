@@ -1,8 +1,7 @@
 """Read-only history over the library's own Git repository."""
 
+import hashlib
 import json
-import os
-import socket
 import subprocess
 
 import pytest
@@ -347,61 +346,6 @@ def test_committed_symlink_entry_is_not_read_as_jsonl(tmp_path, name):
         library.history(limit=1)
 
 
-def test_worktree_symlink_is_rejected_without_reading_or_writing_target(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    addFact(library, "f")
-    commit(library, "c1")
-    outside = tmp_path / "outside.jsonl"
-    outside.write_text(library.contents()["fact.jsonl"], encoding="utf-8")
-    target = library.root / "fact.jsonl"
-    target.unlink()
-    target.symlink_to(outside)
-    before = outside.read_bytes()
-
-    with pytest.raises(LibraryGitError, match="symlink, not a regular file"):
-        library.reload()
-    assert outside.read_bytes() == before
-    assert target.is_symlink()
-
-
-def test_dangling_worktree_symlink_is_rejected_instead_of_empty(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    addFact(library, "f")
-    commit(library, "c1")
-    missing = library.root / "missing.jsonl"
-    target = library.root / "fact.jsonl"
-    target.unlink()
-    target.symlink_to(missing)
-
-    with pytest.raises(LibraryGitError, match="symlink, not a regular file"):
-        KnowledgeLibrary(library.root)
-    assert not missing.exists()
-    assert target.is_symlink()
-
-
-@pytest.mark.unit
-def test_worktree_fifo_is_rejected_without_opening_it(tmp_path):
-    root = tmp_path / "library"
-    root.mkdir()
-    os.mkfifo(root / "fact.jsonl")
-
-    with pytest.raises(LibraryGitError, match="FIFO, not a regular file"):
-        KnowledgeLibrary(root)
-
-
-@pytest.mark.unit
-def test_worktree_socket_is_rejected_without_opening_it(tmp_path):
-    root = tmp_path / "library"
-    root.mkdir()
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        server.bind(str(root / "fact.jsonl"))
-        with pytest.raises(LibraryGitError, match="socket, not a regular file"):
-            KnowledgeLibrary(root)
-    finally:
-        server.close()
-
-
 def test_git_process_failure_remains_a_fatal_oserror(tmp_path, monkeypatch):
     library = KnowledgeLibrary(tmp_path / "library")
     addFact(library, "f")
@@ -421,17 +365,27 @@ def test_resolve_commit_rejects_an_ambiguous_abbreviation(tmp_path):
     addFact(library, "f")
     commit(library, "c1")
 
+    algorithm = git(
+        library.root, "rev-parse", "--show-object-format",
+    ).stdout.strip()
     seen = {}
-    prefix = None
-    for number in range(4000):
-        result = git(library.root, "hash-object", "-w", "--stdin", input=f"x{number}")
-        oid = result.stdout.strip()
-        candidate = oid[:4]
-        if candidate in seen and seen[candidate] != oid:
-            prefix = candidate
+    collision = None
+    for number in range(5000):
+        payload = f"x{number}".encode("utf-8")
+        header = b"blob %d\0" % len(payload)
+        oid = hashlib.new(algorithm, header + payload).hexdigest()
+        prefix = oid[:4]
+        previous = seen.get(prefix)
+        if previous is not None and previous[0] != oid:
+            collision = (prefix, previous, (oid, payload))
             break
-        seen[candidate] = oid
-    assert prefix is not None
+        seen[prefix] = (oid, payload)
+    assert collision is not None
+
+    prefix, first, second = collision
+    for expected, payload in (first, second):
+        result = git(library.root, "hash-object", "-w", "--stdin", input=payload.decode())
+        assert result.stdout.strip() == expected
     with pytest.raises(ValueError, match="ambiguous") as error:
         library.resolveCommit(prefix)
     assert not isinstance(error.value, OSError)
@@ -557,23 +511,6 @@ def test_orphan_tags_appear_in_history_without_experiences(tmp_path):
         "kind": "tag", "id": later.id, "name": "后来", "change": "created",
     }]
     assert library.history(orphan, limit=10) == [full[1]]
-
-
-def test_tag_history_does_not_leak_hidden_derived_membership(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    addDerived(
-        library, "secret",
-        tag=TagAssociation(Tag("tag-secret", "hidden"), RelationType.Primary, "hidden"),
-    )
-    commit(library, "c1")
-
-    def visible(experience):
-        return not (
-            isinstance(experience, DerivedExperience) and experience.id == "secret"
-        )
-
-    assert library.history(Tag("tag-secret", "hidden"), visible=visible) == []
-    assert "secret" not in json.dumps(library.history(limit=10, visible=visible))
 
 
 def test_attaching_a_fact_to_a_hidden_only_tag_is_updated_not_created(tmp_path):

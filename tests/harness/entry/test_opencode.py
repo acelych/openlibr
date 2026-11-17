@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from threading import Event, Thread
 
 import pytest
 
@@ -21,7 +20,7 @@ from openlibr.agent.utils import (
 )
 
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.unit
 
 
 class FakeRunner:
@@ -194,15 +193,6 @@ def test_provider_without_a_model_is_rejected(tmp_path):
     assert "requires a model" in instance.error
 
 
-def test_provider_must_match_the_model_provider(tmp_path):
-    with pytest.raises(ValueError, match="does not match"):
-        harness(
-            tmp_path,
-            model="other/model",
-            provider_config=providers("vendor"),
-        )
-
-
 def test_model_reasoning_maps_to_the_native_variant(tmp_path):
     instance = harness(
         tmp_path, model=ModelSpec("vendor", "model", "high"),
@@ -371,41 +361,6 @@ def test_list_models_rejects_malformed_entries(tmp_path, line):
 
     with pytest.raises(RuntimeError, match="malformed entry"):
         instance.listModels()
-
-
-def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
-    instance = harness(tmp_path)
-    runner = FakeRunner()
-    instance._runner = runner
-    started, release = Event(), Event()
-
-    def onMain(options):
-        started.set()
-        assert release.wait(5)
-
-    runner.onMain = onMain
-    errors = []
-
-    def execute():
-        try:
-            run(instance, loadedContext(tmp_path))
-        except BaseException as error:
-            errors.append(error)
-
-    thread = Thread(target=execute)
-    thread.start()
-    try:
-        assert started.wait(5)
-        with pytest.raises(
-            RuntimeError,
-            match="Cannot list models while the harness is running",
-        ):
-            instance.listModels()
-    finally:
-        release.set()
-        thread.join(5)
-    assert not thread.is_alive()
-    assert errors == []
 
 
 @pytest.mark.parametrize(

@@ -2,12 +2,13 @@
 
 import json
 import os
+import socket
 import subprocess
 
 import pytest
 
 from openlibr.core import DerivedExperience, FactualExperience, RelationType, Tag, TagAssociation
-from openlibr.storage.library import KnowledgeLibrary
+from openlibr.storage.library import KnowledgeLibrary, LibraryGitError
 
 
 pytestmark = pytest.mark.unit
@@ -480,3 +481,63 @@ def test_historical_id_extraction_rejects_invalid_committed_record(tmp_path):
 
     with pytest.raises(ValueError, match="must contain"):
         KnowledgeLibrary(root)
+
+
+def _committed_fact_library(tmp_path, expId="f"):
+    library = KnowledgeLibrary(tmp_path / "library")
+    library.graph.createExperienceBuilder().createFactual(expId, {
+        "environment": [], "background": "b", "process": "p", "results": [],
+    }, {"title": f"Title {expId}", "cue": "C", "conclusion": "X"})
+    _commit(library, "c1")
+    return library
+
+
+@pytest.mark.integration
+def test_worktree_symlink_is_rejected_without_reading_or_writing_target(tmp_path):
+    library = _committed_fact_library(tmp_path)
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(library.contents()["fact.jsonl"], encoding="utf-8")
+    target = library.root / "fact.jsonl"
+    target.unlink()
+    target.symlink_to(outside)
+    before = outside.read_bytes()
+
+    with pytest.raises(LibraryGitError, match="symlink, not a regular file"):
+        library.reload()
+    assert outside.read_bytes() == before
+    assert target.is_symlink()
+
+
+@pytest.mark.integration
+def test_dangling_worktree_symlink_is_rejected_instead_of_empty(tmp_path):
+    library = _committed_fact_library(tmp_path)
+    missing = library.root / "missing.jsonl"
+    target = library.root / "fact.jsonl"
+    target.unlink()
+    target.symlink_to(missing)
+
+    with pytest.raises(LibraryGitError, match="symlink, not a regular file"):
+        KnowledgeLibrary(library.root)
+    assert not missing.exists()
+    assert target.is_symlink()
+
+
+def test_worktree_fifo_is_rejected_without_opening_it(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    os.mkfifo(root / "fact.jsonl")
+
+    with pytest.raises(LibraryGitError, match="FIFO, not a regular file"):
+        KnowledgeLibrary(root)
+
+
+def test_worktree_socket_is_rejected_without_opening_it(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(str(root / "fact.jsonl"))
+        with pytest.raises(LibraryGitError, match="socket, not a regular file"):
+            KnowledgeLibrary(root)
+    finally:
+        server.close()

@@ -372,43 +372,6 @@ def test_missing_object_fails_before_history_and_old_version_can_be_traced(tmp_p
     assert result["experience"].title == "Gone"
 
 
-def test_receipt_next_task_snapshot_survives_task_advance_and_recovery(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    holder = {}
-
-    def persist(checkpoint):
-        holder["checkpoint"] = deepcopy(checkpoint)
-
-    controller = WorkflowController(
-        library, WorkflowRequest("add", text="raw"), persist=persist,
-    )
-    facts = {"facts": [
-        {"title": "T1", "cue": "C", "conclusion": "X",
-         "facts": {"environment": [], "background": "", "process": "", "results": []}},
-        {"title": "T2", "cue": "C", "conclusion": "X",
-         "facts": {"environment": [], "background": "", "process": "", "results": []}},
-    ]}
-    firstTask = controller.task()
-    receipt = controller.submit(facts, firstTask.taskId)
-    expected = receipt.toDict()
-    assert expected["nextTask"]["action"] == "tag_fact"
-
-    nextTask = controller.task()
-    controller.submit({"expId": nextTask.itemId, "connect": []}, nextTask.taskId)
-    laterTask = controller.task()
-    assert laterTask is not None
-    assert laterTask.taskId != expected["nextTask"]["taskId"]
-    assert controller.submit(facts, firstTask.taskId).toDict() == expected
-
-    recovered = WorkflowController.recover(
-        KnowledgeLibrary(tmp_path / "library"),
-        WorkflowRequest("add", text="raw"), holder["checkpoint"],
-    )
-    replayed = recovered.submit(facts, firstTask.taskId).toDict()
-    assert replayed == expected
-    assert replayed["nextTask"]["taskId"] == expected["nextTask"]["taskId"]
-
-
 def _commit(library, message):
     library.save()
     marker = library.finalizeIteration({

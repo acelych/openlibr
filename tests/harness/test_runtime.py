@@ -1,7 +1,6 @@
 """Shared Harness lifecycle with real host processes and failure paths."""
 
 import sys
-from pathlib import Path
 from threading import Event, Thread
 
 import pytest
@@ -138,9 +137,6 @@ def test_construction_and_configuration_are_validated(tmp_path):
     assert single.cfg.harness.impl is ProbeHarness
     with pytest.raises(TypeError, match="AgentRuntime"):
         ProbeHarness(config(tmp_path), object())
-    with pytest.raises(ValueError, match="mapping"):
-        ProbeHarness.validateConfig([])
-    assert ProbeHarness.configSchema() == ()
 
 
 def test_run_requires_a_loaded_context_and_matching_types(tmp_path):

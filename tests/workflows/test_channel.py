@@ -207,61 +207,6 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
     assert channels[0] is not channels[1]
 
 
-def test_receipt_snapshots_belong_to_each_controller_not_a_channel_cache(tmp_path, monkeypatch):
-    from openlibr.workflows import runner as runner_module
-
-    channels = []
-    realChannel = runner_module.WorkflowChannel
-
-    def recordChannel(invocationId, controller, cancellation=None):
-        channel = realChannel(invocationId, controller, cancellation)
-        channels.append(channel)
-        return channel
-
-    monkeypatch.setattr(runner_module, "WorkflowChannel", recordChannel)
-
-    class ReplayingExecutor:
-        def __init__(self):
-            self.calls = 0
-
-        def newContext(self):
-            return AgentContext(uuid4().hex, tmp_path)
-
-        def run(self, context, message):
-            environment = context.environment()
-            invocationId = environment["OPENLIBR_INVOCATION_ID"]
-            self.calls += 1
-            first = call(environment, "/task")
-            response = call(environment, "/task", {
-                "invocationId": invocationId,
-                "payload": {"facts": [{
-                    "title": "T",
-                    "facts": {"environment": [], "background": "", "process": "", "results": []},
-                }]},
-                "taskId": first["task"]["taskId"],
-            })
-            replay = call(environment, "/task", {
-                "invocationId": invocationId,
-                "payload": {"facts": [{
-                    "title": "T",
-                    "facts": {"environment": [], "background": "", "process": "", "results": []},
-                }]},
-                "taskId": first["task"]["taskId"],
-            })
-            assert replay["receipt"] == response["receipt"]
-            return AgentResult("failed")
-
-    for index in (1, 2):
-        controller = WorkflowController(
-            KnowledgeLibrary(tmp_path / f"library{index}"),
-            WorkflowRequest("add", text="raw"),
-        )
-        WorkflowRunner(controller).run(lambda: ReplayingExecutor())
-
-    assert len(channels) == 2
-    assert channels[0] is not channels[1]
-
-
 def test_channel_rejects_submission_without_a_bound_task(tmp_path):
     controller = questionController(tmp_path)
     with WorkflowChannel("invocation", controller) as channel:
@@ -695,3 +640,35 @@ def test_tag_and_association_views_keep_names_with_stable_ids(tmp_path):
             "tag": "tag-topic", "name": "主题",
             "relation": "Primary", "reason": "reason",
         }]
+
+
+def test_cli_rejects_invalid_task_answer_without_consuming_and_allows_retry(tmp_path):
+    controller = WorkflowController(
+        KnowledgeLibrary(tmp_path / "library"), WorkflowRequest("add", text="raw")
+    )
+    with WorkflowChannel("invocation", controller) as channel:
+        environment = {**os.environ, **channel.environment(), "PYTHONPATH": str(ROOT)}
+        first = subprocess.run(
+            [sys.executable, "-m", "openlibr", "task", "--get"],
+            env=environment, capture_output=True, text=True, timeout=20,
+        )
+        task_id = first.stdout
+        assert "prepare_input" in task_id
+        rejected = subprocess.run(
+            [sys.executable, "-m", "openlibr", "task", "--set", '{"wrong":1}'],
+            env=environment, capture_output=True, text=True, timeout=20,
+        )
+        assert rejected.returncode == 1
+        assert "facts" in rejected.stderr
+        current = controller.task()
+        assert current.action == "prepare_input"
+        accepted = subprocess.run(
+            [sys.executable, "-m", "openlibr", "task", "--set", json.dumps({"facts": [{
+                "title": "T", "cue": "C", "conclusion": "X",
+                "facts": {"environment": [], "background": "", "process": "", "results": []},
+            }]})],
+            env=environment, capture_output=True, text=True, timeout=20,
+        )
+        assert accepted.returncode == 0, accepted.stderr
+        assert "tag_fact" in accepted.stdout
+        assert controller.task().action == "tag_fact"

@@ -24,7 +24,9 @@ class EchoHarness(Harness):
     name = "echo-test"
     contextStages = ("beforeRequest", "afterTurn")
 
-    features = ("alwaysOn", "cancellation", "streaming")
+    features = (
+        "alwaysOn", "sessionResume", "cancellation", "streaming",
+    )
     executed: list[str] = []
 
     def __init__(self, config: AgentConfig) -> None:
@@ -89,6 +91,14 @@ def makeConfig(tmp_path: Path) -> AgentConfigBuilder:
         .exec.artifact_directory(tmp_path / "artifacts")
         .harness(EchoHarness)
     )
+
+
+def userTexts(context: AgentContext) -> list[str]:
+    return [
+        entry["content"]["text"]
+        for entry in context.toDocument()["body"]["entries"]
+        if entry["role"] == "user"
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -602,3 +612,103 @@ def test_run_turns_reports_only_the_turns_added_by_that_run(tmp_path):
     cleared.appendAssistant("old-answer")
     cleared.onEachTurn().turns().last(0).keep()
     assert agent.run(cleared, "dropped").turns == 0
+
+
+def test_after_turn_rules_do_not_apply_after_a_failed_run(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+    context.appendUser("first")
+    context.appendAssistant("answer")
+    context.onEachTurn().turns().last(0).keep()
+
+    def fail() -> None:
+        raise RuntimeError("native failure")
+
+    agent._harness._executeNative = fail
+    result = agent.run(context, "failed")
+
+    assert result.status == "failed"
+    assert len(context.turns()) == 2
+
+
+def test_run_does_not_autosave_the_context(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    context = agent.newContext()
+
+    result = agent.run(context, "hello")
+
+    assert result.status == "succeeded"
+    assert agent.listContexts() == []
+    assert not (
+        agent._runtime.paths.adapter / "contexts" / f"{context.id}.json"
+    ).exists()
+
+
+@pytest.mark.integration
+def test_multiple_contexts_stay_isolated_and_persist_independently(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    markers = ("ALPHA", "BETA", "GAMMA")
+    contexts = []
+    for marker in markers:
+        base = tmp_path / f"base-{marker.lower()}"
+        base.mkdir()
+        (base / "note.md").write_text(f"RESOURCE-{marker}", encoding="utf-8")
+        context = agent.newContext(base)
+        context.setProductSessionID(f"session-{marker.lower()}")
+        context.setAlwaysOnText(f"RULE-{marker}")
+        context.injectEachTurn(Path("note.md"))
+        contexts.append(context)
+
+    alpha, beta, gamma = contexts
+    assert agent.run(alpha, "ALPHA-first").text == "ALPHA-first"
+    assert agent.run(beta, "BETA-first").text == "BETA-first"
+    assert agent.run(gamma, "GAMMA-first").text == "GAMMA-first"
+    assert agent.run(alpha, "ALPHA-second").text == "ALPHA-second"
+
+    for context, marker in zip(contexts, markers):
+        document = context.toDocument()
+        alwaysOn = [
+            entry for entry in document["body"]["entries"]
+            if entry["section"] == "alwaysOn"
+        ]
+        assert alwaysOn[0]["content"] == {
+            "type": "text", "text": f"RULE-{marker}",
+        }
+        assert len(document["body"]["eachTurnEntries"]) == 1
+        resources = document["resources"]["resources"]
+        assert resources
+        assert all(
+            Path(resource["origin"]).parent == context.base
+            for resource in resources
+        )
+        assert (
+            context._resources.materialize(resources[0]["id"])
+            == f"RESOURCE-{marker}"
+        )
+        assert context.productSessionID == f"session-{marker.lower()}"
+
+    assert userTexts(alpha) == ["ALPHA-first", "ALPHA-second"]
+    assert userTexts(beta) == ["BETA-first"]
+    assert userTexts(gamma) == ["GAMMA-first"]
+
+    agent.saveContext(alpha)
+    agent.saveContext(gamma)
+    assert sorted(agent.listContexts()) == sorted([alpha.id, gamma.id])
+    assert not (
+        agent._runtime.paths.adapter / "contexts" / f"{beta.id}.json"
+    ).exists()
+
+    loaded = agent.loadContext(alpha.id)
+    assert loaded.productSessionID == "session-alpha"
+    assert userTexts(loaded) == ["ALPHA-first", "ALPHA-second"]
+
+    loaded.appendUser("ALPHA-third")
+    agent.saveContext(loaded)
+    assert loaded.revision == alpha.revision + 1
+    with pytest.raises(ValueError, match="revision"):
+        agent.saveContext(alpha)
+    stored = agent.loadContext(alpha.id)
+    assert stored.revision == loaded.revision
+    assert userTexts(stored) == [
+        "ALPHA-first", "ALPHA-second", "ALPHA-third",
+    ]

@@ -15,8 +15,7 @@ from openlibr.agent import (
     ProviderConfig,
     ProviderEntry,
 )
-from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
-from openlibr.assembly.harness import HarnessProducts
+from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.pipeline import (
     assembleHarnessConfig,
     createAgent,
@@ -58,13 +57,6 @@ def hostConfig(tmp_path, model=None, harness="opencode"):
         "model": model,
     })
     return config
-
-
-def test_application_boundary_maps_product_names_explicitly():
-    assert HarnessProducts.resolve("opencode") is OpenCodeHarness
-    assert HarnessProducts.resolve("native") is NativeHarness
-    with pytest.raises(KeyError):
-        HarnessProducts.resolve("missing")
 
 
 def test_create_agent_uses_the_static_agent_configuration_and_runtime_workspace(

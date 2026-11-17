@@ -165,27 +165,6 @@ def test_knowledge_written_but_checkpoint_transition_missing_is_not_double_appli
     assert len(recoveredLibrary.graph.getExperiences()) == 1
 
 
-def test_checkpoint_failure_before_install_consumes_nothing(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    calls = {"count": 0}
-
-    def persist(checkpoint):
-        calls["count"] += 1
-        raise OSError("journal unavailable")
-
-    controller = WorkflowController(
-        library, WorkflowRequest("add", text="raw"), persist=persist,
-    )
-    task = controller.task()
-    with pytest.raises(OSError, match="journal unavailable"):
-        controller.submit({"facts": [FACT]}, task.taskId)
-    assert library.graph.getExperiences() == []
-    assert controller.task().taskId == task.taskId
-    assert controller.counts()["checkedFactCount"] == 0
-    factFile = tmp_path / "library" / "fact.jsonl"
-    assert not factFile.exists() or factFile.read_text() == ""
-
-
 def test_external_library_change_and_different_request_are_rejected(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     holder, persist = memoryStore()

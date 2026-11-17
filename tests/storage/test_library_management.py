@@ -1,5 +1,6 @@
 """Library lifecycle: empty initialization, destructive reset and safe refusals."""
 
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -249,3 +250,17 @@ def test_reset_rejects_an_external_git_common_directory(tmp_path):
 
     assert (external / "keep.txt").read_text(encoding="utf-8") == "keep"
     assert (root / ".git").is_dir()
+
+
+def test_library_lock_is_nonblocking_and_reports_busy(tmp_path):
+    library = KnowledgeLibrary(tmp_path / "library")
+    library.root.mkdir(parents=True, exist_ok=True)
+    lockPath = library.root / library._lockName
+    fd = os.open(lockPath, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with pytest.raises(LibraryBusyError, match="busy"):
+            with library.lock():
+                pytest.fail("must not enter a busy library")
+    finally:
+        os.close(fd)

@@ -6,45 +6,9 @@ import subprocess
 import pytest
 
 from libview.admin.paths import PathSafety
-from libview.admin.settings import Redaction
 from libview.admin.version import VersionProbe
-from openlibr.agent import ModelEntry, ProviderConfig, ProviderEntry
 
 pytestmark = pytest.mark.unit
-
-
-def test_redaction_nulls_environment_and_credential_fields():
-    values = {
-        "paths": {"library": "library"},
-        "environment": {
-            "common": {"API_TOKEN": "secret", "PLAIN": "value"},
-        },
-        "model": "provider/model",
-        "agent": {"harness": {"provider": {"api_key_env": "API_TOKEN"}}},
-    }
-    redacted, fields = Redaction.apply(values)
-    assert redacted["paths"]["library"] == "library"
-    assert redacted["environment"]["common"]["API_TOKEN"] is None
-    assert redacted["environment"]["common"]["PLAIN"] is None
-    assert redacted["model"] == "provider/model"
-    assert "environment.common.API_TOKEN" in fields
-    assert "environment.common.PLAIN" in fields
-    assert values["environment"]["common"]["API_TOKEN"] == "secret"
-
-
-def test_provider_configuration_uses_the_map_shape():
-    config = ProviderConfig({
-        "cannbot": ProviderEntry(
-            "http://127.0.0.1:8080/v1", "secret", (ModelEntry("model"),),
-        ),
-    })
-    assert config.require("cannbot").gateway == "http://127.0.0.1:8080/v1"
-    assert config.require("cannbot").models == (ModelEntry("model"),)
-
-    with pytest.raises(ValueError, match="gateway"):
-        ProviderEntry("ftp://example.test/v1", "secret")
-    with pytest.raises(ValueError, match="api_key"):
-        ProviderEntry("http://127.0.0.1:8080/v1", "")
 
 
 def test_overlap_detects_equal_and_nested_paths(tmp_path):

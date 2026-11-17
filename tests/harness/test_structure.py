@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from openlibr.agent.harness import Harness
+from openlibr.agent.harness import Harness, HarnessProducts
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.agent.utils import HarnessConfig, ModelSpec
 
@@ -49,17 +49,44 @@ def test_single_abstract_harness_and_shared_lifecycle():
                 pass
 
 
+def test_product_names_resolve_to_explicit_types():
+    assert HarnessProducts.resolve("opencode") is OpenCodeHarness
+    assert HarnessProducts.resolve("native") is NativeHarness
+    with pytest.raises(KeyError):
+        HarnessProducts.resolve("missing")
+
+
+def test_products_are_explicit_types_not_a_catalog():
+    assert OpenCodeHarness.name == "opencode"
+    assert NativeHarness.name == "native"
+    for name in ("implementations", "names", "unregister", "resolve"):
+        assert not hasattr(Harness, name)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "_runInContext", "_runLocked", "_startRun", "_validateContext",
+        "_validateRunArguments", "_executeWithScope", "tokenUsage",
+        "validate",
+    ],
+)
+def test_shared_lifecycle_methods_cannot_be_overridden(method):
+    with pytest.raises(TypeError, match="Override _executeNative"):
+        type(
+            f"LifecycleOverride_{method.lstrip('_')}",
+            (Harness,),
+            {
+                "name": f"lifecycle-override-{method.lstrip('_')}",
+                method: lambda self: None,
+                "_executeNative": lambda self: None,
+            },
+        )
+
+
 def test_subclasses_may_implement_hooks():
     class HookHarness(Harness):
         name = "hook-harness-test"
-
-        @classmethod
-        def configSchema(cls):
-            return ("value",)
-
-        @classmethod
-        def validateConfig(cls, options):
-            super().validateConfig(options)
 
         def _supports(self, feature):
             return super()._supports(feature)

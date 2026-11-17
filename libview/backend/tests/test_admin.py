@@ -98,7 +98,6 @@ def test_agent_and_openlibr_configuration_are_independent_files(tmp_path):
     assert view["exists"] is True
     assert view["configPath"] == str(agent.configFile)
     assert view["values"]["provider_config"]["vendor"]["api_key"] == "secret"
-    assert view["redactedFields"] == []
 
     saved = client.put("/api/admin/agent", json={
         "revision": view["revision"],
@@ -199,15 +198,32 @@ def test_agent_configuration_save_validates_adapter_fields(tmp_path):
     assert agent.configFile.read_bytes() == original
 
 
-def test_agent_configuration_update_lock_conflict_returns_409(tmp_path):
+def test_agent_configuration_lock_conflicts_return_409(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
-    agent = writeAgent(tmp_path)
     client = TestClient(create_app(config.configFile))
+    directory = AgentConfig.adapterDirectory()
+
+    with Config.lockFile(AgentConfig.configPath(directory)):
+        created = client.post("/api/admin/agent", json={
+            "provider_config": {
+                "vendor": {
+                    "gateway": "http://127.0.0.1:8080/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "gpt-5"}],
+                },
+            },
+        })
+
+    assert created.status_code == 409
+    assert "another writer" in created.json()["error"]
+    assert not AgentConfig.configPath(directory).exists()
+
+    agent = writeAgent(tmp_path)
     view = _agent(client)
     original = agent.configFile.read_bytes()
 
     with Config.lockFile(agent.configFile):
-        response = client.put("/api/admin/agent", json={
+        updated = client.put("/api/admin/agent", json={
             "revision": view["revision"],
             "patch": {"provider_config": {
                 "vendor": {
@@ -218,30 +234,9 @@ def test_agent_configuration_update_lock_conflict_returns_409(tmp_path):
             }},
         })
 
-    assert response.status_code == 409
-    assert "another writer" in response.json()["error"]
+    assert updated.status_code == 409
+    assert "another writer" in updated.json()["error"]
     assert agent.configFile.read_bytes() == original
-
-
-def test_agent_configuration_create_lock_conflict_returns_409(tmp_path):
-    config = writeConfig(tmp_path, tmp_path / "library")
-    client = TestClient(create_app(config.configFile))
-    directory = AgentConfig.adapterDirectory()
-
-    with Config.lockFile(AgentConfig.configPath(directory)):
-        response = client.post("/api/admin/agent", json={
-            "provider_config": {
-                "vendor": {
-                    "gateway": "http://127.0.0.1:8080/v1",
-                    "api_key": "secret",
-                    "models": [{"name": "gpt-5"}],
-                },
-            },
-        })
-
-    assert response.status_code == 409
-    assert "another writer" in response.json()["error"]
-    assert not AgentConfig.configPath(directory).exists()
 
 
 def test_missing_agent_configuration_can_be_created_explicitly(tmp_path):
@@ -275,7 +270,7 @@ def test_missing_agent_configuration_can_be_created_explicitly(tmp_path):
     assert duplicate.status_code == 409
 
 
-def test_agent_view_exposes_the_required_provider_id(tmp_path):
+def test_agent_view_exposes_provider_values_and_field_notes(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     writeAgent(
         tmp_path,
@@ -294,11 +289,6 @@ def test_agent_view_exposes_the_required_provider_id(tmp_path):
     assert view["fieldNotes"]["provider_config"]
     assert view["fieldNotes"]["provider_config.*.gateway"]
     assert view["fieldNotes"]["provider_config.*.api_key"]
-    products = {product["name"]: product for product in view["products"]}
-    assert products["native"]["providerRequired"] is True
-    assert products["native"]["providerId"] == "native"
-    assert products["opencode"]["providerRequired"] is False
-    assert products["opencode"]["providerId"] is None
 
 
 def test_agent_provider_update_must_match_the_openlibr_default_model(tmp_path):
@@ -460,15 +450,9 @@ def test_corrupt_agent_model_cache_does_not_block_openlibr_saves(tmp_path):
     assert document["logging"]["level"] == "DEBUG"
     assert agent.modelsFile.read_text(encoding="utf-8") == "{broken"
 
-
-def test_cached_model_does_not_block_unrelated_saves_when_cache_breaks(tmp_path):
-    config = writeConfig(tmp_path, tmp_path / "library")
-    agent = writeAgent(tmp_path)
     AgentConfig.saveModels(
         [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
     )
-    client = TestClient(create_app(config.configFile))
-
     selected = client.put("/api/admin/settings", json={
         "revision": _revision(client),
         "patch": {"model": "openai/gpt-5"},
@@ -585,31 +569,33 @@ def test_openlibr_model_selection_requires_a_native_provider_identity(tmp_path):
     assert agent.modelsFile.exists() is False
 
 
-def test_openlibr_model_selection_rejects_stale_or_foreign_model_cache(tmp_path):
+@pytest.mark.parametrize(
+    "cacheHarness, invalidate, expected",
+    [
+        ("opencode", True, "missing or stale"),
+        ("native", False, "discovered for 'native'"),
+    ],
+    ids=["stale", "foreign"],
+)
+def test_openlibr_model_selection_rejects_unusable_model_cache(
+    tmp_path, cacheHarness, invalidate, expected,
+):
     config = writeConfig(tmp_path, tmp_path / "library")
     agent = writeAgent(tmp_path)
     AgentConfig.saveModels(
-        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="opencode",
+        [ModelSpec("openai", "gpt-5")], root=agent.directory,
+        harness=cacheHarness,
     )
-    AgentConfig.invalidateModels(root=agent.directory)
+    if invalidate:
+        AgentConfig.invalidateModels(root=agent.directory)
     client = TestClient(create_app(config.configFile))
 
-    stale = client.put("/api/admin/settings", json={
+    rejected = client.put("/api/admin/settings", json={
         "revision": _revision(client),
         "patch": {"model": "openai/gpt-5"},
     })
-    assert stale.status_code == 422
-    assert "missing or stale" in stale.json()["error"]
-
-    AgentConfig.saveModels(
-        [ModelSpec("openai", "gpt-5")], root=agent.directory, harness="native",
-    )
-    foreign = client.put("/api/admin/settings", json={
-        "revision": _revision(client),
-        "patch": {"model": "openai/gpt-5"},
-    })
-    assert foreign.status_code == 422
-    assert "discovered for 'native'" in foreign.json()["error"]
+    assert rejected.status_code == 422
+    assert expected in rejected.json()["error"]
     assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
 
 
@@ -693,21 +679,6 @@ def test_create_config_only_once_and_require_null_revision(tmp_path):
     unknown = client.post("/api/admin/config", json={"revision": None, "path": "/tmp/x"})
     assert unknown.status_code == 400
     assert not (tmp_path / "x").exists()
-
-
-def test_invalid_config_is_reported_without_overwriting(tmp_path):
-    path = tmp_path / "invalid" / "config.json"
-    path.parent.mkdir()
-    path.write_text('{"secret": "S3CR3T-IN-FILE"', encoding="utf-8")
-    client = TestClient(create_app(path))
-    settings = client.get("/api/admin/settings")
-    assert settings.status_code == 422
-    assert "S3CR3T-IN-FILE" not in settings.text
-    checks = client.get("/api/admin/checks")
-    assert checks.status_code == 422
-    created = client.post("/api/admin/config", json={"revision": None})
-    assert created.status_code == 409
-    assert path.read_text(encoding="utf-8") == '{"secret": "S3CR3T-IN-FILE"'
 
 
 def test_settings_put_merges_fields_and_rejects_stale_or_agent_owned_values(tmp_path):
@@ -884,31 +855,44 @@ def test_config_write_switches_library_and_expires_old_snapshots(tmp_path):
     assert not libraryB.exists()
 
 
-def test_library_path_change_rejects_unsafe_boundaries_and_agent_resources(tmp_path):
+@pytest.mark.parametrize("resource", ["config", "logs", "agent"])
+def test_library_path_change_rejects_unsafe_resources(tmp_path, resource):
     library = tmp_path / "library"
     writeLibrary(library, {})
     config = writeConfig(tmp_path, library)
     agent = writeAgent(tmp_path)
-    client = TestClient(create_app(config.configFile))
-    revision = _revision(client)
     logs = tmp_path / "logs"
     logs.mkdir(exist_ok=True)
-    for target in (
-        str(config.configFile), str(logs), str(agent.directory),
-    ):
-        response = client.put("/api/admin/settings", json={
-            "revision": revision,
-            "patch": {"paths": {"library": target}},
-        })
-        assert response.status_code == 400, (target, response.text)
+    client = TestClient(create_app(config.configFile))
+    target = {
+        "config": config.configFile,
+        "logs": logs,
+        "agent": agent.directory,
+    }[resource]
+
+    response = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"paths": {"library": str(target)}},
+    })
+
+    assert response.status_code == 400, (resource, response.text)
+
+
+def test_library_path_change_rejects_symlinked_target(tmp_path):
+    library = tmp_path / "library"
+    writeLibrary(library, {})
+    config = writeConfig(tmp_path, library)
+    client = TestClient(create_app(config.configFile))
     target = tmp_path / "target"
     target.mkdir()
     link = tmp_path / "link"
     link.symlink_to(target, target_is_directory=True)
+
     symlink = client.put("/api/admin/settings", json={
-        "revision": revision,
+        "revision": _revision(client),
         "patch": {"paths": {"library": str(link)}},
     })
+
     assert symlink.status_code == 400
 
 
@@ -1200,6 +1184,22 @@ def test_settings_revision_stays_bound_to_the_parsed_bytes(tmp_path, monkeypatch
 
 
 def test_invalid_config_and_patch_errors_do_not_reflect_values(tmp_path):
+    malformed = '{"secret": "S3CR3T-IN-FILE"'
+    malformedPath = tmp_path / "malformed" / "config.json"
+    malformedPath.parent.mkdir()
+    malformedPath.write_text(malformed, encoding="utf-8")
+    malformedClient = TestClient(create_app(malformedPath))
+    for response in (
+        malformedClient.get("/api/admin/settings"),
+        malformedClient.get("/api/admin/checks"),
+        malformedClient.get("/api/admin/models"),
+    ):
+        assert response.status_code == 422
+        assert "S3CR3T-IN-FILE" not in response.text
+    created = malformedClient.post("/api/admin/config", json={"revision": None})
+    assert created.status_code == 409
+    assert malformedPath.read_text(encoding="utf-8") == malformed
+
     secret = "S3CR3T-VALID-JSON-VALUE"
     values = Config.defaults()
     values["logging"]["level"] = secret

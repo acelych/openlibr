@@ -87,6 +87,7 @@ def test_no_content_change_makes_no_commit_and_an_empty_first_repo_is_unborn(tmp
     })
     assert repeated["commit"] is None
     assert countCommits(library.root) == 1
+    assert library.contents() == library.serialize()
 
 
 def test_retry_after_commit_verifies_existing_commit_instead_of_creating_another(tmp_path):
@@ -179,7 +180,7 @@ def test_external_working_tree_change_is_rejected_without_reset(tmp_path):
     assert (library.root / "fact.jsonl").read_text() == "external\n"
 
 
-def test_unchanged_legacy_library_gets_no_baseline_commit_from_a_noop_iteration(tmp_path):
+def test_noop_iteration_on_legacy_library_does_not_create_a_repository(tmp_path):
     library = KnowledgeLibrary(tmp_path / "library")
     addFact(library, "legacy")
     library.save()
@@ -193,20 +194,6 @@ def test_unchanged_legacy_library_gets_no_baseline_commit_from_a_noop_iteration(
     assert marker["commit"] is None
     assert library.version() is None
     assert countCommits(library.root) == 0
-
-
-def test_noop_iteration_on_legacy_library_does_not_create_a_repository(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    addFact(library, "legacy")
-    library.save()
-    contents = library.serialize()
-    marker = library.finalizeIteration({
-        "baseVersion": None,
-        "baseKnowledge": contents,
-        "snapshot": contents,
-        "message": "openlibr merge: noop",
-    })
-    assert marker["commit"] is None
     assert not (library.root / ".git").exists()
 
     addFact(library, "later")
@@ -437,24 +424,6 @@ def test_untracked_user_files_are_never_committed(tmp_path):
     assert (library.root / "user-notes.txt").read_text() == "keep me"
 
 
-def test_library_lock_is_nonblocking_and_reports_busy(tmp_path):
-    from openlibr.storage.library import LibraryBusyError
-    import fcntl
-    import os
-
-    library = KnowledgeLibrary(tmp_path / "library")
-    library.root.mkdir(parents=True, exist_ok=True)
-    lockPath = library.root / library._lockName
-    fd = os.open(lockPath, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        with pytest.raises(LibraryBusyError, match="busy"):
-            with library.lock():
-                pytest.fail("must not enter a busy library")
-    finally:
-        os.close(fd)
-
-
 def test_git_commit_verification_compares_exact_crlf_bytes(tmp_path):
     root = tmp_path / "library"
     root.mkdir()
@@ -559,24 +528,6 @@ def test_untracked_gitattributes_filters_jsonl_without_being_committed(tmp_path)
     retried = library.finalizeIteration(finalize)
     assert retried == marker
     assert countCommits(root) == 1
-
-
-def test_filtered_snapshot_with_no_change_does_not_add_a_commit(tmp_path):
-    library = KnowledgeLibrary(tmp_path / "library")
-    addFact(library, "f")
-    library.save()
-    first = library.finalizeIteration({
-        "baseVersion": None, "snapshot": library.serialize(), "message": "first",
-    })
-    assert first["commit"]
-    repeated = library.finalizeIteration({
-        "baseVersion": first["commit"],
-        "snapshot": library.serialize(),
-        "message": "nothing changed",
-    })
-    assert repeated["commit"] is None
-    assert countCommits(library.root) == 1
-    assert library.contents() == library.serialize()
 
 
 def test_tag_only_iteration_commits_the_third_jsonl_file(tmp_path):

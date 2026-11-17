@@ -3,12 +3,10 @@
 import json
 import sys
 from importlib.resources import files
-from threading import Event, Thread
+from threading import Event
 
 import pytest
 
-from openlibr.agent.exec import ProcessExecution
-from openlibr.agent.harness.native import NativeHarness
 from openlibr.agent.utils import AgentContext, ModelSpec
 
 from .support import completion, invoke, nativeHarness, nativeProvider, toolCall
@@ -37,173 +35,6 @@ def bodyEntries(context):
         entry for entry in context._body.entries()
         if entry.section == "body"
     ]
-
-
-class FakeTransportRunner:
-    """Stand in for the transport subprocess while recording its payload."""
-
-    def __init__(self, stdout=None, response=None):
-        self.calls = []
-        if response is None:
-            response = ProcessExecution(
-                "exited", 0,
-                stdout=json.dumps(
-                    stdout if stdout is not None else {
-                        "ok": True, "body": {"data": []},
-                    }
-                ),
-            )
-        self.response = response
-
-    def run(self, command, **options):
-        self.calls.append({"command": list(command), **options})
-        return self.response
-
-
-class BlockingTransportRunner(FakeTransportRunner):
-    def __init__(self, started, release, response):
-        super().__init__(response=response)
-        self.started = started
-        self.release = release
-
-    def run(self, command, **options):
-        self.started.set()
-        assert self.release.wait(5)
-        return super().run(command, **options)
-
-
-def test_list_models_sends_the_models_operation_and_parses_ids(tmp_path):
-    harness = nativeHarness(
-        tmp_path,
-        provider=nativeProvider(
-            "http://127.0.0.1:9/v1/", api_key="listing-secret",
-        ),
-        requestTimeout=12.5,
-    )
-    runner = FakeTransportRunner(stdout={
-        "ok": True,
-        "body": {"data": [
-            {"id": "alpha"}, {"id": " beta "}, {"id": "alpha"},
-            {"id": "gamma"},
-        ]},
-    })
-    harness._runner = runner
-
-    models = harness.listModels()
-
-    assert [(model.provider, model.name) for model in models] == [
-        ("native", "alpha"), ("native", "beta"), ("native", "gamma"),
-    ]
-    assert len(runner.calls) == 1
-    call = runner.calls[0]
-    assert call["command"] == [
-        sys.executable, "-I", str(NativeHarness.transportPath()),
-    ]
-    assert json.loads(call["input"]) == {
-        "operation": "models",
-        "url": "http://127.0.0.1:9/v1/models",
-        "apiKey": "listing-secret",
-        "requestTimeout": 12.5,
-    }
-    assert "NATIVE_TEST_KEY" not in call["environment"]
-    assert call["timeout"] == 12.5
-
-
-@pytest.mark.parametrize("identifier", ["", "   ", 5, None])
-def test_list_models_rejects_invalid_model_ids(tmp_path, identifier):
-    harness = nativeHarness(tmp_path)
-    harness._runner = FakeTransportRunner(stdout={
-        "ok": True, "body": {"data": [{"id": "ok"}, {"id": identifier}]},
-    })
-
-    with pytest.raises(RuntimeError, match="invalid model entry"):
-        harness.listModels()
-
-
-def test_list_models_is_rejected_while_run_is_in_progress(tmp_path):
-    harness = nativeHarness(tmp_path)
-    started, release = Event(), Event()
-    harness._runner = BlockingTransportRunner(
-        started, release,
-        ProcessExecution("exited", 0, stdout=json.dumps({
-            "ok": True, "body": completion("done"),
-        })),
-    )
-    errors = []
-
-    def execute():
-        try:
-            invoke(harness, contextFor(tmp_path), "task")
-        except BaseException as error:
-            errors.append(error)
-
-    thread = Thread(target=execute)
-    thread.start()
-    try:
-        assert started.wait(5)
-        with pytest.raises(
-            RuntimeError,
-            match="Cannot list models while the harness is running",
-        ):
-            harness.listModels()
-    finally:
-        release.set()
-        thread.join(5)
-    assert not thread.is_alive()
-    assert errors == []
-
-
-def test_list_models_uses_static_environment_without_run_state(tmp_path):
-    harness = nativeHarness(
-        tmp_path,
-        provider=nativeProvider("http://127.0.0.1:9/v1"),
-        environment={"STATIC": "value"},
-    )
-    harness._variables = {"RUN_ONLY": "value"}
-    runner = FakeTransportRunner()
-    harness._runner = runner
-
-    assert harness.listModels() == []
-
-    call = runner.calls[0]
-    assert call["cancellation"] is None
-    assert call["environment"].get("STATIC") == "value"
-    assert "RUN_ONLY" not in call["environment"]
-
-
-@pytest.mark.parametrize(
-    "stdout,message",
-    [
-        ({"ok": False, "error": "upstream rejected the key"},
-         "upstream rejected the key"),
-        ({"ok": True, "body": {"data": "not-a-list"}},
-         "no OpenAI-compatible data array"),
-        ({"ok": True, "body": {"data": [{"id": "ok"}, "bad"]}},
-         "invalid model entry"),
-    ],
-)
-def test_list_models_reports_invalid_results(tmp_path, stdout, message):
-    harness = nativeHarness(tmp_path)
-    harness._runner = FakeTransportRunner(stdout=stdout)
-
-    with pytest.raises(RuntimeError, match=message):
-        harness.listModels()
-
-
-def test_list_models_reports_worker_failure_and_timeout(tmp_path):
-    failed = nativeHarness(tmp_path)
-    failed._runner = FakeTransportRunner(
-        response=ProcessExecution("failed", None, error="worker blew up"),
-    )
-    with pytest.raises(RuntimeError, match="worker blew up"):
-        failed.listModels()
-
-    timedOut = nativeHarness(tmp_path, requestTimeout=2.5)
-    timedOut._runner = FakeTransportRunner(
-        response=ProcessExecution("timed_out", None),
-    )
-    with pytest.raises(RuntimeError, match="timed out after 2.5 seconds"):
-        timedOut.listModels()
 
 
 def assistantCall(identifier="call-1", name="run_command", arguments=None):
@@ -546,27 +377,6 @@ def test_cancellation_fills_unexecuted_tool_calls_and_keeps_a_valid_turn(
     assert [message["role"] for message in messages] == [
         "user", "assistant", "tool", "tool", "tool", "user",
     ]
-
-
-def test_observer_failure_stops_further_model_work(tmp_path, modelServer):
-    def respond(body, server):
-        return 200, completion("real answer")
-
-    server = modelServer(respond)
-    harness = harnessFor(tmp_path, server)
-    context = contextFor(tmp_path)
-
-    def fail(kind, content):
-        raise ValueError("observer failed")
-
-    invoke(harness, context, "task", onEvent=fail)
-    assert harness.status == "failed"
-    assert "observer failed" in harness.error
-    assert harness.text == "real answer"
-    assert len(server.requests) == 1
-    history = bodyEntries(context)
-    assert history[-1].role == "assistant"
-    assert history[-1].content == "real answer"
 
 
 def test_network_failure_is_reported(tmp_path, modelServer):

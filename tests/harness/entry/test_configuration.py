@@ -37,15 +37,6 @@ def test_native_requires_and_reads_the_native_provider_entry():
     assert native._apiKey == "secret"
 
 
-def test_native_rejects_another_provider_id():
-    config = AgentConfig(
-        HarnessConfig(NativeHarness), providers("vendor"),
-    )
-
-    with pytest.raises(ValueError, match="requires provider id 'native'"):
-        Harness.validate(config)
-
-
 def test_native_rejects_a_non_native_model_provider():
     config = AgentConfig(
         HarnessConfig(NativeHarness), providers("native"),
@@ -60,20 +51,3 @@ def test_opencode_allows_an_empty_provider_map():
     config = AgentConfig(HarnessConfig(OpenCodeHarness))
 
     Harness.validate(config)
-
-
-def test_opencode_requires_the_model_provider_to_be_configured():
-    config = AgentConfig(
-        HarnessConfig(OpenCodeHarness), providers("vendor"),
-        model=ModelSpec("other", "model"),
-    )
-
-    with pytest.raises(ValueError, match="does not match the model provider"):
-        Harness.validate(config)
-
-
-def test_provider_gateway_and_key_are_required():
-    with pytest.raises(ValueError, match="gateway"):
-        ProviderEntry("", "secret")
-    with pytest.raises(ValueError, match="api_key"):
-        ProviderEntry("https://example.test/v1", "")

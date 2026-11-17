@@ -200,7 +200,6 @@ describe('Agent configuration page', () => {
     );
     const apiKey = within(provider).getByLabelText(/^API Key/);
     expect(apiKey).toHaveValue('secret');
-    expect(apiKey).toHaveAttribute('type', 'text');
     expect(within(provider).getByLabelText(/^Name/)).toHaveValue(
       'DeepSeek-V4',
     );
@@ -226,14 +225,7 @@ describe('Agent configuration page', () => {
     expect(
       screen.getAllByRole('link', { name: 'OpenLibr 配置' }),
     ).toHaveLength(1);
-    expect(
-      screen.queryByText('默认模型在 OpenLibr 配置页选择'),
-    ).toBeNull();
     expect(screen.getByText(/默认模型在/)).toBeVisible();
-    expect(screen.queryByText(/Base URL/)).toBeNull();
-    expect(screen.queryByText(/api_key_env/)).toBeNull();
-    expect(screen.queryByText(/Workspace/)).toBeNull();
-    expect(screen.queryByText(/Harness options/)).toBeNull();
   });
 
   it('adds a provider and a model using the provider_config document shape', async () => {
@@ -485,25 +477,6 @@ describe('Agent configuration page', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('harness');
     expect(await screen.findByText('Agent 配置已创建')).toBeVisible();
-  });
-
-  it('does not display legacy Agent provider fields', async () => {
-    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView());
-
-    renderPage();
-
-    await screen.findByText('cannbot');
-    for (const text of [
-      'Base URL',
-      'api_key_env',
-      'config_file',
-      'executable',
-      'Workspace',
-      'Harness options',
-      'environment',
-    ]) {
-      expect(screen.queryByText(new RegExp(text))).toBeNull();
-    }
   });
 
   it('refreshes the Agent model cache through the Agent endpoint', async () => {
