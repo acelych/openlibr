@@ -17,10 +17,10 @@ from openlibr.agent import (
     AgentConfig,
     AgentConfigConflict,
     AgentConfigRequestError,
+    HarnessProducts,
     ModelConfig,
     ModelSpec,
 )
-from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config, ConfigBusyError
 
 from ..monitor import ApiError
@@ -31,25 +31,22 @@ from .messages import MessageSanitizer
 class AgentSettingsService:
     """Translate HTTP requests and errors around one Agent directory."""
 
-    PATCH_SECTIONS = {"paths", "environment", "exec", "harness"}
-    CREATE_SECTIONS = {"paths", "environment", "exec", "harness"}
+    PATCH_SECTIONS = {"provider_config"}
+    CREATE_SECTIONS = {"provider_config"}
     FIELD_NOTES = {
-        "paths.workspace": (
-            "Optional standalone-only setting in the advanced area; OpenLibr "
-            "workflows always use their own work directory."
+        "provider_config": (
+            "Providers are keyed by provider name and each entry requires a "
+            "gateway URL and API key; models are listed inside the provider."
         ),
-        "harness.provider.provider": (
-            "Whether a provider is required and whether its id is fixed is "
-            "declared by the selected harness; configure this id together with "
-            "base_url when using a provider."
+        "provider_config.*.gateway": (
+            "Required absolute HTTP or HTTPS gateway URL."
         ),
-        "harness.provider.base_url": (
-            "Required together with the Provider ID when a provider is "
-            "configured; must be an absolute HTTP or HTTPS URL."
+        "provider_config.*.api_key": (
+            "Required API key for the provider gateway."
         ),
-        "harness.provider.api_key_env": (
-            "Optional environment variable name; credentials themselves are "
-            "never saved."
+        "provider_config.*.models[].name": (
+            "Required model id; reasoning, context_window and max_tokens are "
+            "optional."
         ),
     }
 
@@ -90,10 +87,13 @@ class AgentSettingsService:
 
     def load(self) -> AgentConfig:
         try:
+            impl = self._selectedImplementation()
             config = AgentConfig.open(
-                self._directory, implementations=self._implementations,
+                self._directory, impl=impl,
+                implementations=self._implementations,
             )
-            config.toBuilder().build()
+            if impl is not None:
+                config.toBuilder().build()
         except FileNotFoundError as error:
             raise ApiError(404, str(error)) from None
         except (ValueError, TypeError, KeyError) as error:
@@ -208,6 +208,7 @@ class AgentSettingsService:
             )
         if self.revision() is not None:
             raise ApiError(409, "The Agent configuration already exists")
+        self._requireImplementation()
         directory = self._directory
         path = self.configFile
         rootExisted = directory.exists()
@@ -249,7 +250,9 @@ class AgentSettingsService:
     def models(self, *, refresh: bool = False) -> dict:
         if refresh:
             try:
-                snapshot = self.load().refreshModels()
+                config = self.load()
+                self._requireImplementation()
+                snapshot = config.refreshModels(self._directory)
             except FileNotFoundError as error:
                 raise ApiError(404, str(error)) from None
             except Exception as error:
@@ -334,6 +337,7 @@ class AgentSettingsService:
             AgentConfig.updateFrom(
                 self._directory, patch,
                 expectedRevision=config.revision,
+                impl=self._selectedImplementation(),
                 implementations=self._implementations,
                 validateCandidate=self._validateOpenLibrDefaultModel,
             )
@@ -351,7 +355,9 @@ class AgentSettingsService:
     def _publishCreated(self, directory: Path, body: dict) -> None:
         try:
             AgentConfig.createFrom(
-                directory, body, implementations=self._implementations,
+                directory, body,
+                impl=self._selectedImplementation(),
+                implementations=self._implementations,
                 validateCandidate=self._validateOpenLibrDefaultModel,
             )
         except AgentConfigRequestError as error:
@@ -390,13 +396,13 @@ class AgentSettingsService:
                 "The OpenLibr default model is invalid: "
                 f"{MessageSanitizer.sanitize(error)}",
             ) from None
-        provider = group.provider
-        if provider is not None and model.provider != provider.provider:
+        providers = candidate.provider_config.providers
+        if providers and model.provider not in providers:
             raise ApiError(
                 422,
                 "The OpenLibr default model provider "
-                f"{model.provider!r} does not match the configured Agent "
-                f"provider {provider.provider!r}",
+                f"{model.provider!r} is not a configured Agent provider; "
+                f"configured providers are {sorted(providers)}",
             )
 
     def _cleanupFailedCreate(
@@ -418,6 +424,28 @@ class AgentSettingsService:
                 self._directory.rmdir()
             except OSError:
                 pass
+
+    def _requireImplementation(self) -> type:
+        impl = self._selectedImplementation()
+        if impl is None:
+            raise ApiError(
+                422,
+                "Harness impl must be selected in the OpenLibr configuration "
+                "before using the Agent configuration",
+            )
+        return impl
+
+    def _selectedImplementation(self) -> type | None:
+        path = self._openLibrConfigPath
+        if path is None:
+            return None
+        binding = loadConfig(path)
+        if binding.error is not None or binding.config is None:
+            return None
+        name = binding.config.harness
+        if name is None:
+            return None
+        return self._implementations.get(name)
 
     def _loadCache(self) -> ModelConfig | None:
         try:
@@ -461,35 +489,10 @@ class AgentSettingsService:
         group = config.harness
         if group is None or group.impl is None:
             return None
-        return {
-            "name": group.impl.name,
-            "executable": group.executable,
-            "configFile": (
-                None if group.config_file is None else str(group.config_file)
-            ),
-            "provider": (
-                None if group.provider is None else {
-                    "provider": group.provider.provider,
-                    "base_url": group.provider.base_url,
-                    "api_key_env": group.provider.api_key_env,
-                }
-            ),
-            "options": sorted(group.options),
-            "environment": sorted(group.environment),
-        }
+        return {"name": group.impl.name}
 
     def _projection(self, config: AgentConfig) -> tuple[dict, list[str]]:
-        document = config.toDocument()
-        fields: list[str] = []
-        for name in document.get("environment", {}):
-            fields.append(f"environment.{name}")
-            document["environment"][name] = None
-        harness = document.get("harness")
-        if isinstance(harness, dict):
-            for name in harness.get("environment", {}):
-                fields.append(f"harness.environment.{name}")
-                harness["environment"][name] = None
-        return document, fields
+        return config.toDocument(), []
 
     def _writable(self) -> bool:
         directory = self._directory

@@ -19,8 +19,8 @@ from .messages import MessageSanitizer
 class ConfigurationEditor:
     """Validate and persist OpenLibr business configuration changes."""
 
-    _TOP_LEVEL_PATCH_KEYS = {"model", "paths", "logging"}
-    _PATCH_PROBLEM_FIELDS = ("model", "paths", "logging")
+    _TOP_LEVEL_PATCH_KEYS = {"harness", "model", "paths", "logging"}
+    _PATCH_PROBLEM_FIELDS = ("harness", "model", "paths", "logging")
 
     def __init__(
         self,
@@ -165,12 +165,12 @@ class ConfigurationEditor:
             if group is None or group.impl is None:
                 raise ValueError("the Agent harness is not configured")
             model = group.impl.parseModel(selector)
-            provider = group.provider
-            if provider is not None and model.provider != provider.provider:
+            providers = config.provider_config.providers
+            if providers and model.provider not in providers:
                 raise ValueError(
                     "the selected model provider "
-                    f"{model.provider!r} does not match the configured Agent "
-                    f"provider {provider.provider!r}"
+                    f"{model.provider!r} is not a configured Agent provider; "
+                    f"configured providers are {sorted(providers)}"
                 )
         except ApiError as error:
             raise ApiError(422, f"Invalid model: {error.message}") from None

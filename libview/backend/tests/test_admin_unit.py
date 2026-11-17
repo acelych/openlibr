@@ -8,7 +8,7 @@ import pytest
 from libview.admin.paths import PathSafety
 from libview.admin.settings import Redaction
 from libview.admin.version import VersionProbe
-from openlibr.assembly.harness import AgentProvider
+from openlibr.agent import ModelEntry, ProviderConfig, ProviderEntry
 
 pytestmark = pytest.mark.unit
 
@@ -32,28 +32,19 @@ def test_redaction_nulls_environment_and_credential_fields():
     assert values["environment"]["common"]["API_TOKEN"] == "secret"
 
 
-def test_agent_provider_requires_an_explicit_id_with_the_fixed_shape():
-    with pytest.raises(ValueError, match="bare URL"):
-        AgentProvider.parse("http://127.0.0.1:8080/v1")
-
-    provider = AgentProvider.parse({
-        "provider": "cannbot",
-        "base_url": "http://127.0.0.1:8080/v1",
+def test_provider_configuration_uses_the_map_shape():
+    config = ProviderConfig({
+        "cannbot": ProviderEntry(
+            "http://127.0.0.1:8080/v1", "secret", (ModelEntry("model"),),
+        ),
     })
-    assert provider is not None
-    assert provider.provider == "cannbot"
-    assert provider.base_url == "http://127.0.0.1:8080/v1"
-    assert provider.api_key_env is None
+    assert config.require("cannbot").gateway == "http://127.0.0.1:8080/v1"
+    assert config.require("cannbot").models == (ModelEntry("model"),)
 
-    with pytest.raises(ValueError, match="provider.provider is required"):
-        AgentProvider.parse({"base_url": "http://127.0.0.1:8080/v1"})
-
-    with pytest.raises(ValueError, match="Unknown provider keys"):
-        AgentProvider.parse({
-            "provider": "cannbot",
-            "base_url": "http://127.0.0.1:8080/v1",
-            "apiKeyEnv": "LEGACY_KEY",
-        })
+    with pytest.raises(ValueError, match="gateway"):
+        ProviderEntry("ftp://example.test/v1", "secret")
+    with pytest.raises(ValueError, match="api_key"):
+        ProviderEntry("http://127.0.0.1:8080/v1", "")
 
 
 def test_overlap_detects_equal_and_nested_paths(tmp_path):

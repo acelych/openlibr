@@ -10,13 +10,11 @@ import pytest
 
 from openlibr.agent import (
     AgentConfig,
-    EnvironmentPolicy,
-    HarnessConfig,
+    ModelEntry,
     ModelSpec,
-    PathConfig,
     ProviderConfig,
+    ProviderEntry,
 )
-from openlibr.assembly.harness import HarnessProducts
 from openlibr.config import Config
 from openlibr.logging import RunLog
 
@@ -40,29 +38,27 @@ def isolatedHome(tmp_path, monkeypatch):
     return home
 
 
+def providerConfig(name="vendor", gateway="http://127.0.0.1:8080/v1"):
+    return ProviderConfig({
+        name: ProviderEntry(gateway, "secret", (ModelEntry("gpt-5"),)),
+    })
+
+
 def writeAgent(
     tmp_path: Path,
     *,
     harness: str = "opencode",
-    options: dict | None = None,
-    environment: dict[str, str] | None = None,
-    exec: EnvironmentPolicy | None = None,
-    executable: str | None = None,
-    config_file: Path | None = None,
     provider: ProviderConfig | None = None,
 ) -> AgentSettingsService:
-    settings = AgentSettingsService()
+    openLibrPath = tmp_path / "config.json"
+    if openLibrPath.exists():
+        openLibr = Config.load(openLibrPath)
+        if openLibr.harness != harness:
+            openLibr.update({"harness": harness})
+            openLibr.save()
+    settings = AgentSettingsService(openLibrConfigPath=openLibrPath)
     config = AgentConfig(
-        PathConfig(tmp_path, settings.directory),
-        environment=environment,
-        exec=exec,
-        harness=HarnessConfig(
-            HarnessProducts.resolve(harness),
-            options or {},
-            executable=executable,
-            config_file=config_file,
-            provider=provider,
-        ),
+        provider_config=provider if provider is not None else ProviderConfig(),
     )
     config.saveTo(settings.directory, expectedRevision=None)
     return settings
@@ -94,26 +90,33 @@ def _agentRevision(client: TestClient) -> str:
 
 def test_agent_and_openlibr_configuration_are_independent_files(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
-    agent = writeAgent(tmp_path, environment={"AGENT_TOKEN": "agent-secret"})
+    agent = writeAgent(tmp_path, provider=providerConfig())
     openLibrBefore = config.configFile.read_bytes()
 
     client = TestClient(create_app(config.configFile))
     view = _agent(client)
     assert view["exists"] is True
     assert view["configPath"] == str(agent.configFile)
-    assert view["values"]["environment"]["AGENT_TOKEN"] is None
-    assert "environment.AGENT_TOKEN" in view["redactedFields"]
-    assert "agent-secret" not in json.dumps(view)
+    assert view["values"]["provider_config"]["vendor"]["api_key"] == "secret"
+    assert view["redactedFields"] == []
 
     saved = client.put("/api/admin/agent", json={
         "revision": view["revision"],
-        "patch": {"harness": {"options": {"agent": "build"}}},
+        "patch": {"provider_config": {
+            "vendor": {
+                "gateway": "http://127.0.0.1:8080/v1",
+                "api_key": "changed",
+                "models": [{"name": "gpt-5"}],
+            },
+        }},
     })
     assert saved.status_code == 200, saved.text
-    assert saved.json()["values"]["harness"]["options"] == {"agent": "build"}
+    assert (
+        saved.json()["values"]["provider_config"]["vendor"]["api_key"]
+        == "changed"
+    )
     agentDocument = json.loads(agent.configFile.read_text(encoding="utf-8"))
-    assert agentDocument["harness"]["options"] == {"agent": "build"}
-    assert agentDocument["environment"]["AGENT_TOKEN"] == "agent-secret"
+    assert agentDocument["provider_config"]["vendor"]["api_key"] == "changed"
     assert config.configFile.read_bytes() == openLibrBefore
 
     agentBefore = agent.configFile.read_bytes()
@@ -130,26 +133,32 @@ def test_agent_and_openlibr_configuration_are_independent_files(tmp_path):
     assert agent.configFile.read_bytes() == agentBefore
 
 
-def test_agent_configuration_rejects_stale_revision_and_redacted_placeholders(tmp_path):
+def test_agent_configuration_rejects_stale_revision_and_invalid_patches(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
-    agent = writeAgent(tmp_path, environment={"SECRET": "value"})
+    agent = writeAgent(tmp_path, provider=providerConfig())
     client = TestClient(create_app(config.configFile))
     view = _agent(client)
     original = agent.configFile.read_bytes()
 
     stale = client.put("/api/admin/agent", json={
         "revision": "not-the-current-revision",
-        "patch": {"environment": {"SECRET": "changed"}},
+        "patch": {"provider_config": {
+            "vendor": {
+                "gateway": "http://127.0.0.1:8080/v1",
+                "api_key": "changed",
+                "models": [{"name": "gpt-5"}],
+            },
+        }},
     })
     assert stale.status_code == 409
     assert agent.configFile.read_bytes() == original
 
-    placeholder = client.put("/api/admin/agent", json={
+    invalidProvider = client.put("/api/admin/agent", json={
         "revision": view["revision"],
-        "patch": {"environment": {"SECRET": "<redacted>"}},
+        "patch": {"provider_config": {"vendor": {"api_key": "changed"}}},
     })
-    assert placeholder.status_code == 400
-    assert "value" not in placeholder.text
+    assert invalidProvider.status_code == 422
+    assert "gateway" in invalidProvider.text
     assert agent.configFile.read_bytes() == original
 
     unknown = client.put("/api/admin/agent", json={
@@ -169,17 +178,24 @@ def test_agent_configuration_save_validates_adapter_fields(tmp_path):
 
     rejected = client.put("/api/admin/agent", json={
         "revision": view["revision"],
-        "patch": {"harness": {"executable": str(tmp_path / "missing-opencode")}},
+        "patch": {"provider_config": {"vendor": {
+            "gateway": "ftp://example.test/v1",
+            "api_key": "secret",
+        }}},
     })
     assert rejected.status_code == 422
-    assert "missing-opencode" in rejected.json()["error"]
+    assert "gateway" in rejected.json()["error"]
     assert agent.configFile.read_bytes() == original
 
-    invalidOption = client.put("/api/admin/agent", json={
+    invalidModel = client.put("/api/admin/agent", json={
         "revision": view["revision"],
-        "patch": {"harness": {"options": {"unknown": True}}},
+        "patch": {"provider_config": {"vendor": {
+            "gateway": "http://127.0.0.1:8080/v1",
+            "api_key": "secret",
+            "models": [{}],
+        }}},
     })
-    assert invalidOption.status_code == 422
+    assert invalidModel.status_code == 422
     assert agent.configFile.read_bytes() == original
 
 
@@ -193,7 +209,13 @@ def test_agent_configuration_update_lock_conflict_returns_409(tmp_path):
     with Config.lockFile(agent.configFile):
         response = client.put("/api/admin/agent", json={
             "revision": view["revision"],
-            "patch": {"harness": {"options": {"mode": "blocked"}}},
+            "patch": {"provider_config": {
+                "vendor": {
+                    "gateway": "http://127.0.0.1:8080/v1",
+                    "api_key": "changed",
+                    "models": [{"name": "gpt-5"}],
+                },
+            }},
         })
 
     assert response.status_code == 409
@@ -208,7 +230,13 @@ def test_agent_configuration_create_lock_conflict_returns_409(tmp_path):
 
     with Config.lockFile(AgentConfig.configPath(directory)):
         response = client.post("/api/admin/agent", json={
-            "harness": {"impl": "opencode"},
+            "provider_config": {
+                "vendor": {
+                    "gateway": "http://127.0.0.1:8080/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "gpt-5"}],
+                },
+            },
         })
 
     assert response.status_code == 409
@@ -222,22 +250,27 @@ def test_missing_agent_configuration_can_be_created_explicitly(tmp_path):
     assert _agent(client)["exists"] is False
 
     created = client.post("/api/admin/agent", json={
-        "harness": {"impl": "opencode"},
-        "paths": {"workspace": str(tmp_path / "workspace")},
+        "provider_config": {"vendor": {
+            "gateway": "http://127.0.0.1:8080/v1",
+            "api_key": "secret",
+            "models": [{"name": "gpt-5"}],
+        }},
     })
     assert created.status_code == 200, created.text
     view = created.json()
     assert view["exists"] is True
     assert view["harness"]["name"] == "opencode"
-    assert view["values"]["paths"]["workspace"] == str(tmp_path / "workspace")
+    assert view["values"]["provider_config"]["vendor"]["api_key"] == "secret"
 
     settings = AgentSettingsService()
     document = json.loads(settings.configFile.read_text(encoding="utf-8"))
-    assert document["schemaVersion"] == 5
-    assert document["harness"]["impl"] == "opencode"
+    assert set(document) == {"provider_config", "revision"}
+    assert document["provider_config"]["vendor"]["gateway"] == (
+        "http://127.0.0.1:8080/v1"
+    )
 
     duplicate = client.post("/api/admin/agent", json={
-        "harness": {"impl": "opencode"},
+        "provider_config": {},
     })
     assert duplicate.status_code == 409
 
@@ -246,22 +279,21 @@ def test_agent_view_exposes_the_required_provider_id(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     writeAgent(
         tmp_path,
-        provider=ProviderConfig(
-            "http://127.0.0.1:8080/v1", provider="vendor",
-        ),
+        provider=providerConfig(),
     )
     client = TestClient(create_app(config.configFile))
 
     view = _agent(client)
 
-    assert view["harness"]["provider"] == {
-        "provider": "vendor",
-        "base_url": "http://127.0.0.1:8080/v1",
-        "api_key_env": None,
+    assert view["harness"] == {"name": "opencode"}
+    assert view["values"]["provider_config"]["vendor"] == {
+        "gateway": "http://127.0.0.1:8080/v1",
+        "api_key": "secret",
+        "models": [{"name": "gpt-5"}],
     }
-    assert view["fieldNotes"]["harness.provider.provider"]
-    assert view["fieldNotes"]["harness.provider.base_url"]
-    assert view["fieldNotes"]["harness.provider.api_key_env"]
+    assert view["fieldNotes"]["provider_config"]
+    assert view["fieldNotes"]["provider_config.*.gateway"]
+    assert view["fieldNotes"]["provider_config.*.api_key"]
     products = {product["name"]: product for product in view["products"]}
     assert products["native"]["providerRequired"] is True
     assert products["native"]["providerId"] == "native"
@@ -273,12 +305,7 @@ def test_agent_provider_update_must_match_the_openlibr_default_model(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     config.update({"model": "vendor/gpt-5"})
     config.save()
-    agent = writeAgent(
-        tmp_path,
-        provider=ProviderConfig(
-            "http://127.0.0.1:8080/v1", provider="vendor",
-        ),
-    )
+    agent = writeAgent(tmp_path, provider=providerConfig())
     client = TestClient(create_app(config.configFile))
     view = _agent(client)
     original = agent.configFile.read_bytes()
@@ -286,10 +313,11 @@ def test_agent_provider_update_must_match_the_openlibr_default_model(tmp_path):
     rejected = client.put("/api/admin/agent", json={
         "revision": view["revision"],
         "patch": {
-            "harness": {
-                "provider": {
-                    "provider": "other",
-                    "base_url": "http://127.0.0.1:9090/v1",
+            "provider_config": {
+                "other": {
+                    "gateway": "http://127.0.0.1:9090/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "gpt-5"}],
                 },
             },
         },
@@ -301,40 +329,49 @@ def test_agent_provider_update_must_match_the_openlibr_default_model(tmp_path):
     saved = client.put("/api/admin/agent", json={
         "revision": view["revision"],
         "patch": {
-            "harness": {
-                "provider": {
-                    "provider": "vendor",
-                    "base_url": "http://127.0.0.1:9090/v1",
+            "provider_config": {
+                "vendor": {
+                    "gateway": "http://127.0.0.1:9090/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "gpt-5"}],
                 },
             },
         },
     })
     assert saved.status_code == 200, saved.text
-    assert saved.json()["harness"]["provider"]["provider"] == "vendor"
+    assert (
+        saved.json()["values"]["provider_config"]["vendor"]["gateway"]
+        == "http://127.0.0.1:9090/v1"
+    )
 
 
 def test_agent_configuration_creation_fails_closed_without_writing(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
+    config.update({"harness": None})
+    config.save()
     client = TestClient(create_app(config.configFile))
     settings = AgentSettingsService()
 
     missingHarness = client.post("/api/admin/agent", json={})
     assert missingHarness.status_code == 422
-    assert "harness.impl" in missingHarness.json()["error"]
+    assert "Harness impl" in missingHarness.json()["error"]
     assert not settings.configFile.exists()
 
-    unknownHarness = client.post("/api/admin/agent", json={
-        "harness": {"impl": "not-a-product"},
-    })
-    assert unknownHarness.status_code == 422
-    assert "not registered" in unknownHarness.json()["error"]
-    assert not settings.configFile.exists()
-
-    nativeWithoutProvider = client.post("/api/admin/agent", json={
-        "harness": {"impl": "native"},
-    })
+    config.update({"harness": "native"})
+    config.save()
+    nativeWithoutProvider = client.post("/api/admin/agent", json={})
     assert nativeWithoutProvider.status_code == 422
     assert "provider" in nativeWithoutProvider.json()["error"]
+    assert not settings.configFile.exists()
+
+    invalidProvider = client.post("/api/admin/agent", json={
+        "provider_config": {"vendor": {
+            "gateway": "ftp://example.test/v1",
+            "api_key": "secret",
+        }},
+    })
+    assert invalidProvider.status_code == 422
+    assert "gateway" in invalidProvider.json()["error"]
     assert not settings.configFile.exists()
 
 
@@ -346,11 +383,11 @@ def test_agent_creation_must_match_the_openlibr_default_model(tmp_path):
     settings = AgentSettingsService()
 
     rejected = client.post("/api/admin/agent", json={
-        "harness": {
-            "impl": "opencode",
-            "provider": {
-                "provider": "other",
-                "base_url": "http://127.0.0.1:9090/v1",
+        "provider_config": {
+            "other": {
+                "gateway": "http://127.0.0.1:9090/v1",
+                "api_key": "secret",
+                "models": [{"name": "gpt-5"}],
             },
         },
     })
@@ -501,12 +538,7 @@ def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
 
 def test_openlibr_model_selection_requires_the_configured_agent_provider(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
-    agent = writeAgent(
-        tmp_path,
-        provider=ProviderConfig(
-            "http://127.0.0.1:8080/v1", provider="vendor",
-        ),
-    )
+    agent = writeAgent(tmp_path, provider=providerConfig())
     AgentConfig.saveModels(
         [ModelSpec("openai", "gpt-5"), ModelSpec("vendor", "gpt-5")],
         root=agent.directory, harness="opencode",
@@ -518,7 +550,7 @@ def test_openlibr_model_selection_requires_the_configured_agent_provider(tmp_pat
         "patch": {"model": "openai/gpt-5"},
     })
     assert mismatch.status_code == 422
-    assert "does not match the configured Agent provider" in mismatch.json()["error"]
+    assert "is not a configured Agent provider" in mismatch.json()["error"]
     assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
 
     saved = client.put("/api/admin/settings", json={
@@ -534,12 +566,12 @@ def test_openlibr_model_selection_requires_a_native_provider_identity(tmp_path):
     agent = writeAgent(
         tmp_path,
         harness="native",
-        provider=ProviderConfig(
-            "http://127.0.0.1:8080/v1", provider="native",
-        ),
+        provider=providerConfig("native"),
     )
     document = json.loads(agent.configFile.read_text(encoding="utf-8"))
-    document["harness"]["provider"]["provider"] = "vendor"
+    document["provider_config"]["vendor"] = document["provider_config"].pop(
+        "native",
+    )
     agent.configFile.write_text(json.dumps(document), encoding="utf-8")
     client = TestClient(create_app(config.configFile))
 
@@ -597,7 +629,10 @@ def test_openlibr_saves_require_a_valid_agent_configuration(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     agent = writeAgent(tmp_path)
     document = json.loads(agent.configFile.read_text(encoding="utf-8"))
-    document["harness"]["options"]["unknown"] = True
+    document["provider_config"] = {"vendor": {
+        "gateway": "ftp://example.test/v1",
+        "api_key": "secret",
+    }}
     agent.configFile.write_text(json.dumps(document), encoding="utf-8")
     client = TestClient(create_app(config.configFile))
     before = config.configFile.read_bytes()
@@ -931,7 +966,7 @@ def test_agent_configuration_save_is_refused_when_the_file_is_missing(tmp_path):
     client = TestClient(create_app(config.configFile))
     response = client.put("/api/admin/agent", json={
         "revision": "anything",
-        "patch": {"harness": {"executable": "opencode"}},
+        "patch": {"provider_config": {}},
     })
     assert response.status_code == 409
     assert "does not exist" in response.json()["error"]

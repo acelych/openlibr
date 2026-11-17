@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from typing import TYPE_CHECKING
 
@@ -95,19 +94,6 @@ class AgentChecksService:
         else:
             checks.extend(self._agentChecks(agentConfig))
         checks.append(self._modelCacheCheck())
-        policy = None if agentConfig is None else agentConfig.exec
-        if policy is None:
-            checks.append(Check(
-                "executionEnvironment", "unavailable",
-                "The Agent execution environment is unavailable",
-            ))
-        else:
-            checks.append(Check(
-                "executionEnvironment", "ready",
-                f"Mode {policy.mode}, network "
-                f"{'enabled' if policy.network else 'disabled'}",
-            ))
-        checks.extend(self._sandboxChecks(policy))
         return {"checks": [check.asDict() for check in checks]}
 
     def _agentChecks(self, config: AgentConfig) -> list[Check]:
@@ -126,8 +112,7 @@ class AgentChecksService:
                 label, "unavailable",
                 f"Invalid Agent settings: {MessageSanitizer.sanitize(error)}",
             )]
-        checks = [self._configFileCheck(name, config)]
-        environment = {**config.environment, **group.environment}
+        checks: list[Check] = []
         try:
             config.protectedPaths()
         except Exception as error:
@@ -135,18 +120,6 @@ class AgentChecksService:
                 f"{label}.protectedPaths", "unavailable",
                 "Agent protected paths failed: "
                 f"{MessageSanitizer.sanitize(error)}",
-            ))
-            return checks
-        provider = group.provider
-        if (
-            provider is not None
-            and provider.api_key_env is not None
-            and not environment.get(provider.api_key_env)
-        ):
-            checks.append(Check(
-                label, "missing",
-                "Declared API key environment variable is missing or empty: "
-                + provider.api_key_env,
             ))
             return checks
         try:
@@ -163,65 +136,12 @@ class AgentChecksService:
                     f"The {resource} resource is missing",
                 ))
                 return checks
-        executable = group.executable
-        if isinstance(executable, str) and executable:
-            result = self._versions.check(
-                label, executable, group.impl.supportedVersion,
-                environment=environment,
-            )
-            if result.status != "ready":
-                checks.append(result)
-            else:
-                checks.append(Check(
-                    result.name, result.status,
-                    result.detail + "; version check only, no model request was made",
-                ))
-        else:
-            checks.append(Check(
-                label, "ready",
-                f"{name} settings, installed resources and declared environment "
-                "are valid; no model request was made",
-            ))
-        return checks
-
-    def _configFileCheck(self, name: str, config: AgentConfig) -> Check:
-        label = f"agent.{name}.configFile"
-        path = config.harness.config_file
-        if path is None:
-            return Check(
-                label, "unsupported",
-                f"No {name} configuration file is configured",
-            )
-        if path.is_symlink():
-            return Check(
-                label, "unavailable",
-                f"The {name} configuration file is a symlink",
-            )
-        try:
-            if not path.exists():
-                return Check(
-                    label, "missing",
-                    f"The {name} configuration file is missing",
-                )
-            if not path.is_file():
-                return Check(
-                    label, "unavailable",
-                    f"The {name} configuration file is not a regular file",
-                )
-            if not os.access(path, os.R_OK):
-                return Check(
-                    label, "unavailable",
-                    f"The {name} configuration file is not readable",
-                )
-        except OSError:
-            return Check(
-                label, "unavailable",
-                f"The {name} configuration file could not be inspected",
-            )
-        return Check(
+        checks.append(Check(
             label, "ready",
-            f"The {name} configuration file is readable",
-        )
+            f"{name} settings and installed resources are valid; "
+            "no model request was made",
+        ))
+        return checks
 
     def _modelCacheCheck(self) -> Check:
         try:
@@ -247,34 +167,3 @@ class AgentChecksService:
             f"{len(snapshot.specs)} cached model(s), discovered "
             f"{snapshot.discoveredAt}",
         )
-
-    def _sandboxChecks(self, policy) -> list[Check]:
-        if policy is None:
-            return [
-                Check("bwrap", "unavailable", "Sandbox policy is unavailable"),
-                Check("sandbox.paths", "unavailable", "Sandbox policy is unavailable"),
-            ]
-        checks: list[Check] = []
-        if policy.mode == "sandbox":
-            checks.append(self._versions.check("bwrap", policy.backend_executable))
-        else:
-            checks.append(Check(
-                "bwrap", "unsupported",
-                "Host mode does not use a sandbox backend",
-            ))
-        required = [
-            *policy.read_only_paths,
-            *(item.source for item in policy.bindings if not item.writable),
-        ]
-        missingPaths = [path for path in required if not path.exists()]
-        if missingPaths:
-            checks.append(Check(
-                "sandbox.paths", "missing",
-                f"{len(missingPaths)} configured sandbox source path(s) are missing",
-            ))
-        else:
-            checks.append(Check(
-                "sandbox.paths", "ready",
-                "Configured sandbox source paths are available",
-            ))
-        return checks

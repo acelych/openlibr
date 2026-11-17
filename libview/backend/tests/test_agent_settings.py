@@ -12,12 +12,12 @@ from libview.admin.agent import AgentSettingsService
 from libview.monitor import ApiError
 from openlibr.agent import (
     AgentConfig,
-    EnvironmentPolicy,
     Harness,
-    HarnessConfig,
+    HarnessProducts,
     ModelSpec,
-    PathConfig,
+    ProviderConfig,
 )
+from openlibr.config import Config
 
 pytestmark = pytest.mark.unit
 
@@ -48,16 +48,39 @@ class ProtectedFailureHarness(AgentSettingsHarness):
         raise RuntimeError("protected roots are unavailable")
 
 
-def configured(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    AgentConfig(
-        PathConfig(tmp_path, directory),
-        harness=HarnessConfig(harness, {}),
-        exec=EnvironmentPolicy(mode="host", inherit_home=True),
-    ).saveTo(directory, expectedRevision=None)
+@pytest.fixture(autouse=True)
+def registeredHarnesses(monkeypatch):
+    products = HarnessProducts.mapping()
+    for harness in (
+        AgentSettingsHarness, CustomSettingsHarness, ProtectedFailureHarness,
+    ):
+        products[harness.name] = harness
+    monkeypatch.setattr(HarnessProducts, "_products", products)
+
+
+def selectHarness(tmp_path, harness=None):
+    path = tmp_path / "openlibr" / "config.json"
+    values = Config.defaults()
+    values["harness"] = None if harness is None else harness.name
+    Config(path, values).save()
+    return path
+
+
+def service(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
+    implementations = {} if harness is None else {harness.name: harness}
     return AgentSettingsService(
-        directory, implementations={harness.name: harness},
+        AgentConfig.adapterDirectory(tmp_path / "agent"),
+        implementations=implementations,
+        openLibrConfigPath=selectHarness(tmp_path, harness),
     )
+
+
+def configured(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
+    settings = service(tmp_path, harness=harness)
+    AgentConfig(provider_config=ProviderConfig()).saveTo(
+        settings.directory, expectedRevision=None,
+    )
+    return settings
 
 
 def test_agent_view_reports_the_agent_owned_boundary(tmp_path):
@@ -72,7 +95,9 @@ def test_agent_view_reports_the_agent_owned_boundary(tmp_path):
     assert view["harness"]["name"] == AgentSettingsHarness.name
     assert view["contextsPath"] == str(service.contextDirectory)
     assert view["models"]["available"] is False
-    assert view["fieldNotes"]["paths.workspace"]
+    assert view["fieldNotes"]["provider_config"]
+    assert set(view["values"]) == {"provider_config", "revision"}
+    assert "harness" not in view["values"]
     assert service.contexts() == ["ctx"]
 
 
@@ -129,11 +154,18 @@ def test_injected_agent_implementation_drives_products_update_and_format(tmp_pat
 
     updated = service.update({
         "revision": service.revision(),
-        "patch": {"harness": {"options": {"mode": "custom"}}},
+        "patch": {"provider_config": {
+            "vendor": {
+                "gateway": "https://example.test/v1",
+                "api_key": "secret",
+                "models": [{"name": "model"}],
+            },
+        }},
     })
 
     assert updated["harness"]["name"] == CustomSettingsHarness.name
-    assert updated["values"]["harness"]["options"] == {"mode": "custom"}
+    assert updated["values"]["provider_config"]["vendor"]["api_key"] == "secret"
+    assert "harness" not in updated["values"]
     assert service.load().harness.impl is CustomSettingsHarness
 
 
@@ -157,7 +189,13 @@ def test_agent_update_rejects_protected_paths_failure_without_writing(tmp_path):
     with pytest.raises(ApiError) as caught:
         service.update({
             "revision": service.revision(),
-            "patch": {"harness": {"options": {"mode": "changed"}}},
+            "patch": {"provider_config": {
+                "vendor": {
+                    "gateway": "https://example.test/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "model"}],
+                },
+            }},
         })
 
     assert caught.value.statusCode == 422
@@ -166,48 +204,45 @@ def test_agent_update_rejects_protected_paths_failure_without_writing(tmp_path):
 
 
 def test_agent_create_rejects_protected_paths_failure_without_writing(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    service = AgentSettingsService(
-        directory,
-        implementations={ProtectedFailureHarness.name: ProtectedFailureHarness},
-    )
+    settings = service(tmp_path, harness=ProtectedFailureHarness)
 
     with pytest.raises(ApiError) as caught:
-        service.create({"harness": {"impl": ProtectedFailureHarness.name}})
+        settings.create({"provider_config": {
+            "vendor": {
+                "gateway": "https://example.test/v1",
+                "api_key": "secret",
+                "models": [{"name": "model"}],
+            },
+        }})
 
     assert caught.value.statusCode == 422
     assert "protected paths failed" in caught.value.message
-    assert not service.configFile.exists()
-    assert not directory.exists()
-    assert not (directory.parent / f".{service.configFile.name}.lock").exists()
+    assert not settings.configFile.exists()
+    assert not settings.directory.exists()
+    assert not (
+        settings.directory.parent / f".{settings.configFile.name}.lock"
+    ).exists()
 
 
 def test_first_agent_create_failure_leaves_no_directory_or_lock(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    service = AgentSettingsService(
-        directory,
-        implementations={AgentSettingsHarness.name: AgentSettingsHarness},
-    )
+    settings = service(tmp_path, harness=None)
 
     with pytest.raises(ApiError) as caught:
-        service.create({})
+        settings.create({})
 
     assert caught.value.statusCode == 422
-    assert not service.configFile.exists()
-    assert not directory.exists()
+    assert "Harness impl" in caught.value.message
+    assert not settings.configFile.exists()
+    assert not settings.directory.exists()
     assert not (
-        directory.parent / f".{service.configFile.name}.lock"
+        settings.directory.parent / f".{settings.configFile.name}.lock"
     ).exists()
 
 
 def test_first_agent_create_save_failure_cleans_directory_and_lock(
     tmp_path, monkeypatch,
 ):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    service = AgentSettingsService(
-        directory,
-        implementations={AgentSettingsHarness.name: AgentSettingsHarness},
-    )
+    settings = service(tmp_path)
 
     def fail(*args, **kwargs):
         raise OSError("disk full")
@@ -215,25 +250,35 @@ def test_first_agent_create_save_failure_cleans_directory_and_lock(
     monkeypatch.setattr(AgentConfig, "saveTo", fail)
 
     with pytest.raises(ApiError) as caught:
-        service.create({"harness": {"impl": AgentSettingsHarness.name}})
+        settings.create({"provider_config": {
+            "vendor": {
+                "gateway": "https://example.test/v1",
+                "api_key": "secret",
+                "models": [{"name": "model"}],
+            },
+        }})
 
     assert caught.value.statusCode == 422
-    assert not service.configFile.exists()
-    assert not directory.exists()
-    assert not (directory.parent / f".{service.configFile.name}.lock").exists()
+    assert not settings.configFile.exists()
+    assert not settings.directory.exists()
+    assert not (
+        settings.directory.parent / f".{settings.configFile.name}.lock"
+    ).exists()
 
 
 def test_first_agent_create_uses_private_directory_and_file_permissions(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    service = AgentSettingsService(
-        directory,
-        implementations={AgentSettingsHarness.name: AgentSettingsHarness},
-    )
+    settings = service(tmp_path)
 
-    service.create({"harness": {"impl": AgentSettingsHarness.name}})
+    settings.create({"provider_config": {
+        "vendor": {
+            "gateway": "https://example.test/v1",
+            "api_key": "secret",
+            "models": [{"name": "model"}],
+        },
+    }})
 
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
-    assert stat.S_IMODE(service.configFile.stat().st_mode) == 0o600
+    assert stat.S_IMODE(settings.directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(settings.configFile.stat().st_mode) == 0o600
 
 
 def test_missing_agent_configuration_is_reported_not_created(tmp_path):
@@ -247,20 +292,15 @@ def test_missing_agent_configuration_is_reported_not_created(tmp_path):
 
 
 def test_first_agent_configuration_is_created_through_agent_config(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    service = AgentSettingsService(
-        directory,
-        implementations={AgentSettingsHarness.name: AgentSettingsHarness},
+    settings = service(tmp_path)
+    assert settings.view()["exists"] is False
+
+    AgentConfig(provider_config=ProviderConfig()).saveTo(
+        settings.directory, expectedRevision=None,
     )
-    assert service.view()["exists"] is False
 
-    AgentConfig(
-        PathConfig(tmp_path, directory),
-        harness=HarnessConfig(AgentSettingsHarness, {}),
-        exec=EnvironmentPolicy(mode="host", inherit_home=True),
-    ).saveTo(directory, expectedRevision=None)
-
-    view = service.view()
+    view = settings.view()
     assert view["exists"] is True
     assert view["harness"]["name"] == AgentSettingsHarness.name
-    assert service.configFile.is_file()
+    assert set(view["values"]) == {"provider_config", "revision"}
+    assert settings.configFile.is_file()
