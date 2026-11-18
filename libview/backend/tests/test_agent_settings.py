@@ -246,7 +246,7 @@ def test_agent_update_rejects_protected_paths_failure_without_writing(tmp_path):
             }},
         })
 
-    assert caught.value.statusCode == 422
+    assert caught.value.status_code == 422
     assert "protected paths failed" in caught.value.message
     assert service.configFile.read_bytes() == before
 
@@ -263,7 +263,7 @@ def test_agent_create_rejects_protected_paths_failure_without_writing(tmp_path):
             },
         }})
 
-    assert caught.value.statusCode == 422
+    assert caught.value.status_code == 422
     assert "protected paths failed" in caught.value.message
     assert not settings.configFile.exists()
     assert not settings.directory.exists()
@@ -278,7 +278,7 @@ def test_first_agent_create_failure_leaves_no_directory_or_lock(tmp_path):
     with pytest.raises(ApiError) as caught:
         settings.create({})
 
-    assert caught.value.statusCode == 422
+    assert caught.value.status_code == 422
     assert "Harness impl" in caught.value.message
     assert not settings.configFile.exists()
     assert not settings.directory.exists()
@@ -306,7 +306,7 @@ def test_first_agent_create_save_failure_cleans_directory_and_lock(
             },
         }})
 
-    assert caught.value.statusCode == 422
+    assert caught.value.status_code == 422
     assert not settings.configFile.exists()
     assert not settings.directory.exists()
     assert not (

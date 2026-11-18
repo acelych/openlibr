@@ -36,6 +36,8 @@ class GitUnavailable(Exception):
 
 @dataclass
 class DiskState:
+    """One sampled working copy and whether it may be reused as a cache."""
+
     contents: dict[str, str]
     graph: KnowledgeGraph | None
     issues: list[str]
@@ -43,6 +45,29 @@ class DiskState:
     head: str | None
     statKey: tuple
     readable: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.contents, dict) or set(self.contents) != set(KNOWLEDGE_FILES):
+            raise ValueError("Disk contents must contain exactly the knowledge files")
+        if not all(isinstance(value, str) for value in self.contents.values()):
+            raise TypeError("Disk contents must be text")
+        if self.graph is not None and not isinstance(self.graph, KnowledgeGraph):
+            raise TypeError("Disk graph must be a KnowledgeGraph or None")
+        if not isinstance(self.issues, list) or not all(
+            isinstance(issue, str) for issue in self.issues
+        ):
+            raise TypeError("Disk issues must be a list of strings")
+        if not isinstance(self.consistent, bool) or not isinstance(self.readable, bool):
+            raise TypeError("Disk consistency and readability must be booleans")
+        if self.head is not None and not isinstance(self.head, str):
+            raise TypeError("Disk head must be text or None")
+        if not isinstance(self.statKey, tuple):
+            raise TypeError("Disk statKey must be a tuple")
+
+    @property
+    def cacheable(self) -> bool:
+        """A consistent, readable sample is safe to serve from the disk cache."""
+        return self.consistent and self.readable
 
 
 def _sha256(text: str) -> str:
@@ -277,18 +302,18 @@ class LibraryReader:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._diskCache: dict[Path, DiskState] = {}
-        self._graphCache: dict[str, tuple[KnowledgeGraph | None, str | None]] = {}
-        self._changeCountCache: dict[tuple[str, str], dict[str, int]] = {}
-        self._libraryCache: dict[tuple[Path, str | None], KnowledgeLibrary] = {}
+        self._disk_cache: dict[Path, DiskState] = {}
+        self._graph_cache: dict[str, tuple[KnowledgeGraph | None, str | None]] = {}
+        self._change_count_cache: dict[tuple[str, str], dict[str, int]] = {}
+        self._library_cache: dict[tuple[Path, str | None], KnowledgeLibrary] = {}
 
     def invalidate(self) -> None:
         """Drop every cached graph, disk read and historical reader."""
         with self._lock:
-            self._diskCache.clear()
-            self._graphCache.clear()
-            self._changeCountCache.clear()
-            self._libraryCache.clear()
+            self._disk_cache.clear()
+            self._graph_cache.clear()
+            self._change_count_cache.clear()
+            self._library_cache.clear()
 
     @staticmethod
     def git(root: Path | None) -> GitMetadata | None:
@@ -331,7 +356,7 @@ class LibraryReader:
     def graphForContents(self, contents: dict[str, str]) -> tuple[KnowledgeGraph | None, str | None]:
         key = _contentKey(contents)
         with self._lock:
-            cached = self._graphCache.get(key)
+            cached = self._graph_cache.get(key)
             if cached is not None:
                 return cached
         try:
@@ -340,9 +365,9 @@ class LibraryReader:
         except (ValueError, TypeError, KeyError, LibraryGitError) as error:
             result = (None, f"Invalid knowledge snapshot: {error}")
         with self._lock:
-            if len(self._graphCache) >= 16:
-                self._graphCache.pop(next(iter(self._graphCache)))
-            self._graphCache[key] = result
+            if len(self._graph_cache) >= 16:
+                self._graph_cache.pop(next(iter(self._graph_cache)))
+            self._graph_cache[key] = result
         return result
 
     @staticmethod
@@ -410,7 +435,7 @@ class LibraryReader:
         fingerprint = self.diskFingerprint(binding)
         startHead = fingerprint[2] if isinstance(fingerprint, tuple) and len(fingerprint) > 2 else None
         with self._lock:
-            cached = self._diskCache.get(root)
+            cached = self._disk_cache.get(root)
             if cached is not None and cached.statKey == fingerprint:
                 confirm = self.diskFingerprint(binding)
                 if confirm == fingerprint:
@@ -456,11 +481,11 @@ class LibraryReader:
             statKey=afterFingerprint,
             readable=not fatal,
         )
-        if consistent and not fatal:
+        if result.cacheable:
             with self._lock:
-                if len(self._diskCache) >= 8 and root not in self._diskCache:
-                    self._diskCache.pop(next(iter(self._diskCache)))
-                self._diskCache[root] = result
+                if len(self._disk_cache) >= 8 and root not in self._disk_cache:
+                    self._disk_cache.pop(next(iter(self._disk_cache)))
+                self._disk_cache[root] = result
         return result
 
     def _library(self, binding: ConfigBinding) -> KnowledgeLibrary:
@@ -471,14 +496,14 @@ class LibraryReader:
         head = metadata.head() if metadata is not None else None
         key = (root, head)
         with self._lock:
-            cached = self._libraryCache.get(key)
+            cached = self._library_cache.get(key)
             if cached is not None:
                 return cached
         library = KnowledgeLibrary(root)
         with self._lock:
-            if len(self._libraryCache) >= 4:
-                self._libraryCache.pop(next(iter(self._libraryCache)))
-            self._libraryCache[key] = library
+            if len(self._library_cache) >= 4:
+                self._library_cache.pop(next(iter(self._library_cache)))
+            self._library_cache[key] = library
         return library
 
     def versionGraph(self, binding: ConfigBinding, commit: str) -> tuple[str, KnowledgeGraph]:
@@ -582,7 +607,7 @@ class LibraryReader:
     def changeCounts(self, before: dict[str, str], after: dict[str, str]) -> dict[str, int]:
         key = (_contentKey(before), _contentKey(after))
         with self._lock:
-            cached = self._changeCountCache.get(key)
+            cached = self._change_count_cache.get(key)
             if cached is not None:
                 return dict(cached)
         canonical = KnowledgeLibrary.compareContents(before, after)
@@ -592,9 +617,9 @@ class LibraryReader:
             if change is not None:
                 counts[change] += 1
         with self._lock:
-            if len(self._changeCountCache) >= 16:
-                self._changeCountCache.pop(next(iter(self._changeCountCache)))
-            self._changeCountCache[key] = dict(counts)
+            if len(self._change_count_cache) >= 16:
+                self._change_count_cache.pop(next(iter(self._change_count_cache)))
+            self._change_count_cache[key] = dict(counts)
         return counts
 
     def changes(

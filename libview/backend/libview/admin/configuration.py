@@ -30,7 +30,7 @@ class ConfigurationEditor:
     ) -> None:
         self._state = state
         self._agent = agent
-        self._libraryPaths = libraryPaths
+        self._library_paths = libraryPaths
 
     def update(self, body: dict) -> None:
         self._rejectUnknown(body, {"revision", "patch"})
@@ -159,7 +159,7 @@ class ConfigurationEditor:
             self._validateModel(candidate)
         paths = patch.get("paths")
         if isinstance(paths, dict) and editablePaths & set(paths):
-            self._libraryPaths.validateChange(config, candidate)
+            self._library_paths.validateChange(config, candidate)
         return candidate
 
     def _validateModel(self, candidate: Config) -> None:

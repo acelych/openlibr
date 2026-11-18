@@ -127,7 +127,7 @@ class LibraryLifecycle:
         safety: PathSafety,
     ) -> None:
         self._state = state
-        self._pathPolicy = pathPolicy
+        self._path_policy = pathPolicy
         self._safety = safety
 
     def initialize(self, body: dict) -> dict:
@@ -163,7 +163,7 @@ class LibraryLifecycle:
                         )
                 self._safety.assertNoSymlink(libraryPath)
                 self._safety.assertDedicatedLibrary(libraryPath)
-                self._pathPolicy.assertOverlap(config, libraryPath)
+                self._path_policy.assertOverlap(config, libraryPath)
                 try:
                     with RunLog.maintenance(config):
                         if confirmation:

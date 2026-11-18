@@ -107,9 +107,19 @@ class Redaction:
 
 @dataclass(frozen=True)
 class StateFacts:
+    """Observed retained-state facts that decide settings write access."""
+
     checkpointPresent: bool
     problem: str | None
     lockHeld: bool | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.checkpointPresent, bool):
+            raise TypeError("checkpointPresent must be a boolean")
+        if self.problem is not None and not isinstance(self.problem, str):
+            raise TypeError("problem must be text or None")
+        if self.lockHeld is not None and not isinstance(self.lockHeld, bool):
+            raise TypeError("lockHeld must be a boolean or None")
 
 
 class RunStateFacts:
@@ -152,7 +162,7 @@ class SettingsProjector:
     ) -> None:
         self._state = state
         self._library = library
-        self._runState = runState
+        self._run_state = runState
 
     def view(self) -> dict:
         binding = self._state.readBinding()
@@ -161,7 +171,7 @@ class SettingsProjector:
         library, libraryProblem = self._library.view(binding, config)
         blocked: list[str] = []
         if binding.config is not None:
-            facts = self._runState.observe(binding)
+            facts = self._run_state.observe(binding)
             library["checkpointPresent"] = facts.checkpointPresent
             if facts.problem is not None:
                 blocked.append(facts.problem)

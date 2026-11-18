@@ -64,7 +64,7 @@ class AgentSettingsService:
             HarnessProducts.mapping()
             if implementations is None else dict(implementations)
         )
-        self._openLibrConfigPath = (
+        self._open_libr_config_path = (
             None if openLibrConfigPath is None
             else Path(openLibrConfigPath).expanduser().resolve()
         )
@@ -125,14 +125,14 @@ class AgentSettingsService:
             revision = self.revision()
         except ApiError as error:
             selected = self._selectedHarnessView()
-            if error.statusCode == 404:
+            if error.status_code == 404:
                 return self._view(
                     path, contextsPath, exists=False, revision=None,
                     writable=self._writable(), blockedReason=None,
                     values=None, redactedFields=[], harness=selected,
                     models=self._modelView(None), problem=None,
                 )
-            if error.statusCode >= 500:
+            if error.status_code >= 500:
                 raise
             return self._view(
                 path, contextsPath, exists=True, revision=None,
@@ -340,7 +340,7 @@ class AgentSettingsService:
         try:
             cfg = self.load()
         except ApiError as error:
-            if error.statusCode == 404:
+            if error.status_code == 404:
                 return resources
             raise
         try:
@@ -392,7 +392,7 @@ class AgentSettingsService:
             ) from None
 
     def _validateOpenLibrDefaultModel(self, candidate: AgentConfig) -> None:
-        path = self._openLibrConfigPath
+        path = self._open_libr_config_path
         if path is None:
             return
         binding = loadConfig(path, implementations=self._implementations)
@@ -456,7 +456,7 @@ class AgentSettingsService:
         return impl
 
     def _selectedImplementation(self) -> type | None:
-        path = self._openLibrConfigPath
+        path = self._open_libr_config_path
         if path is None:
             return None
         binding = loadConfig(path, implementations=self._implementations)

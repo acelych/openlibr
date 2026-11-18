@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -314,16 +314,57 @@ class StateObservation:
         return value if isinstance(value, str) else None
 
 
-@dataclass
 class _LogIndex:
-    path: Path
-    identity: tuple | None = None
-    fingerprint: tuple | None = None
-    prefix: bytes = b""
-    offset: int = 0
-    events: list[dict] = field(default_factory=list)
-    runId: str | None = None
-    issues: list[str] = field(default_factory=list)
+    """Incrementally owned view of one append-only run log."""
+
+    def __init__(self, path: Path, *, issues: list[str] | None = None) -> None:
+        if not isinstance(path, Path):
+            raise TypeError("A run log index requires a Path")
+        self.path = path
+        self.identity: tuple | None = None
+        self.fingerprint: tuple | None = None
+        self.prefix = b""
+        self.offset = 0
+        self.events: list[dict] = []
+        self._run_id: str | None = None
+        self.issues = list(issues or ())
+
+    @property
+    def runId(self) -> str | None:
+        return self._run_id
+
+    @runId.setter
+    def runId(self, value: str | None) -> None:
+        if value is not None and (not isinstance(value, str) or not value):
+            raise ValueError("Run index runId must be a nonempty string or None")
+        self._run_id = value
+
+    def reset(self, identity: tuple, prefix: bytes) -> None:
+        self.identity = identity
+        self.prefix = prefix
+        self.offset = 0
+        self.events = []
+        self._run_id = None
+        self.issues = []
+
+    def appendEvent(self, record: dict) -> None:
+        if not isinstance(record, dict):
+            raise TypeError("Run log records must be objects")
+        self.events.append(record)
+        runId = record.get("runId")
+        if self._run_id is None and isinstance(runId, str) and runId:
+            self._run_id = runId
+
+    def addIssue(self, message: str) -> None:
+        if not isinstance(message, str) or not message:
+            raise ValueError("Run log issues must be nonempty text")
+        self.issues.append(message)
+
+    def advance(self, chunk: bytes) -> None:
+        self.offset += len(chunk)
+
+    def mark(self, fingerprint: tuple) -> None:
+        self.fingerprint = fingerprint
 
 
 def _projectCurrent(value: object) -> dict | None:
@@ -418,39 +459,31 @@ class RunReader:
                 if not reset and index.fingerprint == fingerprint:
                     return index
                 if reset:
-                    index.identity = identity
-                    index.prefix = head
-                    index.offset = 0
-                    index.events = []
-                    index.runId = None
-                    index.issues = []
+                    index.reset(identity, head)
                 stream.seek(index.offset)
                 data = stream.read()
         except OSError as error:
-            index.issues.append(f"Run log is unreadable: {path}: {type(error).__name__}")
+            index.addIssue(f"Run log is unreadable: {path}: {type(error).__name__}")
             return index
         complete = data.rfind(b"\n")
         if complete < 0:
-            index.fingerprint = fingerprint
+            index.mark(fingerprint)
             return index
         chunk = data[: complete + 1]
-        for number, raw in enumerate(chunk.splitlines(), 1):
+        for raw in chunk.splitlines():
             if not raw.strip():
                 continue
             try:
                 record = json.loads(raw.decode("utf-8"))
             except (UnicodeError, ValueError):
-                index.issues.append(f"Run log has an invalid JSON line at byte offset {index.offset}")
+                index.addIssue(f"Run log has an invalid JSON line at byte offset {index.offset}")
                 continue
             if not isinstance(record, dict):
-                index.issues.append(f"Run log line is not an object at byte offset {index.offset}")
+                index.addIssue(f"Run log line is not an object at byte offset {index.offset}")
                 continue
-            index.events.append(record)
-            runId = record.get("runId")
-            if index.runId is None and isinstance(runId, str) and runId:
-                index.runId = runId
-        index.offset += len(chunk)
-        index.fingerprint = fingerprint
+            index.appendEvent(record)
+        index.advance(chunk)
+        index.mark(fingerprint)
         return index
 
     def logIndex(self, path: Path) -> _LogIndex:

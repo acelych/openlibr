@@ -79,7 +79,7 @@ class AgentChecksService:
         try:
             agentConfig = self._agent.load()
         except ApiError as error:
-            if error.statusCode == 404:
+            if error.status_code == 404:
                 checks.append(Check(
                     "agent", "missing",
                     f"Agent configuration is missing: "

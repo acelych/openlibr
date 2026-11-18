@@ -27,9 +27,9 @@ from .system import SystemProbe
 
 
 class ApiError(Exception):
-    def __init__(self, statusCode: int, message: str) -> None:
+    def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
-        self.statusCode = statusCode
+        self.status_code = status_code
         self.message = message
 
 
@@ -53,8 +53,10 @@ def _snapshotId(parts: object) -> str:
     return "snap-" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:20]
 
 
-@dataclass
+@dataclass(frozen=True)
 class Snapshot:
+    """One fixed observation that later reads must resolve unchanged."""
+
     id: str
     origin: str
     graph: KnowledgeGraph | None
@@ -75,6 +77,55 @@ class Snapshot:
     statKey: tuple | None = None
     version: str | None = None
     metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("Snapshot id must be a nonempty string")
+        if self.origin not in {"checkpoint", "disk", "commit"}:
+            raise ValueError(f"Unknown snapshot origin: {self.origin}")
+        if self.graph is not None and not isinstance(self.graph, KnowledgeGraph):
+            raise TypeError("Snapshot graph must be a KnowledgeGraph or None")
+        for label, contents in (
+            ("contents", self.contents),
+            ("baseContents", self.baseContents),
+            ("diskContents", self.diskContents),
+            ("headContents", self.headContents),
+        ):
+            if contents is not None and (
+                not isinstance(contents, dict)
+                or not all(isinstance(value, str) for value in contents.values())
+            ):
+                raise TypeError(f"Snapshot {label} must be a text mapping or None")
+        for label, value in (("head", self.head), ("runId", self.runId),
+                             ("version", self.version)):
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"Snapshot {label} must be text or None")
+        if self.revision is not None and type(self.revision) is not int:
+            raise TypeError("Snapshot revision must be an integer or None")
+        for label, value in (
+            ("checkpointPresent", self.checkpointPresent),
+            ("pending", self.pending), ("consistent", self.consistent),
+        ):
+            if not isinstance(value, bool):
+                raise TypeError(f"Snapshot {label} must be a boolean")
+        if not isinstance(self.issues, list) or not all(
+            isinstance(issue, str) for issue in self.issues
+        ):
+            raise TypeError("Snapshot issues must be a list of strings")
+        if not isinstance(self.observedAt, str) or not self.observedAt:
+            raise ValueError("Snapshot observedAt must be a nonempty string")
+        if self.changeCounts is not None and (
+            not isinstance(self.changeCounts, dict)
+            or not all(
+                isinstance(name, str) and type(count) is int
+                for name, count in self.changeCounts.items()
+            )
+        ):
+            raise TypeError("Snapshot changeCounts must map names to integers")
+        if not isinstance(self.gitInfo, dict) or not isinstance(self.metadata, dict):
+            raise TypeError("Snapshot gitInfo and metadata must be objects")
+        if self.statKey is not None and not isinstance(self.statKey, tuple):
+            raise TypeError("Snapshot statKey must be a tuple or None")
 
 
 class SnapshotStore:
@@ -122,7 +173,7 @@ class MonitorService:
         self, config_path: str | Path | None = None, snapshotLimit: int = 16,
         *, implementations: Mapping[str, type] | None = None,
     ) -> None:
-        self._configPath = config_path
+        self._config_path = config_path
         self._implementations = (
             None if implementations is None else dict(implementations)
         )
@@ -133,16 +184,16 @@ class MonitorService:
         self._library = LibraryReader()
         self._probe = SystemProbe()
         self._snapshots = SnapshotStore(snapshotLimit)
-        self._observeLock = threading.RLock()
-        self._stateObservation: StateObservation | None = None
-        self._headContentsCache: OrderedDict[tuple[Path, str], tuple[dict[str, str] | None, str | None]] = OrderedDict()
-        self._lastSourceKey: tuple | None = None
-        self._lastSnapshot: Snapshot | None = None
-        self._lastIssues: list[str] = []
-        self._lastConsistent = False
-        self._lastReady = False
-        self._liveSnapshotKey: tuple | None = None
-        self._liveSnapshot: Snapshot | None = None
+        self._observe_lock = threading.RLock()
+        self._state_observation: StateObservation | None = None
+        self._head_contents_cache: OrderedDict[tuple[Path, str], tuple[dict[str, str] | None, str | None]] = OrderedDict()
+        self._last_source_key: tuple | None = None
+        self._last_snapshot: Snapshot | None = None
+        self._last_issues: list[str] = []
+        self._last_consistent = False
+        self._last_ready = False
+        self._live_snapshot_key: tuple | None = None
+        self._live_snapshot: Snapshot | None = None
 
     @staticmethod
     def _liveKey(binding: ConfigBinding) -> tuple:
@@ -152,9 +203,9 @@ class MonitorService:
         )
 
     def _fallbackLive(self, liveKey: tuple) -> Snapshot | None:
-        if self._liveSnapshotKey != liveKey:
+        if self._live_snapshot_key != liveKey:
             return None
-        return self._liveSnapshot
+        return self._live_snapshot
 
     @property
     def implementations(self) -> dict[str, type] | None:
@@ -164,9 +215,9 @@ class MonitorService:
         )
 
     def binding(self) -> ConfigBinding:
-        with self._observeLock:
+        with self._observe_lock:
             self._binding = loadConfig(
-                self._configPath, self._binding,
+                self._config_path, self._binding,
                 implementations=self._implementations,
             )
             return self._binding
@@ -178,25 +229,25 @@ class MonitorService:
         lifecycle operation. Old snapshot ids must never resolve to a graph
         belonging to a different configuration or library.
         """
-        with self._observeLock:
+        with self._observe_lock:
             self._binding = loadConfig(
-                self._configPath, implementations=self._implementations,
+                self._config_path, implementations=self._implementations,
             )
             self._snapshots.clear()
             self._library.invalidate()
-            self._stateObservation = None
-            self._headContentsCache.clear()
-            self._lastSourceKey = None
-            self._lastSnapshot = None
-            self._lastIssues = []
-            self._lastConsistent = False
-            self._lastReady = False
-            self._liveSnapshotKey = None
-            self._liveSnapshot = None
+            self._state_observation = None
+            self._head_contents_cache.clear()
+            self._last_source_key = None
+            self._last_snapshot = None
+            self._last_issues = []
+            self._last_consistent = False
+            self._last_ready = False
+            self._live_snapshot_key = None
+            self._live_snapshot = None
 
     def libraryCounts(self, binding: ConfigBinding) -> dict | None:
         """Return counts for the configured library using the shared reader."""
-        with self._observeLock:
+        with self._observe_lock:
             if binding.libraryPath is None:
                 return None
             disk = self._library.readDisk(binding)
@@ -208,28 +259,28 @@ class MonitorService:
         return self._snapshots.get(snapshotId)
 
     def _state(self, binding: ConfigBinding) -> StateObservation:
-        observation = self._runs.readState(binding, self._stateObservation)
-        self._stateObservation = observation
+        observation = self._runs.readState(binding, self._state_observation)
+        self._state_observation = observation
         return observation
 
     def _headContents(self, binding: ConfigBinding, head: str | None) -> tuple[dict[str, str] | None, str | None]:
         if head is None or binding.libraryPath is None:
             return None, None
         key = (binding.libraryPath, head)
-        with self._observeLock:
-            if key in self._headContentsCache:
-                self._headContentsCache.move_to_end(key)
-                return self._headContentsCache[key]
+        with self._observe_lock:
+            if key in self._head_contents_cache:
+                self._head_contents_cache.move_to_end(key)
+                return self._head_contents_cache[key]
         try:
             contents = GitMetadata(binding.libraryPath).readKnowledgeAt(head)
             result = (contents, None)
         except (GitUnavailable, ValueError) as error:
             result = (None, f"Unable to read knowledge at Git HEAD: {error}")
         if result[0] is not None:
-            with self._observeLock:
-                self._headContentsCache[key] = result
-                while len(self._headContentsCache) > 8:
-                    self._headContentsCache.popitem(last=False)
+            with self._observe_lock:
+                self._head_contents_cache[key] = result
+                while len(self._head_contents_cache) > 8:
+                    self._head_contents_cache.popitem(last=False)
         return result
 
     def _gitInfo(self, binding: ConfigBinding) -> dict:
@@ -445,7 +496,7 @@ class MonitorService:
         }
 
     def observe(self) -> dict:
-        with self._observeLock:
+        with self._observe_lock:
             binding = self.binding()
             if not binding.available:
                 return self._emptyOverview(binding, [] if binding.error is None else [binding.error])
@@ -454,14 +505,14 @@ class MonitorService:
             if state.error is not None:
                 issues.append(f"Run state checkpoint is invalid: {state.error}")
             liveKey = self._liveKey(binding)
-            if liveKey != self._liveSnapshotKey:
-                self._liveSnapshotKey = liveKey
-                self._liveSnapshot = None
-                self._lastSourceKey = None
-                self._lastSnapshot = None
-                self._lastIssues = []
-                self._lastConsistent = False
-                self._lastReady = False
+            if liveKey != self._live_snapshot_key:
+                self._live_snapshot_key = liveKey
+                self._live_snapshot = None
+                self._last_source_key = None
+                self._last_snapshot = None
+                self._last_issues = []
+                self._last_consistent = False
+                self._last_ready = False
             diskFingerprint = self._library.diskFingerprint(binding)
             sourceKey = (
                 binding.fingerprint,
@@ -475,17 +526,17 @@ class MonitorService:
                 ),
                 diskFingerprint,
             )
-            if self._lastReady and self._lastSourceKey == sourceKey:
-                snapshot = self._lastSnapshot
-                issues = list(self._lastIssues)
-                consistent = self._lastConsistent
+            if self._last_ready and self._last_source_key == sourceKey:
+                snapshot = self._last_snapshot
+                issues = list(self._last_issues)
+                consistent = self._last_consistent
             else:
                 snapshot, buildIssues, consistent = self._buildSnapshot(binding, state)
                 issues = [*issues, *buildIssues]
-                self._lastSourceKey = sourceKey
-                self._lastIssues = list(issues)
-                self._lastConsistent = consistent
-                self._lastReady = True
+                self._last_source_key = sourceKey
+                self._last_issues = list(issues)
+                self._last_consistent = consistent
+                self._last_ready = True
             afterFingerprint = self._runs.stateFingerprint(binding)
             if afterFingerprint != state.fingerprint:
                 consistent = False
@@ -494,13 +545,13 @@ class MonitorService:
             if consistent:
                 if snapshot is not None:
                     snapshot = self._snapshots.put(snapshot)
-                    self._liveSnapshot = snapshot
+                    self._live_snapshot = snapshot
             else:
                 snapshot = self._fallbackLive(liveKey)
                 if snapshot is not None:
                     snapshot = self._snapshots.put(snapshot)
-            self._lastSnapshot = snapshot if consistent else None
-            self._lastConsistent = consistent
+            self._last_snapshot = snapshot if consistent else None
+            self._last_consistent = consistent
             liveness = self._probe.observeOwner(binding.statePath, state.snapshot, binding)
             run = self._runs.latestRun(binding, state)
             index = None
@@ -533,7 +584,7 @@ class MonitorService:
             }
 
     def listRuns(self, offset: int, limit: int) -> dict:
-        with self._observeLock:
+        with self._observe_lock:
             binding = self.binding()
             if not binding.available:
                 return {"items": [], "total": 0, "offset": offset, "limit": limit}
@@ -547,7 +598,7 @@ class MonitorService:
             }
 
     def readRun(self, runId: str) -> dict:
-        with self._observeLock:
+        with self._observe_lock:
             binding = self.binding()
             if not binding.available:
                 raise ApiError(404, f"Run not found: {runId}")
@@ -881,7 +932,7 @@ class MonitorService:
             raise ApiError(status, message) from error
 
     def readNetwork(self) -> dict:
-        with self._observeLock:
+        with self._observe_lock:
             binding = self.binding()
             if binding.missing:
                 return {

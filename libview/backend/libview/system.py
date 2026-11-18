@@ -126,7 +126,7 @@ class SystemProbe:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._interfaceSample: tuple[float, dict[str, tuple[int, int]]] | None = None
+        self._interface_sample: tuple[float, dict[str, tuple[int, int]]] | None = None
 
     def observeOwner(
         self, statePath: Path | None, snapshot: dict | None, config: ConfigBinding,
@@ -270,8 +270,8 @@ class SystemProbe:
         except (psutil.AccessDenied, OSError) as error:
             return [], [f"Host interface counters are unavailable: {type(error).__name__}"]
         with self._lock:
-            previous = self._interfaceSample
-            self._interfaceSample = (
+            previous = self._interface_sample
+            self._interface_sample = (
                 observedAt,
                 {
                     name: (int(getattr(value, "bytes_recv", 0)), int(getattr(value, "bytes_sent", 0)))

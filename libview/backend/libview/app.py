@@ -47,8 +47,8 @@ def _page(offset: int, limit: int, default: int = 30) -> tuple[int, int]:
     return offset, min(limit, 100)
 
 
-def _errorResponse(statusCode: int, message: str) -> JSONResponse:
-    return JSONResponse(status_code=statusCode, content={"error": message})
+def _errorResponse(status_code: int, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"error": message})
 
 
 def _originProblem(request: Request) -> str | None:
@@ -135,7 +135,7 @@ def create_app(
 
     @app.exception_handler(ApiError)
     def handleApiError(request: Request, error: ApiError):
-        return _errorResponse(error.statusCode, error.message)
+        return _errorResponse(error.status_code, error.message)
 
     @app.exception_handler(RequestValidationError)
     def handleValidationError(request: Request, error: RequestValidationError):
