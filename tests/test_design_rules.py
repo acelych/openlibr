@@ -1,10 +1,9 @@
 """Objective design-rule checks for production Python sources.
 
 This test has no production counterpart on purpose.  It scans the source tree
-with ``ast`` and compares the current violations with a committed Python
-baseline, so legacy debt stays visible without blocking new work.  The baseline
-is deliberately a test module rather than JSON: it is code reviewed alongside
-the rules, and failures are plain pytest assertion text.
+with ``ast`` and requires the current violations to be empty, so the rules stay
+strict.  Failures are plain pytest assertion text listing file, scope, symbol
+and rule.
 """
 
 from __future__ import annotations
@@ -14,8 +13,6 @@ import re
 from pathlib import Path
 
 import pytest
-
-from .design_rules_baseline import BASELINE_VIOLATIONS
 
 pytestmark = pytest.mark.unit
 
@@ -211,10 +208,6 @@ def collect_violations(
     return violations
 
 
-def baseline_violations() -> set[tuple[str, str, str, str]]:
-    return set(BASELINE_VIOLATIONS)
-
-
 def format_violations(violations: set[tuple[str, str, str, str]]) -> str:
     return "\n".join(
         f"- file={file_name} scope={scope} symbol={name} rule={rule}"
@@ -222,29 +215,18 @@ def format_violations(violations: set[tuple[str, str, str, str]]) -> str:
     )
 
 
-def test_no_new_design_rule_violations() -> None:
-    baseline = baseline_violations()
+def test_no_design_rule_violations() -> None:
     current = collect_violations()
-    new_violations = current - baseline
-    assert not new_violations, (
-        "New design-rule violations were introduced:\n"
-        f"{format_violations(new_violations)}\n\n"
-        f"Scanned {len(source_files(ROOT, SOURCE_ROOTS))} files against "
-        f"{len(baseline)} baseline entries."
+    assert not current, (
+        "Design-rule violations were found:\n"
+        f"{format_violations(current)}\n\n"
+        f"Scanned {len(source_files(ROOT, SOURCE_ROOTS))} files; "
+        "no baseline is allowed."
     )
 
 
 def test_checker_is_deterministic() -> None:
     assert collect_violations() == collect_violations()
-
-
-def test_baseline_entries_are_structured() -> None:
-    entries = baseline_violations()
-    assert entries
-    for entry in entries:
-        assert isinstance(entry, tuple)
-        assert len(entry) == 4
-        assert all(isinstance(value, str) for value in entry)
 
 
 def scan_fixture(tmp_path: Path, source: str) -> set[tuple[str, str, str, str]]:
