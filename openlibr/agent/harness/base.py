@@ -61,13 +61,13 @@ class Harness(ABC):
         "complete", "fail", "cancel",
     )
 
-    _classHookNames = (
+    _class_hook_names = (
         "parseModel", "modelSelector", "formatModel", "protectedPaths",
         "prerequisitePaths", "_validateFixedConfig", "validateExecutionPolicy",
         "default", "_configure",
     )
 
-    _instanceHookNames = (
+    _instance_hook_names = (
         "requirements", "_createSerializer", "listModels", "execute",
     )
 
@@ -78,7 +78,7 @@ class Harness(ABC):
                 raise TypeError(
                     f"Override execute, not the shared {method} lifecycle"
                 )
-        for hook in Harness._classHookNames:
+        for hook in Harness._class_hook_names:
             if hook not in cls.__dict__:
                 continue
             if not isinstance(cls.__dict__[hook], classmethod):
@@ -86,7 +86,7 @@ class Harness(ABC):
                     f"Harness hook {hook} is a class-level hook and must be "
                     "declared with @classmethod"
                 )
-        for hook in Harness._instanceHookNames:
+        for hook in Harness._instance_hook_names:
             if hook not in cls.__dict__:
                 continue
             member = cls.__dict__[hook]
@@ -296,7 +296,7 @@ class Harness(ABC):
         self._status = "created"
         self._text = ""
         self._error: str | None = None
-        self._errorKind: str | None = None
+        self._error_kind: str | None = None
         self._artifacts: dict[str, Path] = {}
 
     @property
@@ -377,7 +377,7 @@ class Harness(ABC):
 
     @property
     def errorKind(self) -> str | None:
-        return self._errorKind
+        return self._error_kind
 
     @property
     def artifacts(self) -> dict[str, Path]:
@@ -415,7 +415,7 @@ class Harness(ABC):
         self._text = text
         self._artifacts = self._terminalArtifacts(artifacts)
         self._error = None
-        self._errorKind = None
+        self._error_kind = None
         self._status = "succeeded"
 
     def fail(
@@ -430,7 +430,7 @@ class Harness(ABC):
         self._text = text
         self._artifacts = self._terminalArtifacts(artifacts)
         self._error = error
-        self._errorKind = "harness"
+        self._error_kind = "harness"
         self._status = "failed"
 
     def cancel(
@@ -443,7 +443,7 @@ class Harness(ABC):
         self._text = text
         self._artifacts = self._terminalArtifacts(artifacts)
         self._error = None
-        self._errorKind = "cancelled"
+        self._error_kind = "cancelled"
         self._status = "cancelled"
 
     def _supports(self, feature: str) -> bool:
@@ -494,7 +494,7 @@ class Harness(ABC):
     def _failAttempt(self, error: BaseException) -> None:
         self._status = "failed"
         self._error = f"{type(error).__name__}: {error}"
-        self._errorKind = "harness"
+        self._error_kind = "harness"
         self._text = ""
         self._artifacts = {}
 
@@ -584,14 +584,14 @@ class Harness(ABC):
                     required.add("scopedEnvironment")
                 if self._cancelled():
                     self._status = "cancelled"
-                    self._errorKind = "cancelled"
+                    self._error_kind = "cancelled"
                     return
                 missing = sorted(
                     feature for feature in required if not self._supports(feature)
                 )
                 if missing:
                     self._status = "unsupported"
-                    self._errorKind = "unsupported"
+                    self._error_kind = "unsupported"
                     self._error = "Unsupported features: " + ", ".join(missing)
                     return
                 self._executeWithScope()
@@ -600,12 +600,12 @@ class Harness(ABC):
                         self._context.applyAfterTurn()
                     except Exception as error:
                         self._status = "failed"
-                        self._errorKind = "harness"
+                        self._error_kind = "harness"
                         prefix = f"{self._error}; " if self._error else ""
                         self._error = f"{prefix}{type(error).__name__}: {error}"
             except BaseException as error:
                 self._status = "failed"
-                self._errorKind = "harness"
+                self._error_kind = "harness"
                 self._error = f"{type(error).__name__}: {error}"
                 raise
         finally:
@@ -625,7 +625,7 @@ class Harness(ABC):
         self._status = "running"
         self._text = ""
         self._error = None
-        self._errorKind = None
+        self._error_kind = None
         self._artifacts = {}
 
     def _executeWithScope(self) -> None:
@@ -640,20 +640,20 @@ class Harness(ABC):
                         )
                 except KeyboardInterrupt:
                     self._status = "cancelled"
-                    self._errorKind = "cancelled"
+                    self._error_kind = "cancelled"
                 except Exception as error:
                     self._status = "failed"
-                    self._errorKind = "harness"
+                    self._error_kind = "harness"
                     self._error = f"{type(error).__name__}: {error}"
                 except BaseException as error:
                     self._status = "failed"
-                    self._errorKind = "harness"
+                    self._error_kind = "harness"
                     self._error = f"{type(error).__name__}: {error}"
                     raise
                 finally:
                     if self._cancelled():
                         self._status = "cancelled"
-                        self._errorKind = "cancelled"
+                        self._error_kind = "cancelled"
                     artifacts, self._artifacts = self._artifacts, {}
                     try:
                         self._artifacts = scope.finish(
@@ -661,16 +661,16 @@ class Harness(ABC):
                         )
                     except Exception as error:
                         self._status = "failed"
-                        self._errorKind = "artifact"
+                        self._error_kind = "artifact"
                         prefix = f"{self._error}; " if self._error else ""
                         self._error = f"{prefix}Artifact preservation failed: {error}"
                         self._artifacts = scope.finish({}, success=False)
         except KeyboardInterrupt:
             self._status = "cancelled"
-            self._errorKind = "cancelled"
+            self._error_kind = "cancelled"
         except Exception as error:
             self._status = "failed"
-            self._errorKind = "harness"
+            self._error_kind = "harness"
             prefix = f"{self._error}; " if self._error else ""
             self._error = f"{prefix}{type(error).__name__}: {error}"
 

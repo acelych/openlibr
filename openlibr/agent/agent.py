@@ -18,7 +18,7 @@ class AgentResult:
     """Read-only snapshot of one run; diagnostics stay in events and logs."""
 
     _statuses = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
-    _errorKinds = frozenset({None, "harness", "unsupported", "cancelled", "artifact"})
+    _error_kinds = frozenset({None, "harness", "unsupported", "cancelled", "artifact"})
 
     def __init__(
         self,
@@ -39,14 +39,14 @@ class AgentResult:
             raise TypeError("Agent result artifacts must be a mapping")
         if type(turns) is not int:
             raise TypeError("Agent result turns must be an integer")
-        if errorKind not in self._errorKinds:
+        if errorKind not in self._error_kinds:
             raise ValueError(f"Invalid agent result error kind: {errorKind}")
         self._status = status
         self._text = text
         self._error = error
         self._artifacts = dict(artifacts or {})
         self._turns = turns
-        self._errorKind = errorKind
+        self._error_kind = errorKind
 
     @property
     def status(self) -> str:
@@ -70,7 +70,7 @@ class AgentResult:
 
     @property
     def errorKind(self) -> str | None:
-        return self._errorKind
+        return self._error_kind
 
     @property
     def complete(self) -> bool:

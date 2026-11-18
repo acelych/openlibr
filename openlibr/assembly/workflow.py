@@ -32,7 +32,7 @@ class WorkflowAssembly:
         self._paths = paths
         self._model = config.model
         self._agentConfig = agentConfig
-        self._agentDirectory = AgentConfig.adapterDirectory(agentDirectory)
+        self._agent_directory = AgentConfig.adapterDirectory(agentDirectory)
         self._environment = {} if environment is None else dict(environment)
         self._harness = HarnessAssembler(agentConfig)
         self._policies = WorkflowPolicyAssembler(
@@ -41,7 +41,7 @@ class WorkflowAssembly:
             logsPath=paths.get("logs"),
             artifactPath=paths.get("artifacts"),
             agentConfig=agentConfig,
-            agentDirectory=self._agentDirectory,
+            agentDirectory=self._agent_directory,
             environment=self._environment,
         )
         self._isolation = WorkflowIsolation(resourcePaths=paths)
@@ -78,7 +78,7 @@ class WorkflowAssembly:
             libraryRoot=libraryRoot,
         )
         builder = self._agentConfig.toBuilder()
-        builder.paths.adapter(self._agentDirectory)
+        builder.paths.adapter(self._agent_directory)
         builder.paths.workspace(target.workDirectory)
         if self._environment:
             builder.environment.update(self._environment)
