@@ -49,9 +49,11 @@ an existing interpreter. See [the application README](../README.md).
 libview --config ~/.config/openlibr/config.json --port 8765
 ```
 
-The default bind address is `0.0.0.0` (all IPv4 interfaces). Open
-`http://127.0.0.1:8765` locally or `http://SERVER_IP:8765` from another machine
-that can reach the port. Use `--host 127.0.0.1` for loopback-only access.
+The default bind address is `127.0.0.1` (loopback only), the local
+administration surface. Open `http://127.0.0.1:8765`. To serve another machine,
+pass an explicit `--host` (for example `--host 0.0.0.0`) and provide your own
+network boundary; the default build has no remote authentication and returns
+the provider `api_key` as an editable value.
 
 If `--config` is omitted, the default `~/.config/openlibr/config.json` is
 monitored. If it does not exist, the API still starts and reports that the
@@ -153,7 +155,7 @@ or a provider/model mismatch, fails closed then but does not block unrelated
 add is not offered); `reasoning` is a display/execution parameter and does not
 participate in default-model selection, and `contextWindow` stays null because
 it is not provided. Agent checks and Agent saves
-also consume `protectedPaths(cfg)`: a failing adapter is `unavailable` in checks
+also consume `protectedPaths(cfg, *, environment)`: a failing adapter is `unavailable` in checks
 and rejected with 422 before any write. An Agent configuration lock held by
 another writer returns 409. Checks, save validation, model discovery and
 protected config/database/auth resources are driven by the Harness contract
