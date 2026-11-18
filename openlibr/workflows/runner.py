@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,12 +20,29 @@ from .controller import WorkflowController, WorkflowError
 
 @dataclass(frozen=True)
 class WorkflowResult:
+    """The final business outcome of one add/ask workflow run."""
+
     status: str
     activity: str | None
     action: str | None
     answer: dict | None = None
     counts: dict = field(default_factory=dict)
     reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"succeeded", "failed", "cancelled", "incomplete"}:
+            raise ValueError(f"Unknown workflow result status: {self.status}")
+        for label, value in (
+            ("activity", self.activity), ("action", self.action),
+            ("reason", self.reason),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"Workflow result {label} must be text or None")
+        if self.answer is not None and not isinstance(self.answer, dict):
+            raise TypeError("Workflow result answer must be an object or None")
+        if not isinstance(self.counts, Mapping):
+            raise TypeError("Workflow result counts must be a mapping")
+        object.__setattr__(self, "counts", dict(self.counts))
 
 
 class WorkflowRunner:
@@ -40,17 +57,17 @@ class WorkflowRunner:
         pythonPath: Path | None = None,
     ) -> None:
         self.controller = controller
-        self.taskDirectory = taskDirectory
-        self.materialsFile = materialsFile
-        self.materialPaths = tuple(materialPaths)
-        self.workDirectory = workDirectory
-        self.pythonPath = pythonPath
+        self.task_directory = taskDirectory
+        self.materials_file = materialsFile
+        self.material_paths = tuple(materialPaths)
+        self.work_directory = workDirectory
+        self.python_path = pythonPath
 
     def run(
         self, agentFactory: Callable[[], Agent], run: RunLog | None = None,
     ) -> WorkflowResult:
-        if self.taskDirectory is not None:
-            self.taskDirectory.mkdir(parents=True, exist_ok=True)
+        if self.task_directory is not None:
+            self.task_directory.mkdir(parents=True, exist_ok=True)
         observer = _RunObserver(run, self.controller) if run is not None else None
         state: str | None = None
         agent: Agent | None = None
@@ -179,14 +196,14 @@ class WorkflowRunner:
         )
 
     def _pythonPath(self) -> str:
-        if self.pythonPath is not None:
-            return str(self.pythonPath)
+        if self.python_path is not None:
+            return str(self.python_path)
         return clientPythonPath()
 
     def _taskFile(self, invocationId: str) -> Path | None:
-        if self.taskDirectory is None:
+        if self.task_directory is None:
             return None
-        path = self.taskDirectory / f"{invocationId}.task"
+        path = self.task_directory / f"{invocationId}.task"
         path.unlink(missing_ok=True)
         return path
 
@@ -223,13 +240,13 @@ class WorkflowRunner:
                 data["question"] = str(request.question)
             if getattr(request, "mergeIds", ()):
                 data["mergeIds"] = list(request.mergeIds)
-        if self.materialsFile is not None and self.materialsFile.exists():
-            data["materialsFile"] = str(self.materialsFile)
-        if self.workDirectory is not None:
-            data["workDirectory"] = str(self.workDirectory)
-        if self.materialPaths:
+        if self.materials_file is not None and self.materials_file.exists():
+            data["materialsFile"] = str(self.materials_file)
+        if self.work_directory is not None:
+            data["workDirectory"] = str(self.work_directory)
+        if self.material_paths:
             data["materialPaths"] = [
-                self._materialData(path) for path in self.materialPaths
+                self._materialData(path) for path in self.material_paths
             ]
         return data
 
@@ -312,37 +329,37 @@ class _RunObserver:
     def __init__(self, run: RunLog, controller: WorkflowController) -> None:
         self.run = run
         self.controller = controller
-        self._invocationId: str | None = None
+        self._invocation_id: str | None = None
         self._activity: str | None = None
         self._action: str | None = None
         self._item: str | None = None
-        self._stateEnteredAt: str | None = None
-        self._actionStartedAt: str | None = None
-        self._itemStartedAt: str | None = None
-        self._stateStarted: float | None = None
-        self._actionStarted: float | None = None
-        self._itemStarted: float | None = None
-        self._lastTaskId: str | None = None
+        self._state_entered_at: str | None = None
+        self._action_started_at: str | None = None
+        self._item_started_at: str | None = None
+        self._state_started: float | None = None
+        self._action_started: float | None = None
+        self._item_started: float | None = None
+        self._last_task_id: str | None = None
 
     def begin(self, invocationId: str) -> None:
-        self._invocationId = invocationId
+        self._invocation_id = invocationId
         self._refreshClocks(monotonic())
 
     def stateAdvanced(self) -> None:
         # No Agent invocation has started for the next state yet. Keep the
         # transition record idle instead of attaching it to the previous call.
-        self._invocationId = None
+        self._invocation_id = None
         self.publish("state_advanced")
 
     def consumed(self, task, result) -> None:
-        if task.taskId == self._lastTaskId:
+        if task.taskId == self._last_task_id:
             return
-        self._lastTaskId = task.taskId
+        self._last_task_id = task.taskId
         self.publish(
             "task_consumed", lastTaskId=task.taskId, lastItemId=task.itemId,
             itemConsumed=self.controller.task() is None,
         )
-        self.run.logger(__name__, invocationId=self._invocationId).info(
+        self.run.logger(__name__, invocationId=self._invocation_id).info(
             result.text,
             extra={"event": "workflow_work_completed", "data": {
                 "activity": task.activity,
@@ -360,15 +377,15 @@ class _RunObserver:
         observedAt = monotonic()
         self._refreshClocks(observedAt)
         current = {
-            "invocationId": self._invocationId,
+            "invocationId": self._invocation_id,
             "itemId": self._item,
-            "stateEnteredAt": self._stateEnteredAt,
-            "actionStartedAt": self._actionStartedAt,
-            "itemStartedAt": self._itemStartedAt,
+            "stateEnteredAt": self._state_entered_at,
+            "actionStartedAt": self._action_started_at,
+            "itemStartedAt": self._item_started_at,
             "elapsed": {
-                "state": self._elapsed(self._stateStarted, observedAt),
-                "action": self._elapsed(self._actionStarted, observedAt),
-                "item": self._elapsed(self._itemStarted, observedAt),
+                "state": self._elapsed(self._state_started, observedAt),
+                "action": self._elapsed(self._action_started, observedAt),
+                "item": self._elapsed(self._item_started, observedAt),
             },
             "processingStage": trigger,
             "runtimeStatus": runtimeStatus,
@@ -404,12 +421,12 @@ class _RunObserver:
         action = self.controller.action
         task = self.controller.task()
         item = task.itemId if task is not None else None
-        if self._stateStarted is None or activity != self._activity:
-            self._activity, self._stateEnteredAt = activity, now
-            self._stateStarted = observedAt
-        if self._actionStarted is None or action != self._action:
-            self._action, self._actionStartedAt = action, now
-            self._actionStarted = observedAt
-        if self._itemStarted is None or item != self._item:
-            self._item, self._itemStartedAt = item, now
-            self._itemStarted = observedAt
+        if self._state_started is None or activity != self._activity:
+            self._activity, self._state_entered_at = activity, now
+            self._state_started = observedAt
+        if self._action_started is None or action != self._action:
+            self._action, self._action_started_at = action, now
+            self._action_started = observedAt
+        if self._item_started is None or item != self._item:
+            self._item, self._item_started_at = item, now
+            self._item_started = observedAt

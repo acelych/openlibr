@@ -77,13 +77,13 @@ class ResourceRef:
             )
         self._id = id
         self._kind = kind
-        self._mediaType = mediaType
+        self._media_type = mediaType
         self._origin = origin
         self._digest = digest
         self._size = size
-        self._loadMode = self._normalizeLoadMode(loadMode)
+        self._load_mode = self._normalizeLoadMode(loadMode)
         self._required = required
-        self._revisionHint = revisionHint
+        self._revision_hint = revisionHint
         self._cached: bytes | None = None
 
     @property
@@ -96,7 +96,7 @@ class ResourceRef:
 
     @property
     def mediaType(self) -> str:
-        return self._mediaType
+        return self._media_type
 
     @property
     def origin(self) -> str:
@@ -112,7 +112,7 @@ class ResourceRef:
 
     @property
     def loadMode(self) -> str | tuple[str, int, int]:
-        return self._loadMode
+        return self._load_mode
 
     @property
     def required(self) -> bool:
@@ -120,7 +120,7 @@ class ResourceRef:
 
     @property
     def revisionHint(self) -> str | None:
-        return self._revisionHint
+        return self._revision_hint
 
     @staticmethod
     def _normalizeLoadMode(
@@ -194,10 +194,10 @@ class ResourceRef:
         self._cached = None
 
     def _loadModeDocument(self) -> object:
-        if isinstance(self._loadMode, tuple):
-            _, start, end = self._loadMode
+        if isinstance(self._load_mode, tuple):
+            _, start, end = self._load_mode
             return {"mode": "excerpt", "start": start, "end": end}
-        return self._loadMode
+        return self._load_mode
 
     @staticmethod
     def _loadModeFromDocument(value: object) -> object:
@@ -215,13 +215,13 @@ class ResourceRef:
         document: dict[str, object] = {
             "id": self._id,
             "kind": self._kind,
-            "mediaType": self._mediaType,
+            "mediaType": self._media_type,
             "origin": self._origin,
             "digest": self._digest,
             "size": self._size,
             "loadMode": self._loadModeDocument(),
             "required": self._required,
-            "revisionHint": self._revisionHint,
+            "revisionHint": self._revision_hint,
         }
         if self._kind == "file":
             document["path"] = str(self._path)
@@ -376,12 +376,12 @@ class Entry:
         ):
             raise ValueError("Entry toolCallId must be a nonempty string or None")
         self._id = id
-        self._turnId = turnId
+        self._turn_id = turnId
         self._section = section
         self._role = role
         self._content = content
-        self._toolCalls = calls
-        self._toolCallId = toolCallId
+        self._tool_calls = calls
+        self._tool_call_id = toolCallId
 
     @property
     def id(self) -> str:
@@ -389,7 +389,7 @@ class Entry:
 
     @property
     def turnId(self) -> str | None:
-        return self._turnId
+        return self._turn_id
 
     @property
     def section(self) -> str:
@@ -405,11 +405,11 @@ class Entry:
 
     @property
     def toolCalls(self) -> tuple[ToolCall, ...]:
-        return self._toolCalls
+        return self._tool_calls
 
     @property
     def toolCallId(self) -> str | None:
-        return self._toolCallId
+        return self._tool_call_id
 
     def toDocument(self) -> dict[str, object]:
         if isinstance(self._content, ResourceRef):
@@ -421,12 +421,12 @@ class Entry:
             content = {"type": "text", "text": self._content}
         return {
             "id": self._id,
-            "turnId": self._turnId,
+            "turnId": self._turn_id,
             "section": self._section,
             "role": self._role,
             "content": content,
-            "toolCalls": [call.toDocument() for call in self._toolCalls],
-            "toolCallId": self._toolCallId,
+            "toolCalls": [call.toDocument() for call in self._tool_calls],
+            "toolCallId": self._tool_call_id,
         }
 
     @classmethod
@@ -500,19 +500,19 @@ class BodyManager:
         eachTurnEntries: tuple[Entry, ...] | list[Entry] | None = None,
     ) -> None:
         self._entries = list(entries or ())
-        self._eachTurnEntries = list(eachTurnEntries or ())
+        self._each_turn_entries = list(eachTurnEntries or ())
         if type(turnCount) is not int or turnCount < 0:
             raise ValueError("Turn count must be a nonnegative integer")
         if alwaysOnMode not in {"replace", "append"}:
             raise ValueError("alwaysOn mode must be replace or append")
-        self._turnCount = turnCount
-        self._alwaysOnMode = alwaysOnMode
-        self._retainRule = self._selector(retainRule, "retainRule")
-        self._dropUserRule = self._selector(dropUserRule, "dropUserRule")
+        self._turn_count = turnCount
+        self._always_on_mode = alwaysOnMode
+        self._retain_rule = self._selector(retainRule, "retainRule")
+        self._drop_user_rule = self._selector(dropUserRule, "dropUserRule")
         self._validateEntries(self._entries)
-        self._validateEntries(self._eachTurnEntries)
-        if self._entries and self._turnCount == 0:
-            self._turnCount = self._deriveTurnCount()
+        self._validateEntries(self._each_turn_entries)
+        if self._entries and self._turn_count == 0:
+            self._turn_count = self._deriveTurnCount()
 
     @staticmethod
     def _selector(value: tuple | list | None, label: str) -> tuple | None:
@@ -626,8 +626,8 @@ class BodyManager:
         return max(highest, len(self._orderedTurnIds()))
 
     def _allocateTurnId(self) -> str:
-        self._turnCount += 1
-        return f"turn-{self._turnCount}"
+        self._turn_count += 1
+        return f"turn-{self._turn_count}"
 
     def _currentTurnId(self) -> str | None:
         for entry in reversed(self._entries):
@@ -706,11 +706,11 @@ class BodyManager:
 
     def requiredStages(self) -> tuple[str, ...]:
         stages: list[str] = []
-        if self._eachTurnEntries or any(
+        if self._each_turn_entries or any(
             entry.section == "alwaysOn" for entry in self._entries
         ):
             stages.append("beforeRequest")
-        if self._retainRule is not None or self._dropUserRule is not None:
+        if self._retain_rule is not None or self._drop_user_rule is not None:
             stages.append("afterTurn")
         return tuple(stages)
 
@@ -718,7 +718,7 @@ class BodyManager:
         return tuple(self._entries)
 
     def eachTurnEntries(self) -> tuple[Entry, ...]:
-        return tuple(self._eachTurnEntries)
+        return tuple(self._each_turn_entries)
 
     def setAlwaysOn(self, entries: tuple[Entry, ...] | list[Entry], mode: str) -> None:
         if mode not in {"replace", "append"}:
@@ -753,16 +753,16 @@ class BodyManager:
             )
         for offset, entry in enumerate(values):
             self._entries.insert(position + offset, entry)
-        self._alwaysOnMode = mode
+        self._always_on_mode = mode
 
     def injectEachTurn(self, entry: Entry) -> Entry:
         if not isinstance(entry, Entry):
             raise ValueError("Each-turn entries must be Entry values")
-        if any(existing.id == entry.id for existing in self._eachTurnEntries):
+        if any(existing.id == entry.id for existing in self._each_turn_entries):
             raise ValueError(f"Duplicate each-turn entry id: {entry.id}")
         if any(existing.id == entry.id for existing in self._entries):
             raise ValueError(f"Duplicate entry id: {entry.id}")
-        self._eachTurnEntries.append(entry)
+        self._each_turn_entries.append(entry)
         return entry
 
     def _turnIdSet(
@@ -802,24 +802,24 @@ class BodyManager:
         ]
 
     def setRetainRule(self, selector: tuple | list | None) -> tuple | None:
-        self._retainRule = self._selector(selector, "retainRule")
-        return self._retainRule
+        self._retain_rule = self._selector(selector, "retainRule")
+        return self._retain_rule
 
     def setDropUserRule(self, selector: tuple | list | None) -> tuple | None:
-        self._dropUserRule = self._selector(selector, "dropUserRule")
-        return self._dropUserRule
+        self._drop_user_rule = self._selector(selector, "dropUserRule")
+        return self._drop_user_rule
 
     def applyAfterTurn(self) -> None:
-        if self._retainRule is not None:
+        if self._retain_rule is not None:
             self._applyRetain()
-        if self._dropUserRule is not None:
+        if self._drop_user_rule is not None:
             self._applyDropUserMessages()
 
     def _applyRetain(self) -> None:
-        if self._retainRule is None:
+        if self._retain_rule is None:
             return
         keep = set(self._selectedTurnIds(
-            self._retainRule, self._orderedTurnIds(),
+            self._retain_rule, self._orderedTurnIds(),
         ))
         self._entries = [
             entry for entry in self._entries
@@ -827,10 +827,10 @@ class BodyManager:
         ]
 
     def _applyDropUserMessages(self) -> None:
-        if self._dropUserRule is None:
+        if self._drop_user_rule is None:
             return
         drop = set(self._selectedTurnIds(
-            self._dropUserRule, self._orderedTurnIds(),
+            self._drop_user_rule, self._orderedTurnIds(),
         ))
         self._entries = [
             entry for entry in self._entries
@@ -839,9 +839,9 @@ class BodyManager:
 
     def validate(self) -> None:
         self._validateEntries(self._entries)
-        self._validateEntries(self._eachTurnEntries)
+        self._validateEntries(self._each_turn_entries)
         turnIds = {
-            f"turn-{index}" for index in range(1, self._turnCount + 1)
+            f"turn-{index}" for index in range(1, self._turn_count + 1)
         }
         for entry in self._entries:
             if entry.section == "alwaysOn":
@@ -886,12 +886,12 @@ class BodyManager:
     def toDocument(self) -> dict[str, object]:
         return {
             "entries": [entry.toDocument() for entry in self._entries],
-            "turnCount": self._turnCount,
-            "alwaysOnMode": self._alwaysOnMode,
-            "retainRule": self._selectorDocument(self._retainRule),
-            "dropUserRule": self._selectorDocument(self._dropUserRule),
+            "turnCount": self._turn_count,
+            "alwaysOnMode": self._always_on_mode,
+            "retainRule": self._selectorDocument(self._retain_rule),
+            "dropUserRule": self._selectorDocument(self._drop_user_rule),
             "eachTurnEntries": [
-                entry.toDocument() for entry in self._eachTurnEntries
+                entry.toDocument() for entry in self._each_turn_entries
             ],
         }
 
@@ -970,8 +970,8 @@ class ResourceManager:
 
     def __init__(self, resources: tuple[ResourceRef, ...] | list[ResourceRef] | None = None) -> None:
         self._resources: dict[str, ResourceRef] = {}
-        self._fileIndex: dict[tuple, str] = {}
-        self._referenceCounts: dict[str, int] = {}
+        self._file_index: dict[tuple, str] = {}
+        self._reference_counts: dict[str, int] = {}
         for resource in resources or ():
             self._register(resource)
 
@@ -992,12 +992,12 @@ class ResourceManager:
         self._resources[resource.id] = resource
         if resource.kind == "file":
             key = self._fileKey(resource)
-            if key in self._fileIndex:
+            if key in self._file_index:
                 raise ValueError(
                     f"Duplicate file resource path: {Path(resource.origin)}"
                 )
-            self._fileIndex[key] = resource.id
-        self._referenceCounts.setdefault(resource.id, 0)
+            self._file_index[key] = resource.id
+        self._reference_counts.setdefault(resource.id, 0)
         return resource
 
     @staticmethod
@@ -1034,8 +1034,8 @@ class ResourceManager:
             )
         normalized = self._normalizeFile(path)
         key = (normalized, mode, required, revisionHint)
-        if key in self._fileIndex:
-            return self._resources[self._fileIndex[key]]
+        if key in self._file_index:
+            return self._resources[self._file_index[key]]
         try:
             data = ResourceRef._readFile(normalized)
         except FileNotFoundError:
@@ -1099,15 +1099,15 @@ class ResourceManager:
 
     def references(self, id: str) -> int:
         self.get(id)
-        return self._referenceCounts.get(id, 0)
+        return self._reference_counts.get(id, 0)
 
     def _acquire(self, id: str) -> None:
         self.get(id)
-        self._referenceCounts[id] = self._referenceCounts.get(id, 0) + 1
+        self._reference_counts[id] = self._reference_counts.get(id, 0) + 1
 
     def _release(self, id: str) -> None:
         self.get(id)
-        self._referenceCounts[id] = max(0, self._referenceCounts.get(id, 0) - 1)
+        self._reference_counts[id] = max(0, self._reference_counts.get(id, 0) - 1)
 
     def _recount(self, entries: tuple[Entry, ...] | list[Entry]) -> None:
         counts: dict[str, int] = {id: 0 for id in self._resources}
@@ -1116,16 +1116,16 @@ class ResourceManager:
                 resourceId = entry.content.id
                 if resourceId in counts:
                     counts[resourceId] += 1
-        self._referenceCounts = counts
+        self._reference_counts = counts
 
     def remove(self, id: str) -> ResourceRef:
         resource = self.get(id)
         if self.references(id) != 0:
             raise ValueError(f"Resource is still referenced: {id}")
         del self._resources[id]
-        self._referenceCounts.pop(id, None)
+        self._reference_counts.pop(id, None)
         if resource.kind == "file":
-            self._fileIndex.pop(self._fileKey(resource), None)
+            self._file_index.pop(self._fileKey(resource), None)
         return resource
 
     def materialize(self, id: str) -> str | bytes:
@@ -1203,25 +1203,25 @@ class AgentContext:
             ruleMode: bool,
         ) -> None:
             self._context = context
-            self._turnIds = tuple(turnIds)
+            self._turn_ids = tuple(turnIds)
             self._selector = selector
-            self._ruleMode = ruleMode
+            self._rule_mode = ruleMode
 
         def keep(self) -> "AgentContext":
             context = self._context
-            if self._ruleMode:
+            if self._rule_mode:
                 context._body.setRetainRule(self._selector)
             else:
-                context._body.keepTurns(self._turnIds)
+                context._body.keepTurns(self._turn_ids)
             context._syncReferences()
             return context
 
         def dropUserMessages(self) -> "AgentContext":
             context = self._context
-            if self._ruleMode:
+            if self._rule_mode:
                 context._body.setDropUserRule(self._selector)
             else:
-                context._body.dropUserMessagesIn(self._turnIds)
+                context._body.dropUserMessagesIn(self._turn_ids)
             context._syncReferences()
             return context
 
@@ -1230,7 +1230,7 @@ class AgentContext:
 
         def __init__(self, context: "AgentContext", ruleMode: bool) -> None:
             self._context = context
-            self._ruleMode = ruleMode
+            self._rule_mode = ruleMode
 
         def _orderedTurnIds(self) -> list[str]:
             return self._context._body._orderedTurnIds()
@@ -1242,7 +1242,7 @@ class AgentContext:
             self, selector: tuple, turnIds: tuple[str, ...] | list[str],
         ) -> "AgentContext.TurnSelection":
             return AgentContext.TurnSelection(
-                self._context, tuple(turnIds), selector, self._ruleMode,
+                self._context, tuple(turnIds), selector, self._rule_mode,
             )
 
         def __getitem__(self, index: int | slice) -> "AgentContext.TurnSelection":
@@ -1331,14 +1331,14 @@ class AgentContext:
         self._id = id
         self._base = Path(base).expanduser().resolve()
         self._revision = revision
-        self._productSessionID = productSessionID
+        self._product_session_id = productSessionID
         self._body = body if body is not None else BodyManager()
         self._resources = resources if resources is not None else ResourceManager()
         self._environment: dict[str, str] = {}
         self._cancellation: Event | None = None
         self._observer: Callable[[str, str], None] | None = None
-        self._requiredCapabilities: tuple[str, ...] = ()
-        self._runLock = Lock()
+        self._required_capabilities: tuple[str, ...] = ()
+        self._run_lock = Lock()
         self._syncReferences()
 
     @property
@@ -1366,12 +1366,12 @@ class AgentContext:
 
     @property
     def productSessionID(self) -> str | None:
-        return self._productSessionID
+        return self._product_session_id
 
     def setProductSessionID(self, value: str | None) -> None:
         if value is not None and (not isinstance(value, str) or not value):
             raise ValueError("productSessionID must be a nonempty string or None")
-        self._productSessionID = value
+        self._product_session_id = value
 
     def setRevision(self, value: int) -> None:
         if type(value) is not int or value < 0:
@@ -1417,13 +1417,13 @@ class AgentContext:
         return self
 
     def requiredCapabilities(self) -> tuple[str, ...]:
-        return self._requiredCapabilities
+        return self._required_capabilities
 
     def setRequiredCapabilities(
         self, value: tuple[str, ...] | list[str] | None,
     ) -> "AgentContext":
         if value is None:
-            self._requiredCapabilities = ()
+            self._required_capabilities = ()
             return self
         if isinstance(value, str):
             raise ValueError(
@@ -1439,7 +1439,7 @@ class AgentContext:
             raise ValueError(
                 "requiredCapabilities must contain nonempty strings"
             )
-        self._requiredCapabilities = names
+        self._required_capabilities = names
         return self
 
     @staticmethod
@@ -1750,7 +1750,7 @@ class AgentContext:
             "id": self._id,
             "base": str(self._base),
             "revision": self._revision,
-            "productSessionID": self._productSessionID,
+            "productSessionID": self._product_session_id,
             "body": self._body.toDocument(),
             "resources": self._resources.toDocument(),
         }

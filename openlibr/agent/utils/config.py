@@ -436,7 +436,7 @@ class ModelConfig:
             not isinstance(harness, str) or not harness
         ):
             raise ValueError("ModelConfig harness must be text or None")
-        self._discoveredAt = discoveredAt
+        self._discovered_at = discoveredAt
         self._stale = stale
         self._harness = harness
 
@@ -446,7 +446,7 @@ class ModelConfig:
 
     @property
     def discoveredAt(self) -> str | None:
-        return self._discoveredAt
+        return self._discovered_at
 
     @property
     def stale(self) -> bool:
@@ -458,24 +458,24 @@ class ModelConfig:
 
     @property
     def discovered(self) -> bool:
-        return self._discoveredAt is not None
+        return self._discovered_at is not None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ModelConfig):
             return NotImplemented
         return (
-            self._specs, self._discoveredAt, self._stale, self._harness,
+            self._specs, self._discovered_at, self._stale, self._harness,
         ) == (
-            other._specs, other._discoveredAt, other._stale, other._harness,
+            other._specs, other._discovered_at, other._stale, other._harness,
         )
 
     def __hash__(self) -> int:
-        return hash((self._specs, self._discoveredAt, self._stale, self._harness))
+        return hash((self._specs, self._discovered_at, self._stale, self._harness))
 
     def __repr__(self) -> str:
         return (
             f"ModelConfig(specs={self._specs!r}, "
-            f"discoveredAt={self._discoveredAt!r}, stale={self._stale!r}, "
+            f"discoveredAt={self._discovered_at!r}, stale={self._stale!r}, "
             f"harness={self._harness!r})"
         )
 
@@ -484,7 +484,7 @@ class ModelConfig:
         return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
     def _requireDiscovered(self) -> None:
-        if self._discoveredAt is None:
+        if self._discovered_at is None:
             raise ValueError(
                 "Agent model cache requires a discovery timestamp before it "
                 "can be serialized"
@@ -554,7 +554,7 @@ class ModelConfig:
         return {
             "schemaVersion": self.SCHEMA_VERSION,
             "harness": self._harness,
-            "discoveredAt": self._discoveredAt,
+            "discoveredAt": self._discovered_at,
             "stale": self._stale,
             "models": [
                 {

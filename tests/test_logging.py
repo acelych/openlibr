@@ -20,7 +20,7 @@ pytestmark = pytest.mark.integration
 
 
 def records(run):
-    return [json.loads(line) for line in run.logFile.read_text().splitlines()]
+    return [json.loads(line) for line in run.log_file.read_text().splitlines()]
 
 
 def test_run_records_are_config_relative_and_finish_after_scope_exit(tmp_path, monkeypatch):
@@ -31,24 +31,24 @@ def test_run_records_are_config_relative_and_finish_after_scope_exit(tmp_path, m
     root_handlers = list(logging.getLogger().handlers)
     with RunLog.open(config, "organize") as run:
         assert run.state["status"] == "initializing"
-        assert run.logFile.parent == config.configDirectory / "records"
-        assert run.stateFile == config.configDirectory / "live/current.json"
-        assert stat.S_IMODE(run.logFile.stat().st_mode) == 0o600
-        assert stat.S_IMODE(run.stateFile.stat().st_mode) == 0o600
+        assert run.log_file.parent == config.configDirectory / "records"
+        assert run.state_file == config.configDirectory / "live/current.json"
+        assert stat.S_IMODE(run.log_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(run.state_file.stat().st_mode) == 0o600
         run.publish("running", activity="question_fact", action="executing", trigger="fact_selected",
                     current={"factId": "F-1", "invocationId": "I-1", "submitted": False},
                     progress={"checkedFactCount": 0})
         exported = run.state
         exported["current"]["factId"] = "not-the-original"
         assert run.state["current"]["factId"] == "F-1"
-        snapshot = json.loads(run.stateFile.read_text())
+        snapshot = json.loads(run.state_file.read_text())
         event = records(run)[snapshot["lastEventSeq"] - 1]
         assert event["data"]["revision"] == snapshot["revision"]
         assert event["data"]["to"]["activity"] == "question_fact"
         assert event["data"]["current"] == snapshot["current"]
         run.finish("succeeded")
-        assert json.loads(run.stateFile.read_text())["status"] == "finalizing"
-    assert not run.stateFile.exists()
+        assert json.loads(run.state_file.read_text())["status"] == "finalizing"
+    assert not run.state_file.exists()
     assert run.state["status"] == "succeeded"
     assert records(run)[-1]["event"] == "run_finished"
     assert records(run)[-1]["data"]["durationSeconds"] >= 0
@@ -62,8 +62,8 @@ def test_run_records_are_config_relative_and_finish_after_scope_exit(tmp_path, m
 def test_all_controlled_outcomes_remove_state_and_keep_the_log(tmp_path, outcome):
     with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
         run.finish(outcome)
-    assert not run.stateFile.exists()
-    assert run.logFile.exists()
+    assert not run.state_file.exists()
+    assert run.log_file.exists()
     assert run.state["status"] == outcome
 
 
@@ -78,8 +78,8 @@ def test_exit_never_assumes_success_and_an_exception_overrides_requested_success
             failed.finish("succeeded")
             raise RuntimeError("private payload")
     assert failed.state["status"] == "failed"
-    assert "private payload" not in failed.logFile.read_text()
-    assert not failed.stateFile.exists()
+    assert "private payload" not in failed.log_file.read_text()
+    assert not failed.state_file.exists()
     with pytest.raises(KeyboardInterrupt):
         with RunLog.open(config, "test") as cancelled:
             raise KeyboardInterrupt()
@@ -97,7 +97,7 @@ def test_logging_levels_module_ownership_and_explicit_thread_binding(tmp_path):
         run.publish("running", activity="read", trigger="request_ready")
         run.finish("succeeded")
     lines = records(run)
-    assert "filtered out" not in run.logFile.read_text()
+    assert "filtered out" not in run.log_file.read_text()
     diagnostic = next(line for line in lines if line["event"] == "test_error")
     assert diagnostic["owner"] == "openlibr.test"
     assert diagnostic["invocationId"] == "I-1"
@@ -161,7 +161,7 @@ def test_invalid_transitions_and_payloads_never_publish_and_new_work_replaces_ol
         assert run.state == before
         metadata = {"documentId": "D-1", "references": ["R-1"], "attributes": {"kind": "index"}}
         run.publish("running", current=metadata, trigger="document_selected")
-        assert json.loads(run.stateFile.read_text())["current"] == metadata
+        assert json.loads(run.state_file.read_text())["current"] == metadata
         run.publish("running", current={"invocationId": "old", "submitted": True, "complete": False},
                     trigger="receipt_received")
         run.publish("running", current={"invocationId": "new"}, trigger="work_selected")
@@ -185,7 +185,7 @@ def test_finalizing_phases_update_metadata_but_never_return_to_running(tmp_path)
                 current={"processingStage": phase},
                 progress={"checkedFactCount": 1}, trigger=phase,
             )
-            snapshot = RunLog.readSnapshot(run.stateFile)
+            snapshot = RunLog.readSnapshot(run.state_file)
             assert snapshot["status"] == "finalizing"
             assert snapshot["activity"] == "edit_facts"
             assert snapshot["action"] == "edit_description"
@@ -194,7 +194,7 @@ def test_finalizing_phases_update_metadata_but_never_return_to_running(tmp_path)
         with pytest.raises(ValueError, match="transition"):
             run.publish("running", trigger="resume_business")
         run.finish("succeeded")
-    assert not run.stateFile.exists()
+    assert not run.state_file.exists()
     assert run.state["status"] == "succeeded"
 
 
@@ -205,8 +205,8 @@ def test_atomic_snapshots_are_readable_during_publication(tmp_path):
         def read_snapshots():
             while not stop.is_set():
                 try:
-                    snapshot = json.loads(run.stateFile.read_text())
-                    assert snapshot["runId"] == run.runId
+                    snapshot = json.loads(run.state_file.read_text())
+                    assert snapshot["runId"] == run.run_id
                     assert isinstance(snapshot["revision"], int)
                 except BaseException as error:
                     failures.append(error)
@@ -237,10 +237,10 @@ except RunAlreadyActive:
     sys.exit(23)
 """
     with RunLog.open(config, "owner") as run:
-        before = run.stateFile.read_bytes()
+        before = run.state_file.read_bytes()
         child = subprocess.run([sys.executable, "-c", script, str(config.configFile)], capture_output=True)
         assert child.returncode == 23, child.stderr
-        assert run.stateFile.read_bytes() == before
+        assert run.state_file.read_bytes() == before
         assert len(list(config.getPath("logs").glob("*.log"))) == 1
         with pytest.raises(RunAlreadyActive):
             with RunLog.open(config, "same-process-competitor"):
@@ -276,13 +276,13 @@ def test_state_write_failure_preserves_last_snapshot_releases_lock_and_stops_log
     config = Config.load(tmp_path / "config.json")
     with pytest.raises(RunLogError, match="persist"):
         with RunLog.open(config, "test") as run:
-            before = run.stateFile.read_bytes()
+            before = run.state_file.read_bytes()
             with monkeypatch.context() as patch:
                 def fail(*args):
                     raise OSError("private storage details")
                 patch.setattr(os, "replace", fail)
                 run.publish("running", trigger="ready")
-    assert run.stateFile.read_bytes() == before
+    assert run.state_file.read_bytes() == before
     assert run.state["status"] == "initializing"
     assert "private storage details" not in capsys.readouterr().err
     assert list(tmp_path.glob(".state.json.*")) == [tmp_path / ".state.json.lock"]
@@ -300,10 +300,10 @@ def test_log_write_failure_is_not_swallowed_or_retried_on_exit(tmp_path, capsys)
             self.stream.close()
     with pytest.raises(RunLogError):
         with RunLog.open(Config.load(tmp_path / "config.json"), "test") as run:
-            before = run.stateFile.read_bytes()
+            before = run.state_file.read_bytes()
             run._stream = BrokenStream(run._stream)
             run.logger("openlibr.worker").error("safe message")
-    assert run.stateFile.read_bytes() == before
+    assert run.state_file.read_bytes() == before
     assert "private native output" not in capsys.readouterr().err
 
 
@@ -313,11 +313,11 @@ def test_timestamp_collisions_never_overwrite_a_log(tmp_path, monkeypatch):
     config = Config.load(tmp_path / "config.json")
     with RunLog.open(config, "one") as first:
         first.finish("succeeded")
-    original = first.logFile.read_bytes()
+    original = first.log_file.read_bytes()
     with RunLog.open(config, "two") as second:
         second.finish("succeeded")
-    assert first.logFile != second.logFile
-    assert first.logFile.read_bytes() == original
+    assert first.log_file != second.log_file
+    assert first.log_file.read_bytes() == original
 
 
 def test_catching_a_storage_failure_cannot_turn_scope_exit_into_success(tmp_path, monkeypatch):
@@ -330,7 +330,7 @@ def test_catching_a_storage_failure_cannot_turn_scope_exit_into_success(tmp_path
                 patch.setattr(os, "replace", fail)
                 with pytest.raises(RunLogError):
                     run.publish("running", trigger="ready")
-    assert run.stateFile.exists()
+    assert run.state_file.exists()
     assert run.state["status"] == "initializing"
 
 
@@ -362,7 +362,7 @@ def test_log_close_failure_does_not_mask_original_business_exception(tmp_path):
             run._stream = CloseFailure(run._stream)
             raise original
     assert caught.value is original
-    assert run.stateFile.exists()
+    assert run.state_file.exists()
 
 
 def test_workflow_checkpoint_is_inherited_under_lock_and_never_logged_as_data(tmp_path):
@@ -374,29 +374,29 @@ def test_workflow_checkpoint_is_inherited_under_lock_and_never_logged_as_data(tm
     with RunLog.open(config, "add", checkpointKey=key) as run:
         run.setCheckpoint(checkpoint)
         run.finish("failed")
-    assert run.stateFile.exists()
-    snapshot = json.loads(run.stateFile.read_text())
+    assert run.state_file.exists()
+    snapshot = json.loads(run.state_file.read_text())
     assert snapshot["status"] == "failed"
     assert snapshot["checkpoint"] == checkpoint
-    assert "must-not-enter-log" not in run.logFile.read_text()
-    before = run.stateFile.read_bytes()
+    assert "must-not-enter-log" not in run.log_file.read_text()
+    before = run.state_file.read_bytes()
 
     with pytest.raises(RunCheckpointConflict):
         with RunLog.open(config, "ask") as competitor:
             pass
-    assert run.stateFile.read_bytes() == before
+    assert run.state_file.read_bytes() == before
 
     with pytest.raises(RunCheckpointConflict):
         with RunLog.open(config, "add", checkpointKey="another-request") as competitor:
             pass
-    assert run.stateFile.read_bytes() == before
+    assert run.state_file.read_bytes() == before
 
     with RunLog.open(config, "add", checkpointKey=key) as retry:
         assert retry.previousCheckpoint == checkpoint
         assert retry.checkpoint == checkpoint
         retry.setCheckpoint({**checkpoint, "commit": {"committed": True}})
         retry.finish("succeeded")
-    assert not retry.stateFile.exists()
+    assert not retry.state_file.exists()
 
 
 @pytest.mark.parametrize("outcome", ["incomplete", "failed", "cancelled"])
@@ -406,8 +406,8 @@ def test_workflow_checkpoint_survives_failed_controlled_exits(tmp_path, outcome)
     with RunLog.open(config, "add", checkpointKey=key) as run:
         run.setCheckpoint({"key": key, "stage": "judging"})
         run.finish(outcome)
-    assert run.stateFile.exists()
-    assert json.loads(run.stateFile.read_text())["checkpoint"]["stage"] == "judging"
+    assert run.state_file.exists()
+    assert json.loads(run.state_file.read_text())["checkpoint"]["stage"] == "judging"
 
 
 @pytest.mark.parametrize("payload", [
@@ -447,7 +447,7 @@ def test_externally_edited_checkpoint_with_valid_json_is_rejected_by_digest(tmp_
     with RunLog.open(config, "add", checkpointKey=key) as run:
         run.setCheckpoint({"key": key, "controller": {"stateComplete": False}})
         run.finish("failed")
-    state = run.stateFile
+    state = run.state_file
     original = json.loads(state.read_text())
     assert isinstance(original["checkpointDigest"], str)
     original["checkpoint"]["controller"]["stateComplete"] = True
@@ -494,14 +494,14 @@ def test_read_snapshot_returns_published_checkpoint_while_run_lock_is_held(tmp_p
     key = "read-snapshot"
     with RunLog.open(config, "add", checkpointKey=key) as run:
         run.setCheckpoint({"key": key, "schemaVersion": 1})
-        snapshot = RunLog.readSnapshot(run.stateFile)
+        snapshot = RunLog.readSnapshot(run.state_file)
         assert snapshot["schemaVersion"] == 1
-        assert snapshot["runId"] == run.runId
+        assert snapshot["runId"] == run.run_id
         assert snapshot["checkpoint"] == {"key": key, "schemaVersion": 1}
         assert snapshot["checkpointDigest"]
         run.finish("failed")
-    assert RunLog.readSnapshot(run.stateFile) == json.loads(
-        run.stateFile.read_text()
+    assert RunLog.readSnapshot(run.state_file) == json.loads(
+        run.state_file.read_text()
     )
 
 
@@ -552,7 +552,7 @@ def test_read_snapshot_rejects_bad_checkpoint_digest_without_writing(tmp_path):
     with RunLog.open(config, "add", checkpointKey="digest") as run:
         run.setCheckpoint({"key": "digest"})
         run.finish("failed")
-    state = run.stateFile
+    state = run.state_file
     damaged = json.loads(state.read_text())
     damaged["checkpoint"]["key"] = "tampered"
     state.write_text(json.dumps(damaged), encoding="utf-8")

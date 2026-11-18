@@ -58,9 +58,9 @@ class KnowledgeLibrary:
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
-        self.tagFile = self.root / "tag.jsonl"
-        self.factFile = self.root / "fact.jsonl"
-        self.derivFile = self.root / "deriv.jsonl"
+        self.tag_file = self.root / "tag.jsonl"
+        self.fact_file = self.root / "fact.jsonl"
+        self.deriv_file = self.root / "deriv.jsonl"
         self.graph = KnowledgeGraph()
         self.reload()
 
@@ -132,9 +132,9 @@ class KnowledgeLibrary:
     def contents(self) -> dict[str, str]:
         """Return the persisted JSONL text exactly as it is on disk."""
         return {
-            "tag.jsonl": self._text(self.tagFile),
-            "fact.jsonl": self._text(self.factFile),
-            "deriv.jsonl": self._text(self.derivFile),
+            "tag.jsonl": self._text(self.tag_file),
+            "fact.jsonl": self._text(self.fact_file),
+            "deriv.jsonl": self._text(self.deriv_file),
         }
 
     @classmethod
@@ -195,9 +195,9 @@ class KnowledgeLibrary:
         """Install all three JSONL files from a checkpoint snapshot."""
         tagText, factText, derivText = self._snapshotText(contents)
         self.root.mkdir(parents=True, exist_ok=True)
-        self._writeText(self.tagFile, tagText)
-        self._writeText(self.factFile, factText)
-        self._writeText(self.derivFile, derivText)
+        self._writeText(self.tag_file, tagText)
+        self._writeText(self.fact_file, factText)
+        self._writeText(self.deriv_file, derivText)
 
     def save(self) -> None:
         """Low-level save: rewrite all three files without staging or committing Git."""

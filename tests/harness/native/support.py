@@ -87,10 +87,10 @@ def applyNativeOptions(
 ):
     if allowedTools is not None:
         tools = tuple(allowedTools)
-        harness._allowedTools = tools
-        harness._toolDefinitions = NativeTools.definitions(tools)
+        harness._allowed_tools = tools
+        harness._tool_definitions = NativeTools.definitions(tools)
     if requestTimeout is not None:
-        harness._requestTimeout = float(requestTimeout)
+        harness._request_timeout = float(requestTimeout)
     return harness
 
 

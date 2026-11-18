@@ -375,11 +375,11 @@ def test_run_validation_failure_raises_before_appending_the_turn(tmp_path):
 def test_pre_start_failure_never_returns_created(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     harness = agent._harness
-    assert harness._runLock.acquire(blocking=False)
+    assert harness._run_lock.acquire(blocking=False)
     try:
         result = agent.run(agent.newContext(), "blocked")
     finally:
-        harness._runLock.release()
+        harness._run_lock.release()
 
     assert result.status == "failed"
     assert result.errorKind == "harness"

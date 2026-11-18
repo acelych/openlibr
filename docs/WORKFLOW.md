@@ -63,16 +63,16 @@ classDiagram
         }
         class WorkflowRunner {
             +controller : WorkflowController
-            +taskDirectory : Optional~Path~
-            +materialsFile : Optional~Path~
-            +materialPaths : Tuple~Path~
-            +workDirectory : Optional~Path~
-            +pythonPath : Optional~Path~
+            +task_directory : Optional~Path~
+            +materials_file : Optional~Path~
+            +material_paths : Tuple~Path~
+            +work_directory : Optional~Path~
+            +python_path : Optional~Path~
             +run(agentFactory, run) WorkflowResult
             -_invoke()
         }
         class WorkflowChannel {
-            +invocationId : String
+            +invocation_id : String
             +taskFile : Optional~Path~
             +fatalReason : Optional~String~
             +environment() Mapping

@@ -74,7 +74,7 @@ class EnvironmentConfigBuilder:
         self._root = root
         self._reader = reader
         self._writer = writer
-        self._validateName = validateName
+        self._validate_name = validateName
 
     def __call__(self) -> dict[str, str]:
         return dict(self._reader())
@@ -83,7 +83,7 @@ class EnvironmentConfigBuilder:
         return self._reader()[name]
 
     def set(self, name: str, value: str) -> "AgentConfigBuilder":
-        self._validateName(name)
+        self._validate_name(name)
         if not isinstance(value, str):
             raise ValueError("Environment values must be strings")
         mapping = dict(self._reader())
@@ -96,7 +96,7 @@ class EnvironmentConfigBuilder:
             raise ValueError("Environment must be a mapping")
         result = dict(self._reader())
         for name, value in mapping.items():
-            self._validateName(name)
+            self._validate_name(name)
             if not isinstance(value, str):
                 raise ValueError("Environment values must be strings")
             result[name] = value
@@ -267,19 +267,19 @@ class HarnessConfigBuilder:
         if value is _UNSET:
             from ..harness.native import NativeHarness
 
-            self._root._harnessImpl = NativeHarness
+            self._root._harness_impl = NativeHarness
             return self._root
         if isinstance(value, type):
-            self._root._harnessImpl = value
+            self._root._harness_impl = value
             return self._root
         if isinstance(value, HarnessConfig):
-            self._root._harnessImpl = value.impl
+            self._root._harness_impl = value.impl
             return self._root
         if isinstance(value, AgentConfigBuilder):
-            self._root._harnessImpl = value._harnessImpl
+            self._root._harness_impl = value._harness_impl
             return self._root
         if isinstance(value, HarnessConfigBuilder):
-            self._root._harnessImpl = value._root._harnessImpl
+            self._root._harness_impl = value._root._harness_impl
             return self._root
         raise TypeError(
             "Harness value must be a type, HarnessConfig or builder"
@@ -289,14 +289,14 @@ class HarnessConfigBuilder:
         self, value: type | None | object = _UNSET,
     ) -> type | None | "AgentConfigBuilder":
         if value is _UNSET:
-            return self._root._harnessImpl
+            return self._root._harness_impl
         if value is not None and not isinstance(value, type):
             raise ValueError("Harness impl must be a type or None")
-        self._root._harnessImpl = value
+        self._root._harness_impl = value
         return self._root
 
     def default(self) -> "AgentConfigBuilder":
-        impl = self._root._harnessImpl
+        impl = self._root._harness_impl
         if impl is None:
             raise ValueError(
                 "Harness impl type must be selected before default"
@@ -318,8 +318,8 @@ class AgentConfigBuilder:
             self._adapter = AgentConfig.adapterDirectory()
             self._environment: dict[str, str] = {}
             self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
-            self._harnessImpl: type | None = NativeHarness
-            self._providerConfig: ProviderConfig | None = None
+            self._harness_impl: type | None = NativeHarness
+            self._provider_config: ProviderConfig | None = None
             self._model: ModelSpec | None = None
         elif isinstance(source, AgentConfig):
             self._workspace = Path.cwd().resolve()
@@ -327,8 +327,8 @@ class AgentConfigBuilder:
             self._environment = {}
             self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
             group = source.harness
-            self._harnessImpl = None if group is None else group.impl
-            self._providerConfig = source.provider_config
+            self._harness_impl = None if group is None else group.impl
+            self._provider_config = source.provider_config
             self._model = source.model()
         else:
             if not isinstance(source, AgentConfigBuilder):
@@ -337,18 +337,18 @@ class AgentConfigBuilder:
             self._adapter = source._adapter
             self._environment = dict(source._environment)
             self._exec = deepcopy(source._exec)
-            self._harnessImpl = source._harnessImpl
-            self._providerConfig = source._providerConfig
+            self._harness_impl = source._harness_impl
+            self._provider_config = source._provider_config
             self._model = source._model
-        self._pathView = PathConfigBuilder(self)
-        self._environmentView = EnvironmentConfigBuilder(
+        self._path_view = PathConfigBuilder(self)
+        self._environment_view = EnvironmentConfigBuilder(
             self,
             lambda: self._environment,
             lambda mapping: setattr(self, "_environment", dict(mapping)),
             AgentConfigBuilder._environmentName,
         )
-        self._execView = ExecConfigBuilder(self)
-        self._harnessView = HarnessConfigBuilder(self)
+        self._exec_view = ExecConfigBuilder(self)
+        self._harness_view = HarnessConfigBuilder(self)
 
     @staticmethod
     def _environmentName(value: object) -> None:
@@ -362,19 +362,19 @@ class AgentConfigBuilder:
 
     @property
     def paths(self) -> PathConfigBuilder:
-        return self._pathView
+        return self._path_view
 
     @property
     def environment(self) -> EnvironmentConfigBuilder:
-        return self._environmentView
+        return self._environment_view
 
     @property
     def exec(self) -> ExecConfigBuilder:
-        return self._execView
+        return self._exec_view
 
     @property
     def harness(self) -> HarnessConfigBuilder:
-        return self._harnessView
+        return self._harness_view
 
     def model(
         self, value: ModelSpec | None | object = _UNSET,
@@ -411,23 +411,23 @@ class AgentConfigBuilder:
 
     def _compose(self) -> AgentConfig:
         return AgentConfig(
-            HarnessConfig(self._harnessImpl),
+            HarnessConfig(self._harness_impl),
             self._providerConfigFromStore(),
             0,
             self._model,
         )
 
     def _providerConfigFromStore(self) -> ProviderConfig:
-        if self._providerConfig is not None:
-            return self._providerConfig
+        if self._provider_config is not None:
+            return self._provider_config
         try:
             existing = AgentConfig.loadFrom(
-                self._adapter, impl=self._harnessImpl,
+                self._adapter, impl=self._harness_impl,
             )
         except FileNotFoundError:
             return ProviderConfig()
-        self._providerConfig = existing.provider_config
-        return self._providerConfig
+        self._provider_config = existing.provider_config
+        return self._provider_config
 
     @staticmethod
     def _path(value: Path | str, name: str) -> Path:

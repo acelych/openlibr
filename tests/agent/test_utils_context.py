@@ -479,8 +479,8 @@ def test_serializer_renders_reference_as_location_without_body(tmp_path):
 
     serialized = ContextSerializer().serialize(context)
 
-    assert "secret body" not in serialized.alwaysOnText
-    assert referenceLocation(str(path), "none") in serialized.alwaysOnText
+    assert "secret body" not in serialized.always_on_text
+    assert referenceLocation(str(path), "none") in serialized.always_on_text
 
 
 def test_serializer_slices_excerpts_and_rejects_out_of_range(tmp_path):
@@ -490,7 +490,7 @@ def test_serializer_slices_excerpts_and_rejects_out_of_range(tmp_path):
     context.setAlwaysOn(Path("source.md"), loadMode=("excerpt", 2, 3))
 
     serialized = ContextSerializer().serialize(context)
-    assert serialized.alwaysOnText == "line two\nline three"
+    assert serialized.always_on_text == "line two\nline three"
 
     beyond = AgentContext("beyond", tmp_path)
     beyond.setAlwaysOn(Path("source.md"), loadMode=("excerpt", 3, 4))
@@ -773,11 +773,11 @@ def test_turn_view_snapshots_slices_ranges_and_validates_selectors(tmp_path):
         context.appendAssistant(f"answer-{index}")
 
     assert len(context.turns()) == 5
-    assert context.turns()[-2:]._turnIds == tuple(turns[-2:])
-    assert context.turns().last(2)._turnIds == tuple(turns[-2:])
-    assert context.turns().first(3)._turnIds == tuple(turns[:3])
-    assert context.turns().exceptLast()._turnIds == tuple(turns[:-1])
-    assert context.turns().range(1, 4)._turnIds == tuple(turns[1:4])
+    assert context.turns()[-2:]._turn_ids == tuple(turns[-2:])
+    assert context.turns().last(2)._turn_ids == tuple(turns[-2:])
+    assert context.turns().first(3)._turn_ids == tuple(turns[:3])
+    assert context.turns().exceptLast()._turn_ids == tuple(turns[:-1])
+    assert context.turns().range(1, 4)._turn_ids == tuple(turns[1:4])
 
     with pytest.raises(ValueError):
         context.turns().range(0, 6)
@@ -903,7 +903,7 @@ def test_serializer_merges_json_and_yaml_resources_as_text(tmp_path):
 
     serialized = ContextSerializer().serialize(context)
 
-    assert serialized.alwaysOnText == '{"value": 1}\nvalue: 1\n'
+    assert serialized.always_on_text == '{"value": 1}\nvalue: 1\n'
     assert ContextSerializer().supportsMedia("application/json")
     assert ContextSerializer().supportsMedia("application/yaml")
 
@@ -921,7 +921,7 @@ def test_serializer_builds_always_on_and_openai_messages(tmp_path):
 
     serialized = ContextSerializer().serialize(context)
 
-    assert serialized.alwaysOnText == "system rule\neach rule"
+    assert serialized.always_on_text == "system rule\neach rule"
     assert serialized.message == "second"
     assert [message["role"] for message in serialized.messages] == [
         "user", "assistant", "tool", "user",

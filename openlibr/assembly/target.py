@@ -19,22 +19,22 @@ class WorkflowTarget:
             raise ValueError(
                 "Workflow execution requires a configured knowledge library"
             )
-        self._libraryRoot = Path(libraryRoot).expanduser().resolve()
+        self._library_root = Path(libraryRoot).expanduser().resolve()
         self._materials = tuple(
             Path(path).expanduser().resolve() for path in materialPaths
         )
-        self._workDirectory = (
+        self._work_directory = (
             None if workDirectory is None
             else Path(workDirectory).expanduser().resolve()
         )
-        self._taskDirectory = (
+        self._task_directory = (
             None if taskDirectory is None
             else Path(taskDirectory).expanduser().resolve()
         )
 
     @property
     def libraryRoot(self) -> Path:
-        return self._libraryRoot
+        return self._library_root
 
     @property
     def materials(self) -> tuple[Path, ...]:
@@ -42,8 +42,8 @@ class WorkflowTarget:
 
     @property
     def workDirectory(self) -> Path | None:
-        return self._workDirectory
+        return self._work_directory
 
     @property
     def taskDirectory(self) -> Path | None:
-        return self._taskDirectory
+        return self._task_directory

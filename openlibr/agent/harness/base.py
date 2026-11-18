@@ -287,11 +287,11 @@ class Harness(ABC):
         requirements = self.requirements()
         self._execution = ExecutionEnvironment(runtime, requirements)
         self._serializer = self._createSerializer()
-        self._runLock = Lock()
-        self._externalCancellation = None
-        self._onEvent = None
+        self._run_lock = Lock()
+        self._external_cancellation = None
+        self._on_event = None
         self._variables: dict[str, str] = {}
-        self._runEnvironment = None
+        self._run_environment = None
         self._context: AgentContext | None = None
         self._status = "created"
         self._text = ""
@@ -317,11 +317,11 @@ class Harness(ABC):
 
     @property
     def runEnvironment(self) -> RunEnvironment:
-        if self._runEnvironment is None:
+        if self._run_environment is None:
             raise RuntimeError(
                 "Harness run environment is only available during execution"
             )
-        return self._runEnvironment
+        return self._run_environment
 
     @contextmanager
     def modelEnvironment(self) -> Iterator[RunEnvironment]:
@@ -332,17 +332,17 @@ class Harness(ABC):
         yielded scope instead of reaching into the base-owned lock and
         execution binding.
         """
-        if not self._runLock.acquire(blocking=False):
+        if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Cannot list models while the harness is running")
         try:
             with self._execution.open() as scope:
-                self._runEnvironment = scope
+                self._run_environment = scope
                 try:
                     yield scope
                 finally:
-                    self._runEnvironment = None
+                    self._run_environment = None
         finally:
-            self._runLock.release()
+            self._run_lock.release()
 
     @property
     def runInputs(self) -> Mapping[str, str]:
@@ -539,7 +539,7 @@ class Harness(ABC):
         except BaseException as error:
             self._failAttempt(error)
             raise
-        if not self._runLock.acquire(blocking=False):
+        if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Harness is already running")
         try:
             self._context = context
@@ -547,7 +547,7 @@ class Harness(ABC):
                 variables, cancellation, requiredFeatures, onEvent,
             )
         finally:
-            self._runLock.release()
+            self._run_lock.release()
 
     def _runLocked(
         self, variables: dict[str, str],
@@ -609,9 +609,9 @@ class Harness(ABC):
                 self._error = f"{type(error).__name__}: {error}"
                 raise
         finally:
-            self._runEnvironment = None
-            self._externalCancellation = None
-            self._onEvent = None
+            self._run_environment = None
+            self._external_cancellation = None
+            self._on_event = None
             self._variables = {}
 
     def _startRun(
@@ -620,8 +620,8 @@ class Harness(ABC):
         onEvent: Callable[[str, str], None] | None,
     ) -> None:
         self._variables = variables
-        self._externalCancellation = cancellation
-        self._onEvent = onEvent
+        self._external_cancellation = cancellation
+        self._on_event = onEvent
         self._status = "running"
         self._text = ""
         self._error = None
@@ -631,7 +631,7 @@ class Harness(ABC):
     def _executeWithScope(self) -> None:
         try:
             with self._execution.open() as scope:
-                self._runEnvironment = scope
+                self._run_environment = scope
                 try:
                     self.execute()
                     if self._status not in self._terminalStates:
@@ -704,8 +704,8 @@ class Harness(ABC):
 
     def _cancelled(self) -> bool:
         return (
-            self._externalCancellation is not None
-            and self._externalCancellation.is_set()
+            self._external_cancellation is not None
+            and self._external_cancellation.is_set()
         )
 
     def cancellationRequested(self) -> bool:
@@ -714,8 +714,8 @@ class Harness(ABC):
     def _emit(self, kind: str, content: str) -> None:
         if not isinstance(kind, str) or not isinstance(content, str):
             raise TypeError("Event observation uses string kind and content")
-        if self._onEvent is not None:
-            self._onEvent(kind, content)
+        if self._on_event is not None:
+            self._on_event(kind, content)
 
     def emit(self, kind: str, content: str) -> None:
         self._emit(kind, content)

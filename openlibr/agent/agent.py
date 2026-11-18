@@ -85,8 +85,8 @@ class Agent:
             raise TypeError("Agent requires an AgentConfigBuilder")
         self._runtime = builder.runtime()
         self._cfg = builder.build()
-        self._runLock = Lock()
-        self._contextSaveLock = Lock()
+        self._run_lock = Lock()
+        self._context_save_lock = Lock()
         self._harness = self._buildHarness()
         catalog = tuple(self._harness.listModels())
         for candidate in catalog:
@@ -155,13 +155,13 @@ class Agent:
             raise TypeError("saveContext requires an AgentContext")
         context.validate()
         identifier = self._validateContextId(context.id)
-        if not self._runLock.acquire(blocking=False):
+        if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Cannot save context while the agent is running")
         try:
-            with self._contextSaveLock:
+            with self._context_save_lock:
                 self._saveContextLocked(context, identifier)
         finally:
-            self._runLock.release()
+            self._run_lock.release()
 
     def _saveContextLocked(self, context: AgentContext, identifier: str) -> None:
         directory = self._contextDirectory()
@@ -217,11 +217,11 @@ class Agent:
             onEvent=onEvent,
         )
 
-        if not self._runLock.acquire(blocking=False):
+        if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Agent does not support overlapping runs")
         contextAcquired = False
         try:
-            if not context._runLock.acquire(blocking=False):
+            if not context._run_lock.acquire(blocking=False):
                 raise RuntimeError(
                     "Agent context is already in use by another run"
                 )
@@ -266,16 +266,16 @@ class Agent:
                 context.setObserver(None)
                 context.setEnvironment(None)
                 context.setRequiredCapabilities(None)
-                context._runLock.release()
-            self._runLock.release()
+                context._run_lock.release()
+            self._run_lock.release()
 
     def tokenUsage(self, context: AgentContext, unit: str = "tokens"):
-        if not self._runLock.acquire(blocking=False):
+        if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Cannot count tokens while the agent is running")
         try:
             return self._harness.tokenUsage(context, unit)
         finally:
-            self._runLock.release()
+            self._run_lock.release()
 
     def model(self) -> ModelSpec | None:
         return self._cfg.model()

@@ -26,6 +26,32 @@ class EnvironmentRequirements:
     statePaths: Mapping[str, Path] = field(default_factory=dict)
     environment: Mapping[str, str] = field(default_factory=dict, repr=False)
 
+    def __post_init__(self) -> None:
+        if self.workDirectory is not None and not isinstance(self.workDirectory, Path):
+            raise TypeError("workDirectory must be a Path or None")
+        if self.executable is not None and not isinstance(self.executable, (str, Path)):
+            raise TypeError("executable must be text, a Path or None")
+        if isinstance(self.executable, str) and not self.executable:
+            raise ValueError("executable must be a nonempty string or None")
+        paths = tuple(self.readOnlyPaths)
+        if not all(isinstance(path, Path) for path in paths):
+            raise TypeError("readOnlyPaths must contain Path values")
+        statePaths = dict(self.statePaths)
+        if not all(
+            isinstance(name, str) and name and isinstance(path, Path)
+            for name, path in statePaths.items()
+        ):
+            raise TypeError("statePaths must map nonempty names to Path values")
+        environment = dict(self.environment)
+        if not all(
+            isinstance(name, str) and name and isinstance(value, str)
+            for name, value in environment.items()
+        ):
+            raise TypeError("environment must map nonempty names to text values")
+        object.__setattr__(self, "readOnlyPaths", paths)
+        object.__setattr__(self, "statePaths", statePaths)
+        object.__setattr__(self, "environment", environment)
+
 
 class BindingTargets:
     """Resolve ``PathBinding`` targets against one concrete run context.
@@ -132,13 +158,13 @@ class RunEnvironment:
         self.root = None
         self.home = None
         self.tmp = None
-        self.contextDirectory = None
-        self.workDirectory = None
+        self.context_directory = None
+        self.work_directory = None
         self._bindings: list[tuple[Path, Path, bool]] = []
-        self._protectedRoots = tuple(
+        self._protected_roots = tuple(
             path.expanduser().resolve() for path in self.runtime.exec.protected_roots
         )
-        self._declaredStatePaths = {
+        self._declared_state_paths = {
             path.expanduser().resolve()
             for path in self.requirements.statePaths.values()
         }
@@ -153,18 +179,18 @@ class RunEnvironment:
         self.root = Path(self._temporary.name).resolve()
         self.home = self.root / "home"
         self.tmp = self.root / "tmp"
-        self.contextDirectory = self.root / "context"
+        self.context_directory = self.root / "context"
         self._states = {}
         self._active = True
         try:
-            for path in (self.home, self.tmp, self.contextDirectory, self.home / ".config", self.home / ".cache", self.home / ".local/share", self.home / ".local/state"):
+            for path in (self.home, self.tmp, self.context_directory, self.home / ".config", self.home / ".cache", self.home / ".local/share", self.home / ".local/state"):
                 path.mkdir(parents=True, exist_ok=True)
             source_work = self.root / "work"
             source_work.mkdir()
-            self.workDirectory = self.requirements.workDirectory or source_work
+            self.work_directory = self.requirements.workDirectory or source_work
             if self.requirements.workDirectory is not None and self.runtime.exec.workspace_access != "none":
                 source_work = self.requirements.workDirectory
-            self._bind(source_work, self.workDirectory, self.requirements.workDirectory is None or self.runtime.exec.workspace_access in {"read-write", "none"})
+            self._bind(source_work, self.work_directory, self.requirements.workDirectory is None or self.runtime.exec.workspace_access in {"read-write", "none"})
             for path in self.runtime.exec.runtime_paths:
                 if path.exists():
                     self._bind(path.resolve(), path.absolute(), False)
@@ -189,7 +215,7 @@ class RunEnvironment:
                     self._assertStateParentSafe(parent)
                     parent.mkdir(parents=True, exist_ok=True)
                     self._bind(
-                        parent, parent, True, allowedProtected=self._declaredStatePaths,
+                        parent, parent, True, allowedProtected=self._declared_state_paths,
                     )
                     self._states[name] = path.resolve()
                 else:
@@ -198,7 +224,7 @@ class RunEnvironment:
                     self._states[name] = folder / path.name
             # Private directories override any broader caller mounts.
             self._bind(self.root, self.root, True)
-            self._bind(self.contextDirectory, self.contextDirectory, False)
+            self._bind(self.context_directory, self.context_directory, False)
             self._bind(self.tmp, Path("/tmp") if self.runtime.exec.mode == "sandbox" else self.tmp, True)
             for binding in self.runtime.exec.bindings:
                 if binding.writable:
@@ -222,7 +248,7 @@ class RunEnvironment:
         if binding.target is None:
             return binding.source.resolve()
         targets = BindingTargets(
-            home=self.home, workspace=self.workDirectory, run=self.root,
+            home=self.home, workspace=self.work_directory, run=self.root,
         )
         return targets.resolve(binding.target)
 
@@ -256,7 +282,7 @@ class RunEnvironment:
         if target and self.runtime.exec.mode == "sandbox" and resolved == Path("/tmp"):
             return
         allowed = allowedProtected or ()
-        for root in self._protectedRoots:
+        for root in self._protected_roots:
             if root in allowed:
                 continue
             if resolved == root or resolved.is_relative_to(root) or root.is_relative_to(resolved):
@@ -266,7 +292,7 @@ class RunEnvironment:
 
     def _assertDeclaredResource(self, path: Path) -> None:
         """A native file may be exposed only at its exact declared location."""
-        for root in self._protectedRoots:
+        for root in self._protected_roots:
             if not (path == root or path.is_relative_to(root) or root.is_relative_to(path)):
                 continue
             if path != root:
@@ -276,15 +302,15 @@ class RunEnvironment:
 
     def _assertStateParentSafe(self, parent: Path) -> None:
         """In protected runs, a state parent may only hold declared state files."""
-        for root in self._protectedRoots:
+        for root in self._protected_roots:
             if not (parent == root or parent.is_relative_to(root) or root.is_relative_to(parent)):
                 continue
-            if root not in self._declaredStatePaths:
+            if root not in self._declared_state_paths:
                 raise ValueError(
                     f"State path parent would expose a protected root: {parent} ({root}); "
                     "use a dedicated session directory"
                 )
-        if not self._protectedRoots or not parent.exists():
+        if not self._protected_roots or not parent.exists():
             return
         if not parent.is_dir():
             raise ValueError(
@@ -293,7 +319,7 @@ class RunEnvironment:
             )
         sidecars = {
             Path(str(path) + suffix)
-            for path in self._declaredStatePaths
+            for path in self._declared_state_paths
             for suffix in ("-wal", "-shm", "-journal")
         }
         for entry in parent.iterdir():
@@ -302,7 +328,7 @@ class RunEnvironment:
                     f"State path parent contains an undeclared symbolic link {entry.name}; "
                     "use a dedicated session directory"
                 )
-            if entry.resolve() in self._declaredStatePaths and entry.is_file():
+            if entry.resolve() in self._declared_state_paths and entry.is_file():
                 continue
             if entry.resolve() in sidecars and entry.is_file():
                 continue
@@ -345,7 +371,7 @@ class RunEnvironment:
             })
         values.update({
             "TMPDIR": str(self.tmp), "TMP": str(self.tmp),
-            "TEMP": str(self.tmp), "PWD": str(self.workDirectory),
+            "TEMP": str(self.tmp), "PWD": str(self.work_directory),
         })
         return values
 
@@ -357,7 +383,7 @@ class RunEnvironment:
         self._check()
         if Path(filename).name != filename:
             raise ValueError("Context resource must be a single filename")
-        return self.contextDirectory / filename
+        return self.context_directory / filename
 
     def launch(self, command: list[str], cwd: Path, environment: Mapping[str, str]):
         self._check()
@@ -410,10 +436,10 @@ class RunEnvironment:
             # a run without exporting credentials.
             retained = destination / "environment"
             retained.mkdir(parents=True, exist_ok=True)
-            if self.contextDirectory.is_dir():
-                shutil.copytree(self.contextDirectory, retained / "context", symlinks=True)
-            if self.workDirectory.is_relative_to(self.root) and self.workDirectory.is_dir():
-                shutil.copytree(self.workDirectory, retained / "work", symlinks=True)
+            if self.context_directory.is_dir():
+                shutil.copytree(self.context_directory, retained / "context", symlinks=True)
+            if self.work_directory.is_relative_to(self.root) and self.work_directory.is_dir():
+                shutil.copytree(self.work_directory, retained / "work", symlinks=True)
             exported["runEnvironment"] = retained
         return exported
 

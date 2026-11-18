@@ -31,7 +31,7 @@ class WorkflowAssembly:
         }
         self._paths = paths
         self._model = config.model
-        self._agentConfig = agentConfig
+        self._agent_config = agentConfig
         self._agent_directory = AgentConfig.adapterDirectory(agentDirectory)
         self._environment = {} if environment is None else dict(environment)
         self._harness = HarnessAssembler(agentConfig)
@@ -77,7 +77,7 @@ class WorkflowAssembly:
             taskDirectory=taskDirectory,
             libraryRoot=libraryRoot,
         )
-        builder = self._agentConfig.toBuilder()
+        builder = self._agent_config.toBuilder()
         builder.paths.adapter(self._agent_directory)
         builder.paths.workspace(target.workDirectory)
         if self._environment:

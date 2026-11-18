@@ -22,15 +22,15 @@ class ProtectedResources:
         environment: Mapping[str, str] | None = None,
     ) -> None:
         self._environment = {} if environment is None else dict(environment)
-        self._configFile = Path(configFile)
-        self._statePath = statePath
-        self._logsPath = logsPath
-        self._artifactPath = artifactPath
-        self._agentConfig = agentConfig
-        self._agentDirectory = Path(agentDirectory)
+        self._config_file = Path(configFile)
+        self._state_path = statePath
+        self._logs_path = logsPath
+        self._artifact_path = artifactPath
+        self._agent_config = agentConfig
+        self._agent_directory = Path(agentDirectory)
 
     def roots(self, libraryRoot: Path) -> tuple[Path, ...]:
-        config = self._agentConfig
+        config = self._agent_config
         group = config.harness
         if group is None or group.impl is None:
             raise ValueError(
@@ -38,11 +38,11 @@ class ProtectedResources:
             )
         roots = [
             libraryRoot,
-            self._configFile,
-            self._statePath,
-            self._logsPath,
-            self._artifactPath,
-            self._agentDirectory,
+            self._config_file,
+            self._state_path,
+            self._logs_path,
+            self._artifact_path,
+            self._agent_directory,
         ]
         roots.extend(
             group.impl.protectedPaths(
@@ -68,7 +68,7 @@ class WorkflowPolicyAssembler:
         agentConfig: AgentConfig, agentDirectory: Path,
         environment: Mapping[str, str] | None = None,
     ) -> None:
-        self._agentConfig = agentConfig
+        self._agent_config = agentConfig
         self._protected = ProtectedResources(
             configFile=configFile,
             statePath=statePath,

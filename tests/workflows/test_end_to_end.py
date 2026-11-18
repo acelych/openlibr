@@ -285,7 +285,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                 def cli(*args):
                     execution = process.run(
                         [sys.executable, "-m", "openlibr", *args],
-                        cwd=scope.workDirectory, environment=scope.environment(environment),
+                        cwd=scope.work_directory, environment=scope.environment(environment),
                         input="", timeout=30, runEnvironment=scope,
                     )
                     assert execution.status == "exited" and execution.returncode == 0, (
@@ -323,7 +323,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
 
     def cli_code(process, scope, code):
         execution = process.run(
-            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            [sys.executable, "-c", code], cwd=scope.work_directory,
             environment=scope.environment(), input="", timeout=30, runEnvironment=scope,
         )
         assert execution.status == "exited" and execution.returncode == 0, (

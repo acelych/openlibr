@@ -24,18 +24,18 @@ class KnowledgeGraph:
 
     _tags: list[Tag]
     _experiences: list[Experience]
-    _tagToExperiences: dict[str, list[Experience]]
+    _tag_to_experiences: dict[str, list[Experience]]
     _resources: dict[str, Tag | Experience]
-    _reservedIds: set[str]
-    _tagsByName: dict[str, Tag]
+    _reserved_ids: set[str]
+    _tags_by_name: dict[str, Tag]
 
     def __init__(self) -> None:
         self._tags: list[Tag] = []
         self._experiences: list[Experience] = []
-        self._tagToExperiences: dict[str, list[Experience]] = {}
+        self._tag_to_experiences: dict[str, list[Experience]] = {}
         self._resources: dict[str, Tag | Experience] = {}
-        self._reservedIds: set[str] = set()
-        self._tagsByName: dict[str, Tag] = {}
+        self._reserved_ids: set[str] = set()
+        self._tags_by_name: dict[str, Tag] = {}
 
     # -------------------------------------------------------------- resources
     def getTag(self, tagId: str) -> Tag:
@@ -60,21 +60,21 @@ class KnowledgeGraph:
         """True when an id is live or historically reserved."""
         if not isinstance(resourceId, str) or not resourceId:
             raise ValueError("A nonempty resource id is required")
-        return resourceId in self._resources or resourceId in self._reservedIds
+        return resourceId in self._resources or resourceId in self._reserved_ids
 
     def reserveResourceId(self, resourceId: str) -> None:
         """Keep a removed/historical id unavailable for later allocation."""
         if not isinstance(resourceId, str) or not resourceId:
             raise ValueError("A nonempty resource id is required")
         if resourceId not in self._resources:
-            self._reservedIds.add(resourceId)
+            self._reserved_ids.add(resourceId)
 
     def reserveResourceIds(self, resourceIds: Iterable[str]) -> None:
         for resourceId in resourceIds:
             self.reserveResourceId(resourceId)
 
     def reservedResourceIds(self) -> set[str]:
-        return set(self._reservedIds)
+        return set(self._reserved_ids)
 
     # ------------------------------------------------------------------ tags
     def getAllTags(self) -> list[Tag]:
@@ -83,7 +83,7 @@ class KnowledgeGraph:
     def findTag(self, name: str) -> Tag | None:
         """Name lookup; distinct from resource identity."""
         self._validateTagName(name)
-        return self._tagsByName.get(name)
+        return self._tags_by_name.get(name)
 
     def registerTag(self, tag: Tag) -> Tag:
         """Explicitly register a fully identified Tag resource."""
@@ -92,7 +92,7 @@ class KnowledgeGraph:
         self._validateTagFields(tag)
         if self.isResourceIdTaken(tag.id):
             raise ValueError(f"Resource id already exists or is reserved: {tag.id}")
-        if tag.name in self._tagsByName:
+        if tag.name in self._tags_by_name:
             raise ValueError(f"Tag name already exists: {tag.name}")
         self._validateLabel(tag.name, pendingIds={tag.id})
         self._validateNewId(tag.id, labels=self._currentLabels())
@@ -102,7 +102,7 @@ class KnowledgeGraph:
     def createTag(self, name: str, id: str | None = None) -> Tag:
         """Create a tag, allocating a hash id unless an id is explicitly given."""
         self._validateTagName(name)
-        if name in self._tagsByName:
+        if name in self._tags_by_name:
             raise ValueError(f"Tag name already exists: {name}")
         tagId = self.nextResourceId("tag", name) if id is None else id
         return self.registerTag(Tag(tagId, name))
@@ -113,16 +113,16 @@ class KnowledgeGraph:
         self._validateTagName(name)
         if name == tag.name:
             return tag
-        existing = self._tagsByName.get(name)
+        existing = self._tags_by_name.get(name)
         if existing is not None and existing.id != tagId:
             raise ValueError(f"Tag name already exists: {name}")
         self._validateLabel(name, pendingIds={tagId})
-        replacement = Tag(tagId, name)
+        replacement = tag.renamed(name)
         index = self._tags.index(tag)
         self._tags[index] = replacement
         self._resources[tagId] = replacement
-        del self._tagsByName[tag.name]
-        self._tagsByName[name] = replacement
+        del self._tags_by_name[tag.name]
+        self._tags_by_name[name] = replacement
         for experience in self._experiences:
             associations = experience.tagAssociations
             if any(association.tag.id == tagId for association in associations):
@@ -146,7 +146,7 @@ class KnowledgeGraph:
         experience.
         """
         self._validateTagName(name)
-        existing = self._tagsByName.get(name)
+        existing = self._tags_by_name.get(name)
         if existing is not None:
             return existing
         candidate = pending.get(name)
@@ -177,7 +177,7 @@ class KnowledgeGraph:
         if not isinstance(reserved, Iterable) or isinstance(reserved, (str, bytes)):
             raise ValueError("Reserved resource ids must be an iterable of strings")
         used = set(self._resources)
-        used.update(self._reservedIds)
+        used.update(self._reserved_ids)
         used.update(reserved)
         labels = self._currentLabels()
         original = source
@@ -225,7 +225,7 @@ class KnowledgeGraph:
         if canonical or associations is not None:
             experience._replaceTagAssociations(canonical)
         for association in canonical:
-            values = self._tagToExperiences.setdefault(association.tag.id, [])
+            values = self._tag_to_experiences.setdefault(association.tag.id, [])
             if experience not in values:
                 values.append(experience)
         return experience
@@ -237,7 +237,7 @@ class KnowledgeGraph:
         resource = self._resources.get(tag.id)
         if not isinstance(resource, Tag):
             raise KeyError(f"Unknown tag: {tag.name}")
-        return list(self._tagToExperiences.get(tag.id, []))
+        return list(self._tag_to_experiences.get(tag.id, []))
 
     def getExperience(self, expId: str) -> Experience:
         return self._requireExperience(expId)
@@ -307,7 +307,7 @@ class KnowledgeGraph:
         involved: list[Tag] = []
         seenInvolved: set[str] = set()
         for name in allNames:
-            tag = self._tagsByName.get(name)
+            tag = self._tags_by_name.get(name)
             if tag is None:
                 continue
             old = oldTags.get(tag.id)
@@ -337,11 +337,11 @@ class KnowledgeGraph:
 
         # Synchronize adjacency from the final association set in one pass.
         finalIds = {association.tag.id for association in associations}
-        for tagId, values in list(self._tagToExperiences.items()):
+        for tagId, values in list(self._tag_to_experiences.items()):
             if experience in values and tagId not in finalIds:
                 values.remove(experience)
         for association in associations:
-            values = self._tagToExperiences.setdefault(association.tag.id, [])
+            values = self._tag_to_experiences.setdefault(association.tag.id, [])
             if experience not in values:
                 values.append(experience)
         return involved
@@ -355,8 +355,8 @@ class KnowledgeGraph:
             raise ValueError("Factual experiences cannot be deleted")
         self._experiences.remove(experience)
         del self._resources[expId]
-        self._reservedIds.add(expId)
-        for values in self._tagToExperiences.values():
+        self._reserved_ids.add(expId)
+        for values in self._tag_to_experiences.values():
             if experience in values:
                 values.remove(experience)
         return experience
@@ -376,8 +376,8 @@ class KnowledgeGraph:
     def _addTag(self, tag: Tag) -> None:
         self._tags.append(tag)
         self._resources[tag.id] = tag
-        self._tagsByName[tag.name] = tag
-        self._tagToExperiences.setdefault(tag.id, [])
+        self._tags_by_name[tag.name] = tag
+        self._tag_to_experiences.setdefault(tag.id, [])
 
     def _currentLabels(self) -> set[str]:
         labels = {tag.name for tag in self._tags}
@@ -390,7 +390,7 @@ class KnowledgeGraph:
         if not isinstance(label, str):
             raise ValueError("Tag names and experience titles must be text")
         ids = set(self._resources)
-        ids.update(self._reservedIds)
+        ids.update(self._reserved_ids)
         ids.update(pendingIds)
         if label and label in ids:
             raise ValueError(f"A name/title must not equal a resource id: {label}")
@@ -450,14 +450,14 @@ class KnowledgeGraph:
             elif resource is not None:
                 raise ValueError(f"Resource id already exists: {tag.id}")
             else:
-                sameName = self._tagsByName.get(tag.name)
+                sameName = self._tags_by_name.get(tag.name)
                 if sameName is not None and sameName.id != tag.id:
                     raise ValueError(f"Tag name already exists: {tag.name}")
                 resolved = byId.get(tag.id)
                 if resolved is None:
                     resolved = byName.get(tag.name)
                 if resolved is None:
-                    if tag.id in self._reservedIds:
+                    if tag.id in self._reserved_ids:
                         raise ValueError(f"Resource id is reserved: {tag.id}")
                     pendingIds = {item.id for item in created} | {tag.id}
                     pendingNames = {item.name for item in created}

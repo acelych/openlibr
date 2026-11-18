@@ -124,17 +124,17 @@ class NativeHarness(Harness):
 
     def __init__(self, config, runtime) -> None:
         self._executable = sys.executable
-        self._pythonResourcePaths = None
+        self._python_resource_paths = None
         super().__init__(config, runtime)
         provider = config.provider_config.get(self.name)
         if provider is None:
             raise ValueError("Native harness requires a provider")
-        self._baseUrl = provider.gateway.rstrip("/")
-        self._endpoint = self._baseUrl + "/chat/completions"
-        self._apiKey = provider.api_key
-        self._requestTimeout = 60.0
-        self._allowedTools = ()
-        self._toolDefinitions = NativeTools.definitions(self._allowedTools)
+        self._base_url = provider.gateway.rstrip("/")
+        self._endpoint = self._base_url + "/chat/completions"
+        self._api_key = provider.api_key
+        self._request_timeout = 60.0
+        self._allowed_tools = ()
+        self._tool_definitions = NativeTools.definitions(self._allowed_tools)
 
     @staticmethod
     def _lexicalPath(value: object) -> Path:
@@ -248,8 +248,8 @@ class NativeHarness(Harness):
         return self._uniqueResources(candidates)
 
     def _pythonResources(self) -> tuple[Path, ...]:
-        if self._pythonResourcePaths is not None:
-            return self._pythonResourcePaths
+        if self._python_resource_paths is not None:
+            return self._python_resource_paths
         executable = self._lexicalPath(self._executable)
         candidates: list[Path] = [
             self.transportPath(), executable, executable.resolve(),
@@ -294,16 +294,16 @@ class NativeHarness(Harness):
         environment = scope.environment(self._environment())
         payload = {
             "operation": "models",
-            "url": self._baseUrl + "/models",
-            "apiKey": self._apiKey,
-            "requestTimeout": self._requestTimeout,
+            "url": self._base_url + "/models",
+            "apiKey": self._api_key,
+            "requestTimeout": self._request_timeout,
         }
         process = self.runner.run(
             [self._executable, "-I", str(self.transportPath())],
-            cwd=scope.workDirectory,
+            cwd=scope.work_directory,
             environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
-            timeout=self._requestTimeout,
+            timeout=self._request_timeout,
             cancellation=None,
             runEnvironment=scope,
             encodingErrors="strict",
@@ -313,7 +313,7 @@ class NativeHarness(Harness):
         if process.status == "timed_out":
             raise RuntimeError(
                 "Model listing request timed out after "
-                f"{self._requestTimeout:g} seconds"
+                f"{self._request_timeout:g} seconds"
             )
         if process.status == "failed":
             detail = self._workerDiagnostic(process.error)
@@ -404,18 +404,18 @@ class NativeHarness(Harness):
                 return
             calls = tuple(
                 ToolCall(call.id, call.name, call.arguments)
-                for call in reply.toolCalls
+                for call in reply.tool_calls
             )
             self.context.appendAssistant(reply.content, calls)
-            pending[:] = list(reply.toolCalls)
-            if not reply.toolCalls:
+            pending[:] = list(reply.tool_calls)
+            if not reply.tool_calls:
                 pending.clear()
                 self.complete(reply.content)
                 self.emit("text", reply.content)
                 return
             if reply.content:
                 self.emit("text", reply.content)
-            for call in reply.toolCalls:
+            for call in reply.tool_calls:
                 if self.cancellationRequested():
                     self.cancel()
                     return
@@ -440,9 +440,9 @@ class NativeHarness(Harness):
     def _messages(self) -> list[dict]:
         serialized = self.serializer.serialize(self.context)
         messages: list[dict] = []
-        if serialized.alwaysOnText:
+        if serialized.always_on_text:
             messages.append({
-                "role": "system", "content": serialized.alwaysOnText,
+                "role": "system", "content": serialized.always_on_text,
             })
         messages.extend(serialized.messages)
         return messages
@@ -456,19 +456,19 @@ class NativeHarness(Harness):
             "url": self._endpoint,
             "model": self._modelIdentifier(),
             "messages": messages,
-            "tools": self._toolDefinitions,
-            "apiKey": self._apiKey,
-            "requestTimeout": self._requestTimeout,
+            "tools": self._tool_definitions,
+            "apiKey": self._api_key,
+            "requestTimeout": self._request_timeout,
         }
         model = self._cfg.model()
         if model is not None and model.reasoning is not None:
             payload["reasoning_effort"] = model.reasoning
         process = self.runner.run(
             [self._executable, "-I", str(self.transportPath())],
-            cwd=scope.workDirectory,
+            cwd=scope.work_directory,
             environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
-            timeout=self._requestTimeout,
+            timeout=self._request_timeout,
             cancellation=self.cancellationRequested,
             runEnvironment=scope,
             encodingErrors="strict",
@@ -478,7 +478,7 @@ class NativeHarness(Harness):
         if process.status == "timed_out":
             raise RuntimeError(
                 "Model HTTP request timed out after "
-                f"{self._requestTimeout:g} seconds"
+                f"{self._request_timeout:g} seconds"
             )
         if process.status == "failed":
             detail = self._workerDiagnostic(process.error)
@@ -513,7 +513,7 @@ class NativeHarness(Harness):
     def _invokeTool(
         self, call: NativeProtocol.ToolRequest,
     ) -> "NativeHarness._ToolOutcome":
-        if call.name not in self._allowedTools:
+        if call.name not in self._allowed_tools:
             message = f"tool is not allowed: {call.name}"
             return self._ToolOutcome(
                 NativeTools.failureContent("error", message),
@@ -537,7 +537,7 @@ class NativeHarness(Harness):
         environment = scope.environment(self._environment(), self.runInputs)
         process = self.runner.run(
             values["argv"],
-            cwd=scope.workDirectory,
+            cwd=scope.work_directory,
             environment=environment,
             input=values["input"],
             timeout=None,

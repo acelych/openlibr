@@ -286,7 +286,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(tmp_path, m
 
     def captureMarker(self, checkpoint, **kwargs):
         if isinstance(checkpoint, dict) and (checkpoint.get("commit") or {}).get("committed") is True:
-            snapshot = RunLog.readSnapshot(self.stateFile)
+            snapshot = RunLog.readSnapshot(self.state_file)
             observedRetry["confirming"] = {
                 "status": snapshot["status"],
                 "phase": snapshot["current"]["processingStage"],

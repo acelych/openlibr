@@ -76,14 +76,14 @@ class OpenCodeHarness(Harness):
     def __init__(self, config, runtime) -> None:
         values = runtime.environment
         configFile = values.get("OPENCODE_CONFIG")
-        self._configFile = (
+        self._config_file = (
             None if not configFile
             else Path(configFile).expanduser().resolve()
         )
         self._executable = "opencode"
         self._permissions = None
         self._agent = "build"
-        self._promptMode = "append"
+        self._prompt_mode = "append"
         super().__init__(config, runtime)
 
     def requirements(self) -> EnvironmentRequirements:
@@ -95,7 +95,7 @@ class OpenCodeHarness(Harness):
         return EnvironmentRequirements(
             workDirectory=self._runtime.paths.workspace,
             executable="opencode",
-            readOnlyPaths=(self._configFile,) if self._configFile is not None else (),
+            readOnlyPaths=(self._config_file,) if self._config_file is not None else (),
             statePaths=state,
             environment=values,
         )
@@ -148,9 +148,9 @@ class OpenCodeHarness(Harness):
 
     def _listModels(self, scope) -> list[ModelSpec]:
         environment = scope.environment(self._environment())
-        environment["PWD"] = str(scope.workDirectory)
-        if self._configFile is not None:
-            environment["OPENCODE_CONFIG"] = str(self._configFile)
+        environment["PWD"] = str(scope.work_directory)
+        if self._config_file is not None:
+            environment["OPENCODE_CONFIG"] = str(self._config_file)
         model = self._cfg.model()
         if self._cfg.provider_config.providers and model is not None:
             overlay = json.loads(
@@ -164,7 +164,7 @@ class OpenCodeHarness(Harness):
             environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
         process = self.runner.run(
             [self._executable, "models"],
-            cwd=scope.workDirectory,
+            cwd=scope.work_directory,
             environment=environment,
             input="",
             timeout=10,
@@ -225,7 +225,7 @@ class OpenCodeHarness(Harness):
             )
         if (
             self._runtime.exec.mode == "sandbox" and model is None
-            and self._configFile is None
+            and self._config_file is None
         ):
             raise ValueError(
                 "Private OpenCode environments require an explicit model or "
@@ -239,8 +239,8 @@ class OpenCodeHarness(Harness):
             self._environment(), self.runInputs,
         )
         environment["PWD"] = str(workspace)
-        if self._configFile is not None:
-            environment["OPENCODE_CONFIG"] = str(self._configFile)
+        if self._config_file is not None:
+            environment["OPENCODE_CONFIG"] = str(self._config_file)
         if database is not None:
             environment["OPENCODE_DB"] = str(database)
         overlay = json.loads(environment.get("OPENCODE_CONFIG_CONTENT") or "{}")
@@ -250,12 +250,12 @@ class OpenCodeHarness(Harness):
             )
         self._applyProviderConfig(overlay, environment, model)
         serialized = self.serializer.serialize(context)
-        if self._promptMode == "append":
+        if self._prompt_mode == "append":
             alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(
                 "AGENTS.md",
             )
             alwaysOn = alwaysOn.expanduser().resolve()
-            self._writeText(alwaysOn, serialized.alwaysOnText)
+            self._writeText(alwaysOn, serialized.always_on_text)
             instructions = overlay.get("instructions", [])
             if not isinstance(instructions, list) or any(
                 not isinstance(item, str) for item in instructions
@@ -275,12 +275,12 @@ class OpenCodeHarness(Harness):
                 raise ValueError(
                     f"agents.{self._agent} must be a native config object"
                 )
-            agent.update({"mode": "primary", "system": serialized.alwaysOnText})
+            agent.update({"mode": "primary", "system": serialized.always_on_text})
         if self._permissions is not None:
             overlay["permission"] = self._permissions
         environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
         command = [self._executable, "run", "--format", "json"]
-        if self._promptMode == "replace":
+        if self._prompt_mode == "replace":
             command.extend(["--agent", self._agent])
         command.extend(["--dir", str(workspace)])
         if modelId is not None:

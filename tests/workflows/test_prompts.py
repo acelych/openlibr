@@ -336,7 +336,7 @@ def test_runner_context_fails_closed_on_inconsistent_permission(tmp_path):
     controller = WorkflowController(
         KnowledgeLibrary(tmp_path / "library"), WorkflowRequest("add", text="raw"),
     )
-    controller._derivedVisible = True
+    controller._derived_visible = True
     with pytest.raises(WorkflowError, match="inconsistent"):
         WorkflowRunner(controller)._validate(finishOnly=False)
 

@@ -42,9 +42,9 @@ def test_native_requires_and_reads_the_native_provider_entry(tmp_path):
     Harness.validate(config)
     native = NativeHarness(config, runtime)
 
-    assert native._baseUrl == "https://example.test/v1"
+    assert native._base_url == "https://example.test/v1"
     assert native._endpoint == "https://example.test/v1/chat/completions"
-    assert native._apiKey == "secret"
+    assert native._api_key == "secret"
 
 
 def test_native_rejects_a_non_native_model_provider():

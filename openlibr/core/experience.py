@@ -34,7 +34,7 @@ class Experience(ABC):
         self._title = title
         self._cue = cue
         self._conclusion = conclusion
-        self._tagAssociations = (
+        self._tag_associations = (
             list(tagAssociations) if tagAssociations is not None else []
         )
 
@@ -56,7 +56,7 @@ class Experience(ABC):
 
     @property
     def tagAssociations(self) -> list[TagAssociation]:
-        return list(self._tagAssociations)
+        return list(self._tag_associations)
 
     @property
     def editableFields(self) -> frozenset[str]:
@@ -94,10 +94,10 @@ class Experience(ABC):
         return lines
 
     def _associationLines(self) -> list[str]:
-        if not self._tagAssociations:
+        if not self._tag_associations:
             return ["tagAsso: []"]
         lines = ["tagAsso:"]
-        for association in self._tagAssociations:
+        for association in self._tag_associations:
             lines.append(
                 f"- {association.tag.name} (id: {association.tag.id}) "
                 f"({association.relation.value}): {association.reason}"
@@ -110,7 +110,7 @@ class Experience(ABC):
             self._replaceEditable(field, value)
 
     def _replaceTagAssociations(self, associations: list[TagAssociation]) -> None:
-        self._tagAssociations = list(associations)
+        self._tag_associations = list(associations)
 
     @abstractmethod
     def toText(self) -> str:

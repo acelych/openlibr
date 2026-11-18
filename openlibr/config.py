@@ -32,7 +32,7 @@ class Config:
         self, configFile: str | Path, values: dict, *,
         implementations: Mapping[str, type] | None = None,
     ) -> None:
-        self._configFile = Path(configFile).expanduser().resolve()
+        self._config_file = Path(configFile).expanduser().resolve()
         self._implementations = dict(
             HarnessProducts.mapping()
             if implementations is None else implementations
@@ -131,11 +131,11 @@ class Config:
 
     @property
     def configFile(self) -> Path:
-        return self._configFile
+        return self._config_file
 
     @property
     def configDirectory(self) -> Path:
-        return self._configFile.parent
+        return self._config_file.parent
 
     @property
     def implementations(self) -> dict[str, type]:

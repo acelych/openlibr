@@ -19,10 +19,10 @@ class NativeProtocol:
 
     class ModelReply:
         def __init__(
-            self, content: str, toolCalls: tuple["NativeProtocol.ToolRequest", ...],
+            self, content: str, tool_calls: tuple["NativeProtocol.ToolRequest", ...],
         ) -> None:
             self.content = content
-            self.toolCalls = toolCalls
+            self.tool_calls = tool_calls
 
     @staticmethod
     def _rejectConstant(value: str):

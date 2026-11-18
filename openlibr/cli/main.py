@@ -70,7 +70,7 @@ class _Parser(ArgumentParser):
         self, *args, command: str | None = None, epilogSource=None, **kwargs,
     ) -> None:
         self._command = command
-        self._epilogSource = epilogSource
+        self._epilog_source = epilogSource
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -88,7 +88,7 @@ class _Parser(ArgumentParser):
         if hasattr(self, "color"):
             self.color = False
         text = super().format_help()
-        source = self._epilogSource
+        source = self._epilog_source
         if source is not None:
             text += "\n" + source() + "\n"
         return text
@@ -262,14 +262,14 @@ class CliParser:
             )
 
         add = commands.choices["add"]
-        add._epilogSource = lambda: callerGuidance("add").strip()
+        add._epilog_source = lambda: callerGuidance("add").strip()
         add.formatter_class = RawDescriptionHelpFormatter
         add.add_argument("text", nargs="?", help="Text material to ingest")
         self._addMaterialArguments(add)
         add.add_argument("--merge", nargs="+", metavar="EXP-ID", help="Organize existing factual experiences instead of ingesting text")
 
         ask = commands.choices["ask"]
-        ask._epilogSource = lambda: callerGuidance("ask").strip()
+        ask._epilog_source = lambda: callerGuidance("ask").strip()
         ask.formatter_class = RawDescriptionHelpFormatter
         ask.add_argument("question")
         self._addMaterialArguments(ask)
@@ -422,10 +422,10 @@ class CliApplication:
         self.environment = dict(os.environ if environment is None else environment)
         self.parser = parser if parser is not None else CliParser()
         self.outlet = outlet if outlet is not None else TerminalOutlet()
-        self.clientFactory = clientFactory if clientFactory is not None else WorkflowClient
-        self.agentFactory = agentFactory if agentFactory is not None else createAgent
-        self.workflowFactory = workflowFactory if workflowFactory is not None else WorkflowInvocation
-        self.queryRunner = queryRunner if queryRunner is not None else runQuery
+        self.client_factory = clientFactory if clientFactory is not None else WorkflowClient
+        self.agent_factory = agentFactory if agentFactory is not None else createAgent
+        self.workflow_factory = workflowFactory if workflowFactory is not None else WorkflowInvocation
+        self.query_runner = queryRunner if queryRunner is not None else runQuery
 
     def run(self) -> int:
         try:
@@ -471,7 +471,7 @@ class CliApplication:
         if remaining and remaining[0] in _QUERY_COMMANDS:
             chain = self.parser.parseQueryChain(remaining)
             try:
-                return self.queryRunner(self.environment, chain)
+                return self.query_runner(self.environment, chain)
             except WorkflowClientError as error:
                 if error.command in (None, "workflow", "query"):
                     error.command = chain[0]["command"]
@@ -528,7 +528,7 @@ class CliApplication:
         )
 
     def _taskCommand(self, args: Namespace):
-        client = self.clientFactory(self.environment)
+        client = self.client_factory(self.environment)
         if args.get:
             try:
                 return client.taskGet()
@@ -556,7 +556,7 @@ class CliApplication:
         if operation == "merge" and args.materials:
             raise ValueError("merge does not accept material paths")
         request = mergeRequest(args.merge) if operation == "merge" else addRequest(args.text, args.materials)
-        invocation = self.workflowFactory(config, request).prepare()
+        invocation = self.workflow_factory(config, request).prepare()
         failure: _CliError | None = None
         with RunLog.open(
             config, operation, checkpointKey=invocation.requestKey,
@@ -578,7 +578,7 @@ class CliApplication:
 
     def _ask(self, args: Namespace, config: Config) -> WorkflowResult:
         request = askRequest(args.question, args.materials)
-        invocation = self.workflowFactory(config, request).prepare()
+        invocation = self.workflow_factory(config, request).prepare()
         failure: _CliError | None = None
         with RunLog.open(config, "ask") as run:
             result = invocation.bind(run).runAsk()
@@ -605,7 +605,7 @@ class CliApplication:
 
     def _chat(self, args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliError:
         return ChatInvocation(
-            args, config, run, agentFactory=self.agentFactory,
+            args, config, run, agentFactory=self.agent_factory,
         ).run()
 
 
@@ -726,7 +726,7 @@ class ChatInvocation:
         def __init__(self, context, message: str, invocationId: str) -> None:
             self.context = context
             self.message = message
-            self.invocationId = invocationId
+            self.invocation_id = invocationId
 
     def __init__(
         self, args: Namespace, config: Config, run: RunLog,
@@ -735,7 +735,7 @@ class ChatInvocation:
         self.args = args
         self.config = config
         self.log = run
-        self.agentFactory = agentFactory if agentFactory is not None else createAgent
+        self.agent_factory = agentFactory if agentFactory is not None else createAgent
         self.agent = None
 
     def run(self) -> AgentResult | _CliError:
@@ -745,13 +745,13 @@ class ChatInvocation:
         call = self._prepare()
         self.log.publish(
             "running", activity="chat", action="executing",
-            current={"invocationId": call.invocationId}, trigger="invocation_prepared",
+            current={"invocationId": call.invocation_id}, trigger="invocation_prepared",
         )
-        self.log.logger(__name__, invocationId=call.invocationId).info(
+        self.log.logger(__name__, invocationId=call.invocation_id).info(
             "Starting agent invocation", extra={"event": "invocation_started"})
         result = self.agent.run(call.context, call.message)
         self.log.publish("running", activity="chat", action="result_received", current={
-            "invocationId": call.invocationId, "runtimeStatus": result.status,
+            "invocationId": call.invocation_id, "runtimeStatus": result.status,
             "complete": result.complete,
         }, trigger="invocation_finished")
         return self._settle(result)
@@ -766,7 +766,7 @@ class ChatInvocation:
                 overrides[key] = json.loads(value)
             except json.JSONDecodeError:
                 overrides[key] = value
-        self.agent = self.agentFactory(
+        self.agent = self.agent_factory(
             self.config, projectDirectory=self.args.work_dir,
             overrides=overrides,
         )

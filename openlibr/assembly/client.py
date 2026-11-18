@@ -15,7 +15,7 @@ class ClientResources:
 
     def __init__(self) -> None:
         self._package = Path(__file__).resolve().parents[1]
-        self._agentPackage = Path(agentPackage.__file__).resolve().parent
+        self._agent_package = Path(agentPackage.__file__).resolve().parent
 
     def pythonPath(self) -> str:
         """Return the package parents needed to run ``python -m openlibr``."""
@@ -35,7 +35,7 @@ class ClientResources:
             Path(sys.base_prefix) / "lib",
             Path(sys.prefix) / "lib",
             self._package,
-            self._agentPackage,
+            self._agent_package,
             *self._dependencyPackages(),
         )
         paths: list[Path] = []

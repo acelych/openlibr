@@ -264,37 +264,37 @@ class WorkflowController:
         self._lock = RLock()
         self._task: WorkflowTask | None = None
         self._completed: dict[str, SubmissionResult] = {}
-        self._completedPayloads: dict[str, str] = {}
-        self._completedActions: dict[str, str] = {}
+        self._completed_payloads: dict[str, str] = {}
+        self._completed_actions: dict[str, str] = {}
         self._counter = 0
-        self._stateComplete = False
-        self._stateEndConfirmed = False
+        self._state_complete = False
+        self._state_end_confirmed = False
         self._finished = False
-        self._entryQueue: deque[str] = deque()
-        self._entryIds: list[str] = []
+        self._entry_queue: deque[str] = deque()
+        self._entry_ids: list[str] = []
         self._pending: deque[str] = deque()
-        self._pendingMembers: set[str] = set()
+        self._pending_members: set[str] = set()
         self._checked: set[str] = set()
         self._marked: list[str] = []
-        self._markedSet: set[str] = set()
-        self._markedReasons: dict[str, list[str]] = {}
-        self._affectedFacts: set[str] = set()
-        self._derivedScope: set[str] = set()
-        self._currentItem: str | None = None
-        self._derivedVisible = False
-        self._reservedResourceIds: list[str] = []
-        self._restoreKnowledge: dict | None = None
+        self._marked_set: set[str] = set()
+        self._marked_reasons: dict[str, list[str]] = {}
+        self._affected_facts: set[str] = set()
+        self._derived_scope: set[str] = set()
+        self._current_item: str | None = None
+        self._derived_visible = False
+        self._reserved_resource_ids: list[str] = []
+        self._restore_knowledge: dict | None = None
         self._answer: dict | None = None
         self._activity: str | None = None
         self._action: str | None = None
         self._persist = persist if persist is not None else (lambda checkpoint: None)
-        self._baseVersion = (
+        self._base_version = (
             library.version() if baseVersion is _UNSET else baseVersion
         )
-        self._knownKnowledge = library.contents()
-        self._baseKnowledge = deepcopy(self._knownKnowledge)
+        self._known_knowledge = library.contents()
+        self._base_knowledge = deepcopy(self._known_knowledge)
         identity = _RequestIdentity(request)
-        self._materialManifest = identity.manifest
+        self._material_manifest = identity.manifest
         self._key = identity.key
         if checkpointKey is not None and checkpointKey != self._key:
             raise WorkflowError(
@@ -316,11 +316,11 @@ class WorkflowController:
 
     @property
     def stateComplete(self) -> bool:
-        return self._stateComplete
+        return self._state_complete
 
     @property
     def stateEndConfirmed(self) -> bool:
-        return self._stateEndConfirmed
+        return self._state_end_confirmed
 
     @property
     def faulted(self) -> bool:
@@ -333,7 +333,7 @@ class WorkflowController:
 
     @property
     def derivedVisible(self) -> bool:
-        return self._derivedVisible
+        return self._derived_visible
 
     @property
     def answer(self) -> dict | None:
@@ -341,7 +341,7 @@ class WorkflowController:
 
     @property
     def baseVersion(self) -> str | None:
-        return self._baseVersion
+        return self._base_version
 
     @property
     def checkpointKey(self) -> str:
@@ -358,7 +358,7 @@ class WorkflowController:
     def _start(self) -> None:
         if self.request.operation == "ask":
             self._activity, self._action = ANSWER, "compose_answer"
-            self._derivedVisible = True
+            self._derived_visible = True
             self._task = self._newTask(
                 "compose_answer", None,
                 {"abstract": "Findings, applicability and gaps.", "reference": [
@@ -372,10 +372,10 @@ class WorkflowController:
                 experience = self.library.graph.getExperience(expId)
                 if not isinstance(experience, FactualExperience):
                     raise WorkflowError(f"merge target is not a factual experience: {expId}")
-                if expId in self._entryIds:
+                if expId in self._entry_ids:
                     continue
-                self._entryQueue.append(expId)
-                self._entryIds.append(expId)
+                self._entry_queue.append(expId)
+                self._entry_ids.append(expId)
             self._action = "tag_fact"
             self._setNextTagFact()
             return
@@ -408,25 +408,25 @@ class WorkflowController:
             "completed": {
                 taskId: result.toDict() for taskId, result in self._completed.items()
             },
-            "completedPayloads": dict(self._completedPayloads),
-            "completedActions": dict(self._completedActions),
+            "completedPayloads": dict(self._completed_payloads),
+            "completedActions": dict(self._completed_actions),
             "counter": self._counter,
-            "stateComplete": self._stateComplete,
-            "stateEndConfirmed": self._stateEndConfirmed,
+            "stateComplete": self._state_complete,
+            "stateEndConfirmed": self._state_end_confirmed,
             "finished": self._finished,
-            "entryQueue": list(self._entryQueue),
-            "entryIds": list(self._entryIds),
+            "entryQueue": list(self._entry_queue),
+            "entryIds": list(self._entry_ids),
             "pending": list(self._pending),
-            "pendingMembers": sorted(self._pendingMembers),
+            "pendingMembers": sorted(self._pending_members),
             "checked": sorted(self._checked),
             "marked": list(self._marked),
-            "markedSet": sorted(self._markedSet),
-            "markedReasons": {key: list(value) for key, value in self._markedReasons.items()},
-            "affectedFacts": sorted(self._affectedFacts),
-            "derivedScope": sorted(self._derivedScope),
+            "markedSet": sorted(self._marked_set),
+            "markedReasons": {key: list(value) for key, value in self._marked_reasons.items()},
+            "affectedFacts": sorted(self._affected_facts),
+            "derivedScope": sorted(self._derived_scope),
             "reservedResourceIds": sorted(self.library.graph.reservedResourceIds()),
-            "currentItem": self._currentItem,
-            "derivedVisible": self._derivedVisible,
+            "currentItem": self._current_item,
+            "derivedVisible": self._derived_visible,
             "answer": deepcopy(self._answer),
         }
 
@@ -498,7 +498,7 @@ class WorkflowController:
             for key, value in payloads.items()
         ):
             raise WorkflowError("Checkpoint canonical payloads are invalid")
-        self._completedPayloads = dict(payloads)
+        self._completed_payloads = dict(payloads)
         actions = state.get("completedActions", {})
         if not isinstance(actions, dict) or any(
             not isinstance(key, str) or not isinstance(value, str)
@@ -507,22 +507,22 @@ class WorkflowController:
             raise WorkflowError("Checkpoint completed actions are invalid")
         if set(actions) - set(restored):
             raise WorkflowError("Checkpoint completed actions reference unknown tasks")
-        self._completedActions = dict(actions)
+        self._completed_actions = dict(actions)
 
         counter = state.get("counter", 0)
         if type(counter) is not int or counter < 0:
             raise WorkflowError("Checkpoint counter must be a nonnegative integer")
         self._counter = counter
-        self._stateComplete = requireBool("stateComplete")
-        self._stateEndConfirmed = requireBool("stateEndConfirmed")
+        self._state_complete = requireBool("stateComplete")
+        self._state_end_confirmed = requireBool("stateEndConfirmed")
         self._finished = requireBool("finished")
-        self._entryQueue = deque(requireStrings("entryQueue"))
-        self._entryIds = requireStrings("entryIds")
+        self._entry_queue = deque(requireStrings("entryQueue"))
+        self._entry_ids = requireStrings("entryIds")
         self._pending = deque(requireStrings("pending"))
-        self._pendingMembers = set(requireStrings("pendingMembers"))
+        self._pending_members = set(requireStrings("pendingMembers"))
         self._checked = set(requireStrings("checked"))
         self._marked = requireStrings("marked")
-        self._markedSet = set(requireStrings("markedSet"))
+        self._marked_set = set(requireStrings("markedSet"))
         reasons = state.get("markedReasons", {})
         if not isinstance(reasons, dict) or any(
             not isinstance(key, str)
@@ -531,13 +531,13 @@ class WorkflowController:
             for key, value in reasons.items()
         ):
             raise WorkflowError("Checkpoint marked reasons are invalid")
-        self._markedReasons = {key: list(value) for key, value in reasons.items()}
-        self._affectedFacts = set(requireStrings("affectedFacts"))
-        self._derivedScope = set(requireStrings("derivedScope"))
-        self._reservedResourceIds = requireStrings("reservedResourceIds")
+        self._marked_reasons = {key: list(value) for key, value in reasons.items()}
+        self._affected_facts = set(requireStrings("affectedFacts"))
+        self._derived_scope = set(requireStrings("derivedScope"))
+        self._reserved_resource_ids = requireStrings("reservedResourceIds")
         self._applyReservations()
-        self._currentItem = optionalString("currentItem")
-        self._derivedVisible = requireBool("derivedVisible")
+        self._current_item = optionalString("currentItem")
+        self._derived_visible = requireBool("derivedVisible")
         self._answer = deepcopy(state.get("answer"))
         if self._answer is not None and not isinstance(self._answer, dict):
             raise WorkflowError("Checkpoint answer must be an object or null")
@@ -554,22 +554,22 @@ class WorkflowController:
         if self._task is not None:
             if self._task.activity != activity or self._task.action != action:
                 raise WorkflowError("Checkpoint task does not match activity/action")
-            if self._stateComplete or self._finished:
+            if self._state_complete or self._finished:
                 raise WorkflowError("Checkpoint completed state must not have a task")
-        elif not self._stateComplete and not self._finished:
+        elif not self._state_complete and not self._finished:
             raise WorkflowError("Checkpoint has no current task and no completion record")
-        if self._finished and not self._stateComplete:
+        if self._finished and not self._state_complete:
             raise WorkflowError("Checkpoint finished state must also be complete")
-        if self._stateEndConfirmed and not self._stateComplete:
+        if self._state_end_confirmed and not self._state_complete:
             raise WorkflowError("Checkpoint end confirmation requires state completion")
         if activity == QUESTION and self._task is not None:
-            if self._currentItem != self._task.itemId:
+            if self._current_item != self._task.itemId:
                 raise WorkflowError("Checkpoint current question item does not match task")
-        if self._derivedVisible != self.expectedDerivedVisible(activity, action):
+        if self._derived_visible != self.expectedDerivedVisible(activity, action):
             raise WorkflowError(
                 "Checkpoint derived visibility does not match activity/action"
             )
-        if self._markedSet != set(self._marked):
+        if self._marked_set != set(self._marked):
             raise WorkflowError("Checkpoint marked tags are inconsistent")
         self._validateFinishedState()
         self._validateScopes()
@@ -588,7 +588,7 @@ class WorkflowController:
                     )
             else:
                 raise WorkflowError("Checkpoint finished before its final state")
-        if self._activity == ANSWER and self._stateComplete:
+        if self._activity == ANSWER and self._state_complete:
             self._validateAnswer()
 
     def _validateAnswer(self) -> None:
@@ -606,7 +606,7 @@ class WorkflowController:
                 raise WorkflowError("Checkpoint answer reference is invalid")
 
     def _validateScopes(self) -> None:
-        entry = set(self._entryIds)
+        entry = set(self._entry_ids)
         checked = set(self._checked)
         if self._activity in {INITIALIZE, ANSWER}:
             expectedAffected = set()
@@ -614,19 +614,19 @@ class WorkflowController:
             expectedAffected = entry
         else:
             expectedAffected = entry | checked
-        if set(self._affectedFacts) != expectedAffected:
+        if set(self._affected_facts) != expectedAffected:
             raise WorkflowError("Checkpoint affected facts are inconsistent")
         if (
             self._activity in {INITIALIZE, QUESTION, ANSWER}
             or (self._activity == REORGANIZE and self._action == "reorganize_tags")
         ):
-            if self._derivedScope:
+            if self._derived_scope:
                 raise WorkflowError("Checkpoint derived scope is not open in this stage")
             return
-        snapshot = getattr(self, "_restoreKnowledge", None)
+        snapshot = getattr(self, "_restore_knowledge", None)
         if not isinstance(snapshot, dict):
             raise WorkflowError("Checkpoint derived scope cannot be verified")
-        base = self._baseKnowledge
+        base = self._base_knowledge
         if not isinstance(base, dict):
             raise WorkflowError("Checkpoint base knowledge is invalid")
         try:
@@ -656,12 +656,12 @@ class WorkflowController:
         }
         if not entry | checked <= currentKnown:
             raise WorkflowError("Checkpoint fact scope references unknown experiences")
-        if set(self._affectedFacts) - currentKnown:
+        if set(self._affected_facts) - currentKnown:
             raise WorkflowError("Checkpoint affected facts reference unknown experiences")
         payloadTags: dict[str, set[str]] = {}
         for taskId in self._completed:
-            action = self._completedActions.get(taskId)
-            payload = self._completedPayloads.get(taskId)
+            action = self._completed_actions.get(taskId)
+            payload = self._completed_payloads.get(taskId)
             if payload is None:
                 continue
             try:
@@ -686,7 +686,7 @@ class WorkflowController:
         allowedTagIds = {
             namesToIds[name] for name in self._marked if name in namesToIds
         }
-        for expId in self._affectedFacts:
+        for expId in self._affected_facts:
             allowedTagIds.update(baseAssociations.get(expId, set()))
             allowedTagIds.update(
                 namesToIds[name]
@@ -698,9 +698,9 @@ class WorkflowController:
             if baseAssociations.get(expId, set()) & allowedTagIds
         }
         allowed.update(currentDerived - baseDerived)
-        if not set(self._derivedScope) <= currentDerived:
+        if not set(self._derived_scope) <= currentDerived:
             raise WorkflowError("Checkpoint derived scope references unknown experiences")
-        if not set(self._derivedScope) <= allowed:
+        if not set(self._derived_scope) <= allowed:
             raise WorkflowError("Checkpoint derived scope exceeds the current round")
 
     @staticmethod
@@ -740,21 +740,21 @@ class WorkflowController:
     ) -> dict:
         if pending is _UNSET:
             pendingValue = None
-            pendingKnowledge = self._knownKnowledge
+            pendingKnowledge = self._known_knowledge
         else:
             pendingValue = deepcopy(pending)
             pendingKnowledge = (
                 pendingValue["beforeKnowledge"] if pendingValue is not None
-                else self._knownKnowledge
+                else self._known_knowledge
             )
         return {
             "schemaVersion": 1,
             "key": self._key,
             "libraryRoot": str(self.library.root),
             "request": self.request.toDict(),
-            "materialManifest": deepcopy(self._materialManifest),
-            "baseVersion": self._baseVersion,
-            "baseKnowledge": deepcopy(self._baseKnowledge),
+            "materialManifest": deepcopy(self._material_manifest),
+            "baseVersion": self._base_version,
+            "baseKnowledge": deepcopy(self._base_knowledge),
             "knowledge": deepcopy(
                 pendingKnowledge if knowledge is _UNSET else knowledge
             ),
@@ -780,7 +780,7 @@ class WorkflowController:
 
     def _applyReservations(self) -> None:
         self.library.graph.reserveResourceIds(
-            getattr(self, "_reservedResourceIds", ())
+            getattr(self, "_reserved_resource_ids", ())
         )
 
     def _reserveKnowledgeIds(self, snapshot) -> None:
@@ -797,7 +797,7 @@ class WorkflowController:
             )
 
     def _assertKnownKnowledge(self) -> None:
-        if self.library.contents() != self._knownKnowledge:
+        if self.library.contents() != self._known_knowledge:
             raise WorkflowError(
                 "Knowledge files changed outside this checkpoint; refusing to continue"
             )
@@ -866,12 +866,12 @@ class WorkflowController:
         controller.request = request
         controller._lock = RLock()
         controller._persist = persist if persist is not None else (lambda value: None)
-        controller._baseVersion = checkpoint.get("baseVersion")
-        controller._baseKnowledge = deepcopy(
+        controller._base_version = checkpoint.get("baseVersion")
+        controller._base_knowledge = deepcopy(
             checkpoint.get("baseKnowledge", expectedKnowledge)
         )
-        controller._knownKnowledge = deepcopy(expectedKnowledge)
-        controller._materialManifest = deepcopy(manifest)
+        controller._known_knowledge = deepcopy(expectedKnowledge)
+        controller._material_manifest = deepcopy(manifest)
         controller._key = currentKey
         controller._commit = deepcopy(checkpoint.get("commit"))
         controller._finalize = deepcopy(checkpoint.get("finalize"))
@@ -880,7 +880,7 @@ class WorkflowController:
         restoreKnowledge = expectedKnowledge
         if isinstance(pending, dict) and isinstance(pending.get("desiredKnowledge"), dict):
             restoreKnowledge = pending["desiredKnowledge"]
-        controller._restoreKnowledge = deepcopy(restoreKnowledge)
+        controller._restore_knowledge = deepcopy(restoreKnowledge)
         try:
             controller._restoreController(checkpoint.get("controller"))
         except (KeyError, TypeError, ValueError) as error:
@@ -896,12 +896,12 @@ class WorkflowController:
                 raise WorkflowError(
                     "Knowledge files changed outside the checkpoint; refusing to recover"
                 )
-            controller._knownKnowledge = deepcopy(expected)
+            controller._known_knowledge = deepcopy(expected)
         # The caller may have opened the library before acquiring its writer
         # lock; recovery must expose the current persisted graph.
         library.reload()
         controller._applyReservations()
-        controller._reserveKnowledgeIds(controller._baseKnowledge)
+        controller._reserveKnowledgeIds(controller._base_knowledge)
         controller._reserveKnowledgeIds(expectedKnowledge)
         for key in ("beforeKnowledge", "desiredKnowledge"):
             if isinstance(pending, dict):
@@ -928,7 +928,7 @@ class WorkflowController:
             self.library.install(desired)
             self.library.reload()
         self._restoreController(pending["desired"])
-        self._knownKnowledge = deepcopy(desired)
+        self._known_knowledge = deepcopy(desired)
         self._faulted = False
         self._persistCheckpoint(None)
 
@@ -940,9 +940,9 @@ class WorkflowController:
                 raise WorkflowError("Workflow is not finished")
             previous = self._finalize
             self._finalize = {
-                "baseVersion": self._baseVersion,
-                "baseKnowledge": deepcopy(self._baseKnowledge),
-                "snapshot": deepcopy(self._knownKnowledge),
+                "baseVersion": self._base_version,
+                "baseKnowledge": deepcopy(self._base_knowledge),
+                "snapshot": deepcopy(self._known_knowledge),
                 "reservedResourceIds": sorted(
                     self.library.graph.reservedResourceIds()
                 ),
@@ -985,7 +985,7 @@ class WorkflowController:
                 raise WorkflowError("Submission is not bound to a task; call task --get first")
             cached = self._completed.get(taskId)
             if cached is not None:
-                if self._completedPayloads.get(taskId) != canonical:
+                if self._completed_payloads.get(taskId) != canonical:
                     raise WorkflowError(
                         "The task was already completed with a different answer; "
                         "run task --get to bind the next task"
@@ -993,7 +993,7 @@ class WorkflowController:
                 return cached
             if self._finished:
                 raise WorkflowError("Workflow is already complete")
-            if self._stateComplete or self._task is None:
+            if self._state_complete or self._task is None:
                 raise WorkflowError("No current task; the state is complete")
             task = self._task
             if taskId != task.taskId:
@@ -1013,9 +1013,9 @@ class WorkflowController:
         except BaseException:
             try:
                 self.library.reload()
-                self._restoreKnowledge = deepcopy(beforeKnowledge)
+                self._restore_knowledge = deepcopy(beforeKnowledge)
                 self._restoreController(before["controller"])
-                self._knownKnowledge = deepcopy(beforeKnowledge)
+                self._known_knowledge = deepcopy(beforeKnowledge)
             except BaseException:
                 self._faulted = True
             raise
@@ -1053,9 +1053,9 @@ class WorkflowController:
         except BaseException:
             try:
                 self.library.reload()
-                self._restoreKnowledge = deepcopy(beforeKnowledge)
+                self._restore_knowledge = deepcopy(beforeKnowledge)
                 self._restoreController(before["controller"])
-                self._knownKnowledge = deepcopy(beforeKnowledge)
+                self._known_knowledge = deepcopy(beforeKnowledge)
             except BaseException:
                 self._faulted = True
             raise
@@ -1085,10 +1085,10 @@ class WorkflowController:
             self._faulted = True
             raise
         try:
-            self._knownKnowledge = deepcopy(desiredKnowledge)
+            self._known_knowledge = deepcopy(desiredKnowledge)
             self._completed[task.taskId] = result
-            self._completedPayloads[task.taskId] = canonical
-            self._completedActions[task.taskId] = task.action
+            self._completed_payloads[task.taskId] = canonical
+            self._completed_actions[task.taskId] = task.action
         except BaseException:
             self._faulted = True
             raise
@@ -1099,16 +1099,16 @@ class WorkflowController:
         with self._lock:
             self._ensureUsable()
             self._assertKnownKnowledge()
-            if not self._stateComplete:
+            if not self._state_complete:
                 raise WorkflowError("Current state has no completion record")
             if self._finished:
                 return
-            previous = self._stateEndConfirmed
-            self._stateEndConfirmed = True
+            previous = self._state_end_confirmed
+            self._state_end_confirmed = True
             try:
                 self._persistCheckpoint()
             except BaseException:
-                self._stateEndConfirmed = previous
+                self._state_end_confirmed = previous
                 raise
 
     def advanceState(self) -> bool:
@@ -1116,9 +1116,9 @@ class WorkflowController:
         with self._lock:
             self._ensureUsable()
             self._assertKnownKnowledge()
-            if not self._stateComplete:
+            if not self._state_complete:
                 raise WorkflowError("Current state has no completion record")
-            if not self._stateEndConfirmed:
+            if not self._state_end_confirmed:
                 raise WorkflowError(
                     "Current state completion is not confirmed by a normal Agent end"
                 )
@@ -1129,26 +1129,26 @@ class WorkflowController:
                 if self._activity == ANSWER:
                     self._finished = True
                     self._task = None
-                    self._stateEndConfirmed = False
+                    self._state_end_confirmed = False
                     self._persistCheckpoint()
                     return False
                 index = _ACTIVITY_ORDER.index(self._activity)
                 if index + 1 >= len(_ACTIVITY_ORDER):
                     self._finished = True
                     self._task = None
-                    self._stateEndConfirmed = False
+                    self._state_end_confirmed = False
                     self._persistCheckpoint()
                     return False
                 self._activity = _ACTIVITY_ORDER[index + 1]
-                self._stateComplete = False
-                self._stateEndConfirmed = False
+                self._state_complete = False
+                self._state_end_confirmed = False
                 if self._activity == QUESTION:
                     self._beginQuestion()
                 elif self._activity == REORGANIZE:
                     self._action = "reorganize_tags"
-                    self._derivedVisible = False
-                    self._affectedFacts = set(self._checked) | set(self._entryIds)
-                    self._derivedScope = set()
+                    self._derived_visible = False
+                    self._affected_facts = set(self._checked) | set(self._entry_ids)
+                    self._derived_scope = set()
                     self._task = self._newTask(
                         "reorganize_tags", None,
                         {"changes": [{"expId": "factual-example", "detach": [],
@@ -1159,7 +1159,7 @@ class WorkflowController:
                     )
                 elif self._activity == RETAG:
                     self._action = "tag_derived"
-                    self._derivedVisible = True
+                    self._derived_visible = True
                     self._task = self._newTask(
                         "tag_derived", None,
                         {"changes": [{"expId": "derived-example", "detach": [], "connect": [], "revise": []}]},
@@ -1167,7 +1167,7 @@ class WorkflowController:
                     )
                 elif self._activity == EDIT_FACTS:
                     self._action = "edit_description"
-                    self._derivedVisible = True
+                    self._derived_visible = True
                     self._task = self._newTask(
                         "edit_description", None,
                         {"changes": [{"expId": "factual-example", "patch": {"title": "Updated title"}}]},
@@ -1177,7 +1177,7 @@ class WorkflowController:
                 return True
             except BaseException:
                 try:
-                    self._restoreKnowledge = deepcopy(self._knownKnowledge)
+                    self._restore_knowledge = deepcopy(self._known_knowledge)
                     self._restoreController(before["controller"])
                 except BaseException:
                     self._faulted = True
@@ -1253,8 +1253,8 @@ class WorkflowController:
                 created.append(experience.id)
 
         self._mutate(apply)
-        self._entryQueue.extend(created)
-        self._entryIds.extend(created)
+        self._entry_queue.extend(created)
+        self._entry_ids.extend(created)
         self._action = "tag_fact"
         self._setNextTagFact()
         return SubmissionResult(
@@ -1292,28 +1292,28 @@ class WorkflowController:
                 summary = f"已确认 {label} 暂无暂定标签。"
         self._setNextTagFact()
         if self._task is None:
-            self._stateComplete = True
+            self._state_complete = True
             return SubmissionResult(summary, stateComplete=True)
         return SubmissionResult(summary, nextTask=self._task)
 
     def _beginQuestion(self) -> None:
         self._action = "judge_current"
-        entries = list(self._entryIds)
+        entries = list(self._entry_ids)
         if not entries:
-            self._stateComplete = True
+            self._state_complete = True
             self._task = None
             return
-        self._currentItem = entries[0]
+        self._current_item = entries[0]
         self._pending = deque(entries[1:])
-        self._pendingMembers = set(entries[1:])
+        self._pending_members = set(entries[1:])
         self._checked = set()
         self._marked = []
-        self._markedSet = set()
-        self._markedReasons = {}
-        self._affectedFacts = set(entries)
-        self._derivedScope = set()
+        self._marked_set = set()
+        self._marked_reasons = {}
+        self._affected_facts = set(entries)
+        self._derived_scope = set()
         self._task = self._newTask(
-            "judge_current", self._currentItem,
+            "judge_current", self._current_item,
             {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
         )
 
@@ -1341,11 +1341,11 @@ class WorkflowController:
         for tag, reason in parsed:
             if tag not in submittedTags:
                 submittedTags.append(tag)
-            self._markedReasons.setdefault(tag, []).append(reason)
-            if tag in self._markedSet:
+            self._marked_reasons.setdefault(tag, []).append(reason)
+            if tag in self._marked_set:
                 continue
             self._marked.append(tag)
-            self._markedSet.add(tag)
+            self._marked_set.add(tag)
             canonical = self.library.graph.findTag(tag)
             related = (
                 self.library.graph.findExperiences(canonical)
@@ -1362,10 +1362,10 @@ class WorkflowController:
                 if not applicable:
                     continue
                 expId = experience.id
-                if expId in self._checked or expId in self._pendingMembers:
+                if expId in self._checked or expId in self._pending_members:
                     continue
                 self._pending.append(expId)
-                self._pendingMembers.add(expId)
+                self._pending_members.add(expId)
                 added += 1
         label = self._experienceLabel(current)
         if submittedTags:
@@ -1377,8 +1377,8 @@ class WorkflowController:
             summary = f"已检查 {label}，未标记问题标签；新增待查 {added} 条事实"
         if self._pending:
             nextId = self._pending.popleft()
-            self._pendingMembers.discard(nextId)
-            self._currentItem = nextId
+            self._pending_members.discard(nextId)
+            self._current_item = nextId
             self._task = self._newTask(
                 "judge_current", nextId,
                 {"questionTags": [{"tag": "packing", "reason": "The fact involves packing conditions."}]},
@@ -1387,7 +1387,7 @@ class WorkflowController:
                 f"{summary}。",
                 nextTask=self._task,
             )
-        self._stateComplete = True
+        self._state_complete = True
         self._task = None
         return SubmissionResult(
             f"{summary}，待查队列已清空。", stateComplete=True,
@@ -1415,7 +1415,7 @@ class WorkflowController:
         scopeTags = self._scopeTagNames()
         changedIds = (
             self._applyChanges(
-                changes, FactualExperience, allowedIds=self._affectedFacts
+                changes, FactualExperience, allowedIds=self._affected_facts
             )
             if changes else []
         )
@@ -1427,8 +1427,8 @@ class WorkflowController:
         else:
             summary = "已确认标签组织保持不变，无需重组。"
         scopeTags |= self._scopeTagNames()
-        self._derivedScope = self._collectRelatedDerived(scopeTags)
-        self._derivedVisible = True
+        self._derived_scope = self._collectRelatedDerived(scopeTags)
+        self._derived_visible = True
         self._action = "edit_derived"
         self._task = self._newTask(
             "edit_derived", None,
@@ -1459,7 +1459,7 @@ class WorkflowController:
             experience = graph.getExperience(expId)
             if not isinstance(experience, DerivedExperience):
                 raise ValueError("delete 只能删除派生经验")
-            if expId not in self._derivedScope:
+            if expId not in self._derived_scope:
                 raise ValueError(f"派生维护范围外: {expId}")
             if expId in deletedSet:
                 raise ValueError(f"delete 重复经验 id: {expId}")
@@ -1477,7 +1477,7 @@ class WorkflowController:
             experience = graph.getExperience(expId)
             if not isinstance(experience, DerivedExperience):
                 raise ValueError("update 只能修改派生经验")
-            if expId not in self._derivedScope:
+            if expId not in self._derived_scope:
                 raise ValueError(f"派生维护范围外: {expId}")
             patch = item["patch"]
             if not isinstance(patch, dict):
@@ -1539,8 +1539,8 @@ class WorkflowController:
                 createdIds.append(experience.id)
 
         self._mutate(apply)
-        self._derivedScope.difference_update(deletedSet)
-        self._derivedScope.update(createdIds)
+        self._derived_scope.difference_update(deletedSet)
+        self._derived_scope.update(createdIds)
         updatedIds = [
             expId for expId in updateOrder
             if any(
@@ -1565,7 +1565,7 @@ class WorkflowController:
                 f"{'、'.join(deletedLabels[expId] for expId in deletedIds)}"
             )
         summary = "；".join(parts) + "。" if parts else "未修改派生经验。"
-        self._stateComplete = True
+        self._state_complete = True
         self._task = None
         return SubmissionResult(summary, stateComplete=True)
 
@@ -1573,10 +1573,10 @@ class WorkflowController:
         if set(payload) != {"changes"} or not isinstance(payload["changes"], list):
             raise ValueError("提交必须是只含 changes 数组的对象")
         if expectedType is DerivedExperience:
-            allowed = self._derivedScope
+            allowed = self._derived_scope
             noun = "派生"
         else:
-            allowed = self._affectedFacts
+            allowed = self._affected_facts
             noun = "事实"
         changedIds = self._applyChanges(
             payload["changes"], expectedType, allowedIds=allowed
@@ -1589,7 +1589,7 @@ class WorkflowController:
         else:
             summary = f"未修改{noun}标签关联。"
         if complete:
-            self._stateComplete = True
+            self._state_complete = True
             self._task = None
             return SubmissionResult(summary, stateComplete=True)
         self._action = phase or "tag_facts"
@@ -1614,7 +1614,7 @@ class WorkflowController:
             experience = graph.getExperience(expId)
             if not isinstance(experience, FactualExperience):
                 raise ValueError("edit_description 只能修改事实经验")
-            if expId not in self._affectedFacts:
+            if expId not in self._affected_facts:
                 raise ValueError(f"事实描述维护范围外: {expId}")
             patch = item["patch"]
             if not isinstance(patch, dict):
@@ -1653,7 +1653,7 @@ class WorkflowController:
             )
         else:
             summary = "未修改事实描述。"
-        self._stateComplete = True
+        self._state_complete = True
         self._task = None
         return SubmissionResult(summary, stateComplete=True)
 
@@ -1677,14 +1677,14 @@ class WorkflowController:
                 experience = graph.getExperience(item["id"])
             except KeyError:
                 raise ValueError(f"引用经验不存在: {item['id']}") from None
-            if isinstance(experience, DerivedExperience) and not self._derivedVisible:
+            if isinstance(experience, DerivedExperience) and not self._derived_visible:
                 raise ValueError(f"引用经验不存在: {item['id']}")
             if item["title"] != experience.title or item["cue"] != experience.cue:
                 raise ValueError(f"引用条目与当前经验不一致: {item['id']}")
             parsed.append({"id": experience.id, "title": experience.title, "cue": experience.cue})
         self._answer = {"abstract": abstract, "reference": parsed}
         self._activity, self._action = ANSWER, "compose_answer"
-        self._stateComplete = True
+        self._state_complete = True
         self._task = None
         return SubmissionResult(
             f"已形成回答，引用 {len(parsed)} 条经验。", stateComplete=True,
@@ -1919,9 +1919,9 @@ class WorkflowController:
     def _experienceVisible(self, experience) -> bool:
         if not isinstance(experience, DerivedExperience):
             return True
-        if not self._derivedVisible:
+        if not self._derived_visible:
             return False
-        if self._activity == REORGANIZE and experience.id not in self._derivedScope:
+        if self._activity == REORGANIZE and experience.id not in self._derived_scope:
             return False
         return True
 
@@ -1937,10 +1937,10 @@ class WorkflowController:
         return expId
 
     def _setNextTagFact(self) -> None:
-        if not self._entryQueue:
+        if not self._entry_queue:
             self._task = None
             return
-        expId = self._entryQueue.popleft()
+        expId = self._entry_queue.popleft()
         self._task = self._newTask(
             "tag_fact", expId,
             {"expId": expId, "connect": [
@@ -2019,7 +2019,7 @@ class WorkflowController:
 
     def _scopeTagNames(self) -> set[str]:
         names = set(self._marked)
-        for expId in self._affectedFacts:
+        for expId in self._affected_facts:
             try:
                 experience = self.library.graph.getExperience(expId)
             except KeyError:
@@ -2071,12 +2071,12 @@ class WorkflowController:
         """Require an active task's frozen instruction to match current resources."""
         if not isinstance(task, WorkflowTask):
             raise WorkflowError("Active task prompt validation requires a WorkflowTask")
-        self.validateStagePermissions(task.activity, task.action, self._derivedVisible)
+        self.validateStagePermissions(task.activity, task.action, self._derived_visible)
         from ..prompts import PromptError, taskInstruction
 
         try:
             instruction = taskInstruction(
-                task.activity, task.action, self._derivedVisible,
+                task.activity, task.action, self._derived_visible,
             )
         except PromptError as error:
             raise WorkflowError(f"Prompt composition failed: {error}") from error
@@ -2087,7 +2087,7 @@ class WorkflowController:
             )
 
     def _permissionDetail(self, action: str, itemId: str | None) -> str:
-        readAccess = "allowed" if self._derivedVisible else "denied"
+        readAccess = "allowed" if self._derived_visible else "denied"
         item = itemId if itemId is not None else "(none)"
         return (
             f"Stage permissions: activity={self._activity}, action={action}, "
@@ -2099,15 +2099,15 @@ class WorkflowController:
         if self._marked:
             parts = []
             for tag in self._marked:
-                reasons = self._markedReasons.get(tag, [])
+                reasons = self._marked_reasons.get(tag, [])
                 parts.append(f"{tag} ({'; '.join(reasons)})" if reasons else tag)
             lines.append("Marked tags: " + ", ".join(parts))
         if self._checked:
             lines.append("Checked facts: " + ", ".join(sorted(self._checked)))
-        if self._affectedFacts:
-            lines.append("Affected facts: " + ", ".join(sorted(self._affectedFacts)))
+        if self._affected_facts:
+            lines.append("Affected facts: " + ", ".join(sorted(self._affected_facts)))
         if derived:
-            pending = ", ".join(sorted(self._derivedScope)) if self._derivedScope else "(none)"
+            pending = ", ".join(sorted(self._derived_scope)) if self._derived_scope else "(none)"
             lines.append("Affected derived: " + pending)
         return tuple(lines)
 
@@ -2117,10 +2117,10 @@ class WorkflowController:
     ) -> WorkflowTask:
         from ..prompts import PromptError, taskInstruction
 
-        self.validateStagePermissions(self._activity, action, self._derivedVisible)
+        self.validateStagePermissions(self._activity, action, self._derived_visible)
         try:
             instruction = taskInstruction(
-                self._activity, action, self._derivedVisible,
+                self._activity, action, self._derived_visible,
             )
         except PromptError as error:
             raise WorkflowError(f"Prompt composition failed: {error}") from error

@@ -10,9 +10,9 @@ class ContextSerializer:
 
     class Serialized:
         def __init__(
-            self, alwaysOnText: str, messages: list[dict], message: str,
+            self, always_on_text: str, messages: list[dict], message: str,
         ) -> None:
-            self.alwaysOnText = alwaysOnText
+            self.always_on_text = always_on_text
             self.messages = messages
             self.message = message
 
@@ -49,7 +49,7 @@ class ContextSerializer:
             for entry in alwaysOn
             if entry.section in {"alwaysOn", "eachTurn"}
         ]
-        alwaysOnText = "\n".join(value for value in sections if value)
+        always_on_text = "\n".join(value for value in sections if value)
         messages: list[dict] = []
         lastText = ""
         lastUser = ""
@@ -78,7 +78,7 @@ class ContextSerializer:
             if entry.role == "tool":
                 message["tool_call_id"] = entry.toolCallId
             messages.append(message)
-        return self.Serialized(alwaysOnText, messages, lastUser or lastText)
+        return self.Serialized(always_on_text, messages, lastUser or lastText)
 
     def countTokens(self, context: AgentContext, unit: str):
         return None

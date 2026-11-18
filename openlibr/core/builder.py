@@ -88,15 +88,15 @@ class ExperienceBuilder(ABC):
 class GraphExperienceBuilder(ExperienceBuilder):
     """Implements the factory interface and references exactly one target graph."""
 
-    _targetGraph: "KnowledgeGraph"
+    _target_graph: "KnowledgeGraph"
 
     def __init__(self, targetGraph: "KnowledgeGraph") -> None:
-        self._targetGraph = targetGraph
+        self._target_graph = targetGraph
 
     def createFactual(
         self, id: str | None, facts: JsonObject, desc: JsonObject
     ) -> FactualExperience:
-        graph = self._targetGraph
+        graph = self._target_graph
         parsedFacts = parseFacts(facts)
         values = _editable(desc)
         if id is None:
@@ -122,7 +122,7 @@ class GraphExperienceBuilder(ExperienceBuilder):
     def createDerived(
         self, id: str | None, content: JsonObject
     ) -> DerivedExperience:
-        graph = self._targetGraph
+        graph = self._target_graph
         if not isinstance(content, dict):
             raise ValueError("Derived content must be a JSON object")
         values = _editable(content, allowDesc=True)

@@ -168,7 +168,7 @@ pathlib.Path({str(output / "result.txt")!r}).write_text("written")
 print(json.dumps(result))
 '''
         execution = ProcessRunner().run(
-            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            [sys.executable, "-c", code], cwd=scope.work_directory,
             environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
         )
         assert execution.status == "exited" and execution.returncode == 0, execution.stderr
@@ -188,7 +188,7 @@ def test_environment_is_allowlisted_and_home_is_per_run(tmp_path, monkeypatch):
             homes.append(scope.home)
             execution = ProcessRunner().run(
                 [sys.executable, "-c", 'import os,json; print(json.dumps({"secret":os.getenv("HOST_VALUE_MUST_NOT_LEAK"),"explicit":os.getenv("EXPLICIT"),"home":os.getenv("HOME")}))'],
-                cwd=scope.workDirectory, environment=scope.environment({"EXPLICIT": "configured"}),
+                cwd=scope.work_directory, environment=scope.environment({"EXPLICIT": "configured"}),
                 input="", timeout=10, runEnvironment=scope,
             )
             assert execution.status == "exited" and execution.returncode == 0, execution.stderr
@@ -232,7 +232,7 @@ def test_host_inherit_home_uses_ambient_home_and_keeps_scoped_temp(
         assert values["TMPDIR"] == str(scope.tmp)
         assert values["TMP"] == str(scope.tmp)
         assert values["TEMP"] == str(scope.tmp)
-        assert values["PWD"] == str(scope.workDirectory)
+        assert values["PWD"] == str(scope.work_directory)
         execution = ProcessRunner().run(
             [
                 sys.executable, "-c",
@@ -240,7 +240,7 @@ def test_host_inherit_home_uses_ambient_home_and_keeps_scoped_temp(
                 '"home":os.environ.get("HOME"),'
                 '"pathHome":str(pathlib.Path.home())}))',
             ],
-            cwd=scope.workDirectory, environment=scope.environment(),
+            cwd=scope.work_directory, environment=scope.environment(),
             input="", timeout=10, runEnvironment=scope,
         )
         assert execution.status == "exited" and execution.returncode == 0, (
@@ -298,7 +298,7 @@ def test_retained_failure_diagnostics_do_not_export_private_home(tmp_path):
     manager = ExecutionEnvironment(config(tmp_path, mode="host", retain_on_failure=True))
     with manager.open() as scope:
         (scope.home / "credential.txt").write_text("must not be retained")
-        (scope.contextDirectory / "AGENTS.md").write_text("context")
+        (scope.context_directory / "AGENTS.md").write_text("context")
         retained = scope.finish({}, success=False)["runEnvironment"]
     assert (retained / "context" / "AGENTS.md").read_text() == "context"
     assert not (retained / "home").exists()
@@ -312,7 +312,7 @@ def test_explicit_resource_projection_does_not_copy_or_delete_source(tmp_path):
     with manager.open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", 'import os,pathlib; print((pathlib.Path(os.environ["HOME"])/"auth.txt").read_text())'],
-            cwd=scope.workDirectory, environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
+            cwd=scope.work_directory, environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
         )
         assert execution.status == "exited" and execution.returncode == 0, execution.stderr
         assert execution.stdout.strip() == "fixture credential"
@@ -356,7 +356,7 @@ def test_protected_state_parent_supports_single_sqlite_database_and_wal(tmp_path
     with manager().open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", write, str(scope.statePath("database"))],
-            cwd=scope.workDirectory, environment=scope.environment(),
+            cwd=scope.work_directory, environment=scope.environment(),
             input="", timeout=10, runEnvironment=scope,
         )
     assert execution.status == "exited" and execution.returncode == 0, execution.stderr
@@ -373,7 +373,7 @@ def test_protected_state_parent_supports_single_sqlite_database_and_wal(tmp_path
     with manager().open() as scope:
         execution = ProcessRunner().run(
             [sys.executable, "-c", read, str(scope.statePath("database"))],
-            cwd=scope.workDirectory, environment=scope.environment(),
+            cwd=scope.work_directory, environment=scope.environment(),
             input="", timeout=10, runEnvironment=scope,
         )
     assert execution.status == "exited" and execution.returncode == 0, execution.stderr
@@ -444,7 +444,7 @@ print(json.dumps({{"native": native.read_text(), "sibling": sibling.exists()}}))
 '''
     with manager.open() as scope:
         execution = ProcessRunner().run(
-            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            [sys.executable, "-c", code], cwd=scope.work_directory,
             environment=scope.environment(), input="", timeout=10,
             runEnvironment=scope,
         )
@@ -533,7 +533,7 @@ def test_real_sandbox_runs_symlinked_interpreter_at_declared_path(tmp_path):
         pytest.skip(str(error))
     with manager.open() as scope:
         execution = ProcessRunner().run(
-            [str(link), "-c", "print('symlink-ok')"], cwd=scope.workDirectory,
+            [str(link), "-c", "print('symlink-ok')"], cwd=scope.work_directory,
             environment=scope.environment(), input="", timeout=10,
             runEnvironment=scope,
         )
@@ -747,7 +747,7 @@ print(json.dumps({{"libraryExists": library.exists(), "contents": contents,
 '''
     with manager.open() as scope:
         execution = ProcessRunner().run(
-            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            [sys.executable, "-c", code], cwd=scope.work_directory,
             environment=scope.environment(), input="", timeout=10, runEnvironment=scope,
         )
     assert execution.status == "exited" and execution.returncode == 0, execution.stderr
@@ -834,7 +834,7 @@ print(json.dumps({{name: pathlib.Path(path).exists() for name, path in paths.ite
 '''
     with manager.open() as scope:
         execution = ProcessRunner().run(
-            [sys.executable, "-c", code], cwd=scope.workDirectory,
+            [sys.executable, "-c", code], cwd=scope.work_directory,
             environment=scope.environment(), input="", timeout=10,
             runEnvironment=scope,
         )

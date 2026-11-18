@@ -16,11 +16,23 @@ from .environment import RunEnvironment
 
 @dataclass(frozen=True)
 class ProcessExecution:
+    """One bounded child-process result owned by the exec layer."""
+
     status: str
     returncode: int | None
     stdout: str = ""
     stderr: str = ""
     error: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"exited", "timed_out", "cancelled", "failed"}:
+            raise ValueError(f"Unknown process execution status: {self.status}")
+        if self.returncode is not None and type(self.returncode) is not int:
+            raise TypeError("Process returncode must be an integer or None")
+        if not isinstance(self.stdout, str) or not isinstance(self.stderr, str):
+            raise TypeError("Process output must be text")
+        if self.error is not None and not isinstance(self.error, str):
+            raise TypeError("Process error must be text or None")
 
 
 class ProcessRunner:

@@ -720,8 +720,8 @@ classDiagram
             +root : Path
             +home : Path
             +tmp : Path
-            +contextDirectory : Path
-            +workDirectory : Path
+            +context_directory : Path
+            +work_directory : Path
             +environment(overrides) Mapping
             +statePath(name) Optional~Path~
             +contextPath(filename) Path
@@ -819,7 +819,7 @@ classDiagram
 | `prepare(builder, *, paths=None, configDirectory=None, settings=None) -> AgentConfig` | 可选的产品配置准备 helper；在 Builder 副本上工作，不修改原 builder，返回冻结快照；使用 builder 的 `AgentRuntime.environment`，具体安装来源由内部 `_configure` 解释；只补缺失配置，不执行安装静态校验，也不是 Agent 构造路径；OpenLibr pipeline／LibView 生产路径不调用，只读取已保存 Agent 配置；不承诺 exec 或模型就绪；丢弃返回值后以不同参数再次调用不承诺相同结果 |
 | `validate(cfg)` | 基类不可覆写的生命周期入口；内部按 `cfg.harness.impl` 依次调用 Provider 契约（`providerRequired`／`providerId`）与 `_validateFixedConfig`。Provider 契约统一要求 `providerRequired=True` 时存在 provider 配置，`providerId` 固定时 `provider_config` 中有同名条目；第三方 adapter 只声明字段。`AgentConfigBuilder.build()` 与 Harness 构造自动调用同一入口，LibView 静态管理也消费该入口，不能请求模型。 |
 | `_configure(...)`、`_validateFixedConfig(cfg)`、`requirements()` | `_configure`／`_validateFixedConfig` 是受保护的子类扩展 hook：`_configure` 解释产品安装来源，`_validateFixedConfig` 核实模型／provider 一致性、transport 等产品专属跨固定字段规则；`providerRequired`／`providerId` 由基类 `validate` 统一落实，第三 adapter 只需声明元数据。公开 `requirements()` 默认返回 `EnvironmentRequirements(workDirectory=self.runtime.paths.workspace)`，产品可覆盖 executable、readOnlyPaths、statePaths 与 environment。`validate` 先执行 Provider 契约再调用 `_validateFixedConfig`；第三 adapter 按这些 hook 接入，不需要读源码 |
-| `cfg`、`runtime`、`runEnvironment`、`runInputs`、`runner`、`serializer` | adapter 可读的公开属性：`cfg` 与 `runtime` 始终可用；`runEnvironment` 只在 `execute()` 或 `modelEnvironment()` 作用域内可用；`runInputs` 是本次 run 的显式环境；`runner` 与 `serializer` 由基类持有。adapter 不读取 `_runLock`／`_execution`。 |
+| `cfg`、`runtime`、`runEnvironment`、`runInputs`、`runner`、`serializer` | adapter 可读的公开属性：`cfg` 与 `runtime` 始终可用；`runEnvironment` 只在 `execute()` 或 `modelEnvironment()` 作用域内可用；`runInputs` 是本次 run 的显式环境；`runner` 与 `serializer` 由基类持有。adapter 不读取 `_run_lock`／`_execution`。 |
 | `modelEnvironment() -> RunEnvironment` | 公开上下文管理器；申请与 run 相同的单执行槽并打开本次 `RunEnvironment`，供 `listModels()` 在模型发现时复用同一环境、工作区和锁，不向 adapter 暴露私有锁或执行绑定。 |
 | `parseModel(value) -> ModelSpec` | 把下游模型选择解析为该产品的 provider／name；未覆盖时使用 `provider/name` 或 `name` 按实现名归属 |
 | `modelSelector(model) -> str` | 返回下游配置保存的稳定选择器；默认 `provider/name`，产品按自身身份覆盖。Native 返回裸 model name，与 `parseModel` 往返一致 |
@@ -962,7 +962,7 @@ NativeHarness 只提供 `run_command`：
 
 - `allowedTools` 默认空；没有授权时请求中不发送工具定义，模型即使请求也不会执行。
 - 工具参数只接受 `argv`（非空数组，`argv[0]` 非空，后续字符串可为空，所有项不含 NUL）和 `input`（字符串）；不接受 cwd、环境或其他字段。
-- 执行固定使用本次 `RunEnvironment.workDirectory`、已校验的 `argv` 和 `input`，复用 `ProcessRunner` 且 `timeout=None`；不经过 shell，不允许工具自行扩大资源或网络范围。
+- 执行固定使用本次 `RunEnvironment.work_directory`、已校验的 `argv` 和 `input`，复用 `ProcessRunner` 且 `timeout=None`；不经过 shell，不允许工具自行扩大资源或网络范围。
 - 未授权、未知或参数无效的调用作为工具反馈返回，不启动进程；非零退出是正常工具结果，只有进程基础设施失败或取消才停止当前运行。
 - 工具反馈进入模型历史，只有显式允许的工具才出现在请求定义中。OpenCode 的工具协议由原生产品定义，Native 的工具协议由 NativeHarness 定义。
 
@@ -973,13 +973,13 @@ Native 的模型响应、工具请求、工具结果和 HTTP 请求数据仅在�
 | 类型 | 字段／操作 |
 | --- | --- |
 | AgentRuntime.exec（EnvironmentPolicy 值分组） | mode、backend_executable、temp_root、artifact_directory、workspace_access、inherit_environment、read_only_paths、writable_paths、runtime_paths、bindings、protected_roots、network、persist_sessions、retain_on_failure、inherit_home；定义在 utils，由应用运行输入提供，不写入 AgentConfig |
-| EnvironmentRequirements | workDirectory、executable、readOnlyPaths、statePaths、environment；Harness 根据统一配置和显式资源声明产生的运行需求 |
+| EnvironmentRequirements | workDirectory、executable、readOnlyPaths、statePaths、environment；构造时校验并归一化声明集合，Harness 根据统一配置和显式资源声明产生运行需求 |
 | PathBinding（utils 值契约） | source、target、writable；target 可用 HOME／WORKSPACE／RUN 占位，禁止父目录跳转；由 runtime.exec.bindings 持有；占位符只由 exec 的 `BindingTargets` 解析 |
 | BindingTargets（exec 解析器） | `resolve(target) -> Path`；接收本次 home／workspace／run 上下文，拒绝未知占位符、相对路径和父目录跳转；下游预检只传上下文，不复制替换规则 |
 | ExecutionEnvironment | 构造接收 AgentRuntime 与 requirements，保留 runtime 引用，读取 runtime.exec 检查资源和后端；`open()` |
-| RunEnvironment | owner、runtime、requirements、root、home、tmp、contextDirectory、workDirectory；`environment`、`statePath`、`contextPath`、`launch`、`finish(artifacts, *, success)` |
+| RunEnvironment | owner、runtime、requirements、root、home、tmp、context_directory、work_directory；`environment`、`statePath`、`contextPath`、`launch`、`finish(artifacts, *, success)` |
 | ProcessRunner | `run(command, *, cwd, environment, input, timeout=None, cancellation, onLine, runEnvironment, encodingErrors="strict")`；进程组终止、取消及输出收集；非法 encodingErrors 在启动前拒绝，`replace` 保留非法 UTF-8 输出 |
-| ProcessExecution | 进程本地 status、returncode、stdout、stderr、error；timed_out 只用于有界命令，不成为 Agent 状态 |
+| ProcessExecution | 进程本地 status、returncode、stdout、stderr、error；构造时校验 status、返回码和文本字段，timed_out 只用于有界命令，不成为 Agent 状态 |
 
 `encodingErrors` 只作用 stdout／stderr 文本解码：Native HTTP worker 使用 `strict`，`run_command` 输出使用 `replace` 以保留非法 UTF-8 输出；stdin input 与 argv 按 UTF-8 严格编码，非法输入在启动前拒绝。
 

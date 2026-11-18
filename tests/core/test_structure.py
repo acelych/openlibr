@@ -27,6 +27,22 @@ def test_relation_type_keeps_its_name_and_has_two_scope_levels():
     assert list(RelationType) == [RelationType.Primary, RelationType.Related]
 
 
+def test_tag_and_association_values_own_their_invariants():
+    with pytest.raises(ValueError, match="nonempty"):
+        Tag("", "name")
+    with pytest.raises(ValueError, match="nonempty"):
+        Tag("tag-id", "")
+    tag = Tag("tag-stable", "before")
+    assert tag.renamed("after") == Tag("tag-stable", "after")
+    assert tag.name == "before"
+    with pytest.raises(TypeError, match="Tag"):
+        TagAssociation("tag-stable", RelationType.Primary, "reason")
+    with pytest.raises(TypeError, match="RelationType"):
+        TagAssociation(tag, "Primary", "reason")
+    with pytest.raises(TypeError, match="reason"):
+        TagAssociation(tag, RelationType.Primary, None)
+
+
 @pytest.mark.parametrize(
     "legacyRelation",
     ["Dependency", "Association", "Aggregation", "Composition", "Generalization", "Realization"],

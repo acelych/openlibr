@@ -51,8 +51,8 @@ def test_runtime_values_are_snapshotted(tmp_path):
     harness = nativeHarness(tmp_path, environment=environment)
     environment["TOKEN"] = "two"
     assert harness.runtime.environment == {"TOKEN": "one"}
-    assert harness._allowedTools == ()
-    assert harness._toolDefinitions == []
+    assert harness._allowed_tools == ()
+    assert harness._tool_definitions == []
 
 
 def test_only_the_expected_native_python_resources_are_declared(tmp_path):

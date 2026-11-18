@@ -73,7 +73,7 @@ def pythonStep(instance, code: str):
     scope = instance.runEnvironment
     process = instance.runner.run(
         [sys.executable, "-u", "-c", code],
-        cwd=scope.workDirectory,
+        cwd=scope.work_directory,
         environment=scope.environment(
             instance.runtime.environment, instance.runInputs,
         ),
@@ -152,7 +152,7 @@ def test_model_environment_holds_the_execution_slot(tmp_path):
     instance.action = lambda harness: harness.complete("done")
     with instance.modelEnvironment() as scope:
         assert scope is instance.runEnvironment
-        assert scope.workDirectory == (tmp_path / "work")
+        assert scope.work_directory == (tmp_path / "work")
         with pytest.raises(RuntimeError, match="already running"):
             instance._runInContext(context(tmp_path))
     with pytest.raises(RuntimeError, match="run environment"):

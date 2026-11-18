@@ -106,22 +106,22 @@ class RunLog:
             raise ValueError("checkpointKey must be a nonempty string or null")
         self._directory = config.configDirectory
         self._logs = config.getPath("logs")
-        self.stateFile = config.getPath("state")
-        if self._logs is None or self.stateFile is None:
+        self.state_file = config.getPath("state")
+        if self._logs is None or self.state_file is None:
             raise ValueError("paths.logs and paths.state must be configured")
-        self._lockFile = self.stateFile.with_name(f".{self.stateFile.name}.lock")
-        if config.configFile in (self.stateFile, self._lockFile) or self._logs == self.stateFile:
+        self._lock_file = self.state_file.with_name(f".{self.state_file.name}.lock")
+        if config.configFile in (self.state_file, self._lock_file) or self._logs == self.state_file:
             raise ValueError("Run record paths must not replace configuration or each other")
-        self.runId = uuid4().hex
-        self.logFile: Path | None = None
+        self.run_id = uuid4().hex
+        self.log_file: Path | None = None
         self._operation = operation
         self._level = std_logging.getLevelName(config.getLoggingSettings()["level"])
         self._lock = RLock()
-        self._lockFd = None
+        self._lock_fd = None
         self._stream = None
         self._state: dict = {}
         self._checkpoint: dict | None = None
-        self._checkpointKey = checkpointKey
+        self._checkpoint_key = checkpointKey
         self._previous: dict | None = None
         self._seq = 0
         self._used = False
@@ -209,7 +209,7 @@ class RunLog:
 
     @property
     def checkpointKey(self) -> str | None:
-        return self._checkpointKey
+        return self._checkpoint_key
 
     def setCheckpoint(self, checkpoint: dict | None, *, trigger: str = "checkpoint_updated") -> None:
         """Persist business checkpoint data; it is never copied into log data."""
@@ -251,10 +251,10 @@ class RunLog:
             self._pid = os.getpid()
             self._started = monotonic()
             try:
-                self.stateFile.parent.mkdir(parents=True, exist_ok=True)
-                self._lockFd = os.open(self._lockFile, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+                self.state_file.parent.mkdir(parents=True, exist_ok=True)
+                self._lock_fd = os.open(self._lock_file, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
                 try:
-                    fcntl.flock(self._lockFd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise RunAlreadyActive("This configuration already has an active run") from None
                 self._readPreviousState()
@@ -265,7 +265,7 @@ class RunLog:
                 if previousCheckpoint is not None:
                     if not isinstance(previousCheckpoint, dict):
                         raise RunCheckpointConflict("Existing run checkpoint is invalid")
-                    if self._checkpointKey is None or previousCheckpoint.get("key") != self._checkpointKey:
+                    if self._checkpoint_key is None or previousCheckpoint.get("key") != self._checkpoint_key:
                         raise RunCheckpointConflict(
                             "An unfinished workflow checkpoint belongs to a different request"
                         )
@@ -273,9 +273,9 @@ class RunLog:
                 self._logs.mkdir(parents=True, exist_ok=True)
                 stamp = _now()
                 while True:
-                    self.logFile = self._logs / f"{stamp.strftime('%Y%m%dT%H%M%S.%fZ')}.log"
+                    self.log_file = self._logs / f"{stamp.strftime('%Y%m%dT%H%M%S.%fZ')}.log"
                     try:
-                        fd = os.open(self.logFile, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+                        fd = os.open(self.log_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
                         break
                     except FileExistsError:
                         stamp += timedelta(microseconds=1)
@@ -401,11 +401,11 @@ class RunLog:
         ):
             raise ValueError("progress must contain nonnegative integer counters")
         now = _timestamp()
-        logFile = self.logFile
+        logFile = self.log_file
         if logFile.is_relative_to(self._directory):
             logFile = logFile.relative_to(self._directory)
         snapshot = {
-            "schemaVersion": 1, "runId": self.runId, "pid": self._pid,
+            "schemaVersion": 1, "runId": self.run_id, "pid": self._pid,
             "operation": self._operation, "status": status, "activity": activity, "action": action,
             "startedAt": self._state.get("startedAt", now), "updatedAt": now,
             "logFile": str(logFile), "revision": self._state.get("revision", 0) + 1,
@@ -443,7 +443,7 @@ class RunLog:
             seq = self._seq + 1
             line = _json({
                 "timestamp": _timestamp(), "level": std_logging.getLevelName(level), "owner": owner,
-                "message": message, "event": event, "runId": self.runId,
+                "message": message, "event": event, "runId": self.run_id,
                 "invocationId": invocationId, "seq": seq, "data": data if data is not None else {},
             })
             try:
@@ -459,14 +459,14 @@ class RunLog:
     def _writeState(self, snapshot):
         temporary = None
         try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.stateFile.parent,
-                                    prefix=f".{self.stateFile.name}.", delete=False) as stream:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.state_file.parent,
+                                    prefix=f".{self.state_file.name}.", delete=False) as stream:
                 temporary = Path(stream.name)
                 os.fchmod(stream.fileno(), 0o600)
                 stream.write(_json(snapshot) + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.stateFile)
+            os.replace(temporary, self.state_file)
         except OSError as error:
             self._storageError(error)
         finally:
@@ -474,7 +474,7 @@ class RunLog:
                 temporary.unlink(missing_ok=True)
 
     def _readPreviousState(self) -> None:
-        self._previous = self._readSnapshot(self.stateFile, requireVersion=False)
+        self._previous = self._readSnapshot(self.state_file, requireVersion=False)
 
     @staticmethod
     def _readSnapshot(path: Path, *, requireVersion: bool) -> dict | None:
@@ -553,10 +553,10 @@ class RunLog:
 
     def _removeState(self):
         try:
-            current = json.loads(self.stateFile.read_text(encoding="utf-8"))
-            if not isinstance(current, dict) or current.get("runId") != self.runId:
+            current = json.loads(self.state_file.read_text(encoding="utf-8"))
+            if not isinstance(current, dict) or current.get("runId") != self.run_id:
                 raise OSError("Run state ownership changed")
-            self.stateFile.unlink()
+            self.state_file.unlink()
         except OSError as error:
             self._storageError(error)
         except (ValueError, UnicodeError) as error:
@@ -575,8 +575,8 @@ class RunLog:
             self._closeStream()
         finally:
             self._closed = True
-            if self._lockFd is not None:
-                fd, self._lockFd = self._lockFd, None
+            if self._lock_fd is not None:
+                fd, self._lock_fd = self._lock_fd, None
                 os.close(fd)
 
     def _storageError(self, error):

@@ -82,14 +82,14 @@ class WorkflowChannel:
     ) -> None:
         if cancellation is not None and not isinstance(cancellation, Event):
             raise TypeError("cancellation must be a threading.Event")
-        self.invocationId = invocationId
+        self.invocation_id = invocationId
         self.controller = controller
         self.cancellation = cancellation
         self._token = secrets.token_urlsafe(32)
         self._lock = Lock()
-        self._queryEncoder = _QueryEncoder()
-        self._fatalReason: str | None = None
-        self._taskFile = Path(
+        self._query_encoder = _QueryEncoder()
+        self._fatal_reason: str | None = None
+        self._task_file = Path(
             NamedTemporaryFile(prefix="openlibr-task-", delete=False).name
         )
         self._server: ThreadingHTTPServer | None = None
@@ -97,12 +97,12 @@ class WorkflowChannel:
 
     @property
     def taskFile(self) -> Path:
-        return self._taskFile
+        return self._task_file
 
     @property
     def fatalReason(self) -> str | None:
         with self._lock:
-            return self._fatalReason
+            return self._fatal_reason
 
     def _fatalCause(self, error: BaseException) -> BaseException | None:
         """Find an internal failure behind a workflow error wrapper.
@@ -137,8 +137,8 @@ class WorkflowChannel:
             return False
         reason = "workflow_faulted" if faulted else type(cause).__name__
         with self._lock:
-            if self._fatalReason is None:
-                self._fatalReason = reason
+            if self._fatal_reason is None:
+                self._fatal_reason = reason
         if self.cancellation is not None:
             self.cancellation.set()
         return True
@@ -148,8 +148,8 @@ class WorkflowChannel:
         return {
             "OPENLIBR_SUBMISSION_URL": base,
             "OPENLIBR_SUBMISSION_TOKEN": self._token,
-            "OPENLIBR_INVOCATION_ID": self.invocationId,
-            "OPENLIBR_TASK_FILE": str(self._taskFile),
+            "OPENLIBR_INVOCATION_ID": self.invocation_id,
+            "OPENLIBR_TASK_FILE": str(self._task_file),
         }
 
     def __enter__(self):
@@ -207,7 +207,7 @@ class WorkflowChannel:
                 try:
                     if set(body) != {"invocationId", "payload", "taskId"}:
                         raise ValueError("Expected invocationId, payload and taskId")
-                    if body["invocationId"] != channel.invocationId:
+                    if body["invocationId"] != channel.invocation_id:
                         raise ValueError("Submission belongs to a different invocation")
                     with channel._lock:
                         result = channel.controller.submit(
@@ -227,7 +227,7 @@ class WorkflowChannel:
                 try:
                     if set(body) != {"invocationId", "chain"}:
                         raise ValueError("Expected invocationId and chain")
-                    if body["invocationId"] != channel.invocationId:
+                    if body["invocationId"] != channel.invocation_id:
                         raise ValueError("Query belongs to a different invocation")
                     chain = body["chain"]
                     if not isinstance(chain, list):
@@ -245,7 +245,7 @@ class WorkflowChannel:
                         channel._problemText(error),
                     )
                     return
-                self.reply(200, {"result": channel._queryEncoder.encode(result)})
+                self.reply(200, {"result": channel._query_encoder.encode(result)})
 
             def _authorized(self):
                 if not secrets.compare_digest(
@@ -285,4 +285,4 @@ class WorkflowChannel:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
-        self._taskFile.unlink(missing_ok=True)
+        self._task_file.unlink(missing_ok=True)

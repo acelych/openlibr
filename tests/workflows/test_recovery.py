@@ -92,7 +92,7 @@ def test_crash_between_the_two_jsonl_writes_rolls_forward_once(tmp_path, monkeyp
         if calls["count"] == 0:
             calls["count"] += 1
             library.root.mkdir(parents=True, exist_ok=True)
-            library._writeText(library.factFile, contents["fact.jsonl"])
+            library._writeText(library.fact_file, contents["fact.jsonl"])
             raise OSError("crash after fact.jsonl")
         return original(contents)
 
@@ -845,7 +845,7 @@ def test_retag_detach_does_not_invalidate_historical_derived_scope(tmp_path):
         WorkflowRequest("merge", mergeIds=("f",)), checkpoint,
         persist=persist,
     )
-    assert recovered._derivedScope == {"d"}
+    assert recovered._derived_scope == {"d"}
     assert "body" in recovered.query([
         {"command": "seek", "mode": "exp", "value": "d"},
     ])["experience"].desc
@@ -855,7 +855,7 @@ def test_retag_detach_does_not_invalidate_historical_derived_scope(tmp_path):
         KnowledgeLibrary(tmp_path / "library"),
         WorkflowRequest("merge", mergeIds=("f",)), legacy,
     )
-    assert legacyRecovered._derivedScope == {"d"}
+    assert legacyRecovered._derived_scope == {"d"}
 
 
 def test_invalid_submission_format_is_repairable_and_not_fatal(tmp_path):
@@ -882,7 +882,7 @@ def test_three_file_journal_recovers_a_partial_tag_install_by_id(tmp_path, monke
 
     def partial(contents):
         library.root.mkdir(parents=True, exist_ok=True)
-        library._writeText(library.tagFile, contents["tag.jsonl"])
+        library._writeText(library.tag_file, contents["tag.jsonl"])
         raise OSError("crash after tag.jsonl")
 
     monkeypatch.setattr(library, "install", partial)
