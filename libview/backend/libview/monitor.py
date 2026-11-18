@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -117,9 +118,17 @@ class SnapshotStore:
 
 
 class MonitorService:
-    def __init__(self, config_path: str | Path | None = None, snapshotLimit: int = 16) -> None:
+    def __init__(
+        self, config_path: str | Path | None = None, snapshotLimit: int = 16,
+        *, implementations: Mapping[str, type] | None = None,
+    ) -> None:
         self._configPath = config_path
-        self._binding = loadConfig(config_path)
+        self._implementations = (
+            None if implementations is None else dict(implementations)
+        )
+        self._binding = loadConfig(
+            config_path, implementations=self._implementations,
+        )
         self._runs = RunReader()
         self._library = LibraryReader()
         self._probe = SystemProbe()
@@ -147,9 +156,19 @@ class MonitorService:
             return None
         return self._liveSnapshot
 
+    @property
+    def implementations(self) -> dict[str, type] | None:
+        return (
+            None if self._implementations is None
+            else dict(self._implementations)
+        )
+
     def binding(self) -> ConfigBinding:
         with self._observeLock:
-            self._binding = loadConfig(self._configPath, self._binding)
+            self._binding = loadConfig(
+                self._configPath, self._binding,
+                implementations=self._implementations,
+            )
             return self._binding
 
     def invalidateAll(self) -> None:
@@ -160,7 +179,9 @@ class MonitorService:
         belonging to a different configuration or library.
         """
         with self._observeLock:
-            self._binding = loadConfig(self._configPath)
+            self._binding = loadConfig(
+                self._configPath, implementations=self._implementations,
+            )
             self._snapshots.clear()
             self._library.invalidate()
             self._stateObservation = None

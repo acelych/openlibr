@@ -279,10 +279,16 @@ export function SettingsPage(): JSX.Element {
       : harnessChoices;
   const rawModel = draft ? getValue(draft, 'model') : null;
   const modelValue = typeof rawModel === 'string' ? rawModel : '';
-  const cachedModels = modelsQuery.data?.models ?? [];
-  const modelChoices = modelValue && !cachedModels.includes(modelValue)
-    ? [modelValue, ...cachedModels]
-    : cachedModels;
+  const modelChoices = useMemo(() => {
+    const entries = (modelsQuery.data?.entries ?? []).map((entry) => ({
+      selector: entry.selector,
+      label: entry.label,
+    }));
+    if (modelValue && !entries.some((entry) => entry.selector === modelValue)) {
+      return [{ selector: modelValue, label: modelValue }, ...entries];
+    }
+    return entries;
+  }, [modelValue, modelsQuery.data]);
   const modelsUnavailable = modelsQuery.isError;
 
   const formProblems = useMemo(() => {
@@ -642,8 +648,8 @@ export function SettingsPage(): JSX.Element {
             >
               <option value="">使用产品原生默认</option>
               {modelChoices.map((model) => (
-                <option value={model} key={model}>
-                  {model}
+                <option value={model.selector} key={model.selector}>
+                  {model.label}
                 </option>
               ))}
             </select>

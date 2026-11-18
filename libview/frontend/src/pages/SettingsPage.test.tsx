@@ -89,6 +89,7 @@ const models: AdminModels = {
   models: ['openai/gpt-5', 'cannbot/GLM-5'],
   entries: [
     {
+      selector: 'openai/gpt-5',
       label: 'openai/gpt-5',
       provider: 'openai',
       name: 'gpt-5',
@@ -96,7 +97,8 @@ const models: AdminModels = {
       contextWindow: null,
     },
     {
-      label: 'cannbot/GLM-5',
+      selector: 'cannbot/GLM-5',
+      label: 'GLM-5',
       provider: 'cannbot',
       name: 'GLM-5',
       reasoning: 'high',
@@ -116,7 +118,7 @@ function makeAgentView(
     revision: 'agent-rev-1',
     writable: true,
     blockedReason: null,
-    values: { harness: { impl: 'opencode' } },
+    values: { provider_config: {} },
     redactedFields: [],
     harness: { name: 'opencode' },
     models,
@@ -267,6 +269,30 @@ describe('OpenLibr configuration page', () => {
     expect(save.mock.calls[0][1]).not.toHaveProperty('harness');
     expect(save.mock.calls[0][1]).not.toHaveProperty('environment');
     expect(save.mock.calls[0][1]).not.toHaveProperty('exec');
+  });
+
+  it('saves the model selector while displaying the adapter label', async () => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const saved = makeView({
+      revision: 'rev-2',
+      values: makeValues({ model: 'cannbot/GLM-5' }),
+    });
+    const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(saved);
+
+    renderPage();
+    const select = await screen.findByLabelText(/^默认 model/);
+    const option = await within(select).findByRole('option', { name: 'GLM-5' });
+    expect(option).toHaveValue('cannbot/GLM-5');
+    fireEvent.change(select, { target: { value: 'cannbot/GLM-5' } });
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /^保存更改/ })[0],
+    );
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][1]).toEqual({ model: 'cannbot/GLM-5' });
   });
 
   it('lists harness options from the Agent adapter products', async () => {

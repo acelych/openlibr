@@ -18,6 +18,10 @@ class ConfigurationState:
     def binding(self) -> ConfigBinding:
         return self._monitor.binding()
 
+    @property
+    def implementations(self) -> dict[str, type] | None:
+        return self._monitor.implementations
+
     def readBinding(self) -> ConfigBinding:
         binding = self.binding()
         if not binding.available and not binding.missing:
@@ -29,11 +33,13 @@ class ConfigurationState:
             )
         return binding
 
-    @staticmethod
-    def safeConfig(binding: ConfigBinding) -> Config:
+    def safeConfig(self, binding: ConfigBinding) -> Config:
         if binding.config is not None:
             return binding.config
-        return Config(binding.path, Config.defaults())
+        return Config(
+            binding.path, Config.defaults(self.implementations),
+            implementations=self.implementations,
+        )
 
     def invalidate(self) -> None:
         self._monitor.invalidateAll()

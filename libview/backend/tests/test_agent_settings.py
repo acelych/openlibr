@@ -13,6 +13,7 @@ from libview.monitor import ApiError
 from openlibr.agent import (
     AgentConfig,
     Harness,
+    HarnessConfig,
     HarnessProducts,
     ModelSpec,
     ProviderConfig,
@@ -28,7 +29,7 @@ class AgentSettingsHarness(Harness):
     def listModels(self):
         return [ModelSpec("vendor", "model", "high")]
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         return None
 
 
@@ -48,11 +49,22 @@ class ProtectedFailureHarness(AgentSettingsHarness):
         raise RuntimeError("protected roots are unavailable")
 
 
+class EnvironmentRecordingHarness(AgentSettingsHarness):
+    name = "environment-recording"
+    seen: dict[str, str] | None = None
+
+    @classmethod
+    def protectedPaths(cls, cfg, *, environment=None):
+        cls.seen = None if environment is None else dict(environment)
+        return ()
+
+
 @pytest.fixture(autouse=True)
 def registeredHarnesses(monkeypatch):
     products = HarnessProducts.mapping()
     for harness in (
         AgentSettingsHarness, CustomSettingsHarness, ProtectedFailureHarness,
+        EnvironmentRecordingHarness,
     ):
         products[harness.name] = harness
     monkeypatch.setattr(HarnessProducts, "_products", products)
@@ -77,9 +89,10 @@ def service(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
 
 def configured(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
     settings = service(tmp_path, harness=harness)
-    AgentConfig(provider_config=ProviderConfig()).saveTo(
-        settings.directory, expectedRevision=None,
-    )
+    AgentConfig(
+        None if harness is None else HarnessConfig(harness),
+        provider_config=ProviderConfig(),
+    ).saveTo(settings.directory, expectedRevision=None)
     return settings
 
 
@@ -110,6 +123,7 @@ def test_agent_models_refresh_writes_the_cache(tmp_path):
     assert view["stale"] is False
     assert view["models"] == ["vendor/model"]
     assert view["entries"] == [{
+        "selector": "vendor/model",
         "label": "vendor/model",
         "provider": "vendor",
         "name": "model",
@@ -150,7 +164,10 @@ def test_injected_agent_implementation_drives_products_update_and_format(tmp_pat
     assert [product["name"] for product in service.products()] == [
         CustomSettingsHarness.name,
     ]
-    assert service.models(refresh=True)["models"] == ["vendor::model"]
+    models = service.models(refresh=True)
+    assert models["models"] == ["vendor::model"]
+    assert models["entries"][0]["selector"] == "vendor/model"
+    assert models["entries"][0]["label"] == "vendor::model"
 
     updated = service.update({
         "revision": service.revision(),
@@ -167,6 +184,37 @@ def test_injected_agent_implementation_drives_products_update_and_format(tmp_pat
     assert updated["values"]["provider_config"]["vendor"]["api_key"] == "secret"
     assert "harness" not in updated["values"]
     assert service.load().harness.impl is CustomSettingsHarness
+
+
+def test_agent_protected_paths_receive_the_explicit_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCODE_CONFIG", "/from-process/config.json")
+    service = AgentSettingsService(
+        AgentConfig.adapterDirectory(tmp_path / "agent"),
+        implementations={EnvironmentRecordingHarness.name: EnvironmentRecordingHarness},
+        openLibrConfigPath=selectHarness(tmp_path, EnvironmentRecordingHarness),
+        environment={"OPENCODE_CONFIG": "/explicit/config.json"},
+    )
+    AgentConfig(
+        HarnessConfig(EnvironmentRecordingHarness),
+        provider_config=ProviderConfig(),
+    ).saveTo(service.directory, expectedRevision=None)
+
+    service.protectedPaths(service.load())
+
+    assert EnvironmentRecordingHarness.seen == {
+        "OPENCODE_CONFIG": "/explicit/config.json",
+    }
+
+
+def test_agent_protected_paths_do_not_fall_back_to_process_environment(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setenv("OPENCODE_CONFIG", "/from-process/config.json")
+    service = configured(tmp_path, harness=EnvironmentRecordingHarness)
+
+    service.protectedPaths(service.load())
+
+    assert EnvironmentRecordingHarness.seen == {}
 
 
 def test_agent_checks_fail_closed_when_protected_paths_raise(tmp_path):
@@ -295,9 +343,9 @@ def test_first_agent_configuration_is_created_through_agent_config(tmp_path):
     settings = service(tmp_path)
     assert settings.view()["exists"] is False
 
-    AgentConfig(provider_config=ProviderConfig()).saveTo(
-        settings.directory, expectedRevision=None,
-    )
+    AgentConfig(
+        HarnessConfig(AgentSettingsHarness), provider_config=ProviderConfig(),
+    ).saveTo(settings.directory, expectedRevision=None)
 
     view = settings.view()
     assert view["exists"] is True

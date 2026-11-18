@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Mapping
 import logging
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -96,14 +98,24 @@ def _invalidConstant(token: str):
     raise ValueError(f"non-JSON numeric constant: {token}")
 
 
-def create_app(config_path: str | Path | None = None, frontend_dist: str | Path | None = None) -> FastAPI:
+def create_app(
+    config_path: str | Path | None = None,
+    frontend_dist: str | Path | None = None,
+    *, implementations: Mapping[str, type] | None = None,
+    environment: Mapping[str, str] | None = None,
+) -> FastAPI:
+    environment = dict(os.environ) if environment is None else environment
     app = FastAPI(title="LibView", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-    monitor = MonitorService(config_path)
+    monitor = MonitorService(config_path, implementations=implementations)
     openLibrConfigPath = (
         defaultConfigPath() if config_path is None
         else Path(config_path).expanduser().resolve()
     )
-    agentAdmin = AgentSettingsService(openLibrConfigPath=openLibrConfigPath)
+    agentAdmin = AgentSettingsService(
+        openLibrConfigPath=openLibrConfigPath,
+        implementations=implementations,
+        environment=environment,
+    )
     agentChecks = AgentChecksService(agentAdmin)
     admin = OpenLibrAdminService(monitor, agentAdmin)
     app.state.monitor = monitor
@@ -336,7 +348,10 @@ def create_app(config_path: str | Path | None = None, frontend_dist: str | Path 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="libview")
     parser.add_argument("--config", default=None, help="Path to an existing OpenLibr config.json")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: all IPv4 interfaces)")
+    parser.add_argument(
+        "--host", default="127.0.0.1",
+        help="Bind address (default: 127.0.0.1, loopback only)",
+    )
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--frontend-dist", default=None, help="Path to the built frontend directory")
     options = parser.parse_args(argv)
@@ -346,7 +361,10 @@ def main(argv: list[str] | None = None) -> int:
         logging.basicConfig(level=logging.ERROR)
         logging.error("uvicorn is not installed")
         return 1
-    application = create_app(options.config, options.frontend_dist)
+    application = create_app(
+        options.config, options.frontend_dist,
+        environment=dict(os.environ),
+    )
     uvicorn.run(application, host=options.host, port=options.port)
     return 0
 

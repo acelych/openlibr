@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -237,7 +238,10 @@ class ConfigBinding:
         return candidate.resolve()
 
 
-def loadConfig(path: str | Path | None, previous: ConfigBinding | None = None) -> ConfigBinding:
+def loadConfig(
+    path: str | Path | None, previous: ConfigBinding | None = None, *,
+    implementations: Mapping[str, type] | None = None,
+) -> ConfigBinding:
     location = defaultConfigPath() if path is None else Path(path).expanduser().resolve()
     fingerprint = _configFingerprint(location)
     if previous is not None and previous.path == location and previous.fingerprint == fingerprint:
@@ -278,7 +282,9 @@ def loadConfig(path: str | Path | None, previous: ConfigBinding | None = None) -
             fingerprint, revision,
         )
     try:
-        config = Config(location, values)
+        config = Config(
+            location, values, implementations=implementations,
+        )
     except (ValueError, TypeError, KeyError) as error:
         return ConfigBinding(
             location, None,

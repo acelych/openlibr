@@ -17,9 +17,12 @@ from openlibr.agent import (
     AgentConfig,
     AgentConfigConflict,
     AgentConfigRequestError,
+    AgentRuntime,
+    EnvironmentPolicy,
     HarnessProducts,
     ModelConfig,
     ModelSpec,
+    PathConfig,
 )
 from openlibr.config import Config, ConfigBusyError
 
@@ -54,6 +57,7 @@ class AgentSettingsService:
         self, directory: str | Path | None = None,
         *, implementations: Mapping[str, type] | None = None,
         openLibrConfigPath: str | Path | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         self._directory = AgentConfig.adapterDirectory(directory)
         self._implementations = (
@@ -64,6 +68,7 @@ class AgentSettingsService:
             None if openLibrConfigPath is None
             else Path(openLibrConfigPath).expanduser().resolve()
         )
+        self._environment = {} if environment is None else dict(environment)
 
     @property
     def directory(self) -> Path:
@@ -88,10 +93,7 @@ class AgentSettingsService:
     def load(self) -> AgentConfig:
         try:
             impl = self._selectedImplementation()
-            config = AgentConfig.open(
-                self._directory, impl=impl,
-                implementations=self._implementations,
-            )
+            config = AgentConfig.open(self._directory, impl=impl)
             if impl is not None:
                 config.toBuilder().build()
         except FileNotFoundError as error:
@@ -122,18 +124,21 @@ class AgentSettingsService:
             config = self.load()
             revision = self.revision()
         except ApiError as error:
+            selected = self._selectedHarnessView()
             if error.statusCode == 404:
                 return self._view(
                     path, contextsPath, exists=False, revision=None,
                     writable=self._writable(), blockedReason=None,
-                    values=None, redactedFields=[], harness=None,
+                    values=None, redactedFields=[], harness=selected,
                     models=self._modelView(None), problem=None,
                 )
+            if error.statusCode >= 500:
+                raise
             return self._view(
                 path, contextsPath, exists=True, revision=None,
                 writable=False,
                 blockedReason="The Agent configuration is invalid",
-                values=None, redactedFields=[], harness=None,
+                values=None, redactedFields=[], harness=selected,
                 models=self._modelView(None),
                 problem=MessageSanitizer.sanitize(error),
             )
@@ -252,7 +257,14 @@ class AgentSettingsService:
             try:
                 config = self.load()
                 self._requireImplementation()
-                snapshot = config.refreshModels(self._directory)
+                runtime = AgentRuntime(
+                    PathConfig(Path.cwd(), self._directory),
+                    self._environment,
+                    EnvironmentPolicy(mode="host", inherit_home=True),
+                )
+                snapshot = config.refreshModels(
+                    self._directory, runtime=runtime,
+                )
             except FileNotFoundError as error:
                 raise ApiError(404, str(error)) from None
             except Exception as error:
@@ -302,10 +314,18 @@ class AgentSettingsService:
     def contexts(self) -> list[str]:
         return AgentConfig.contexts(self._directory)
 
+    def modelSelector(self, harness: str | None, model: ModelSpec) -> str:
+        return AgentConfig.modelSelector(
+            harness, model, self._implementations,
+        )
+
     def modelLabel(self, harness: str | None, model: ModelSpec) -> str:
         return AgentConfig.modelLabel(
             harness, model, self._implementations,
         )
+
+    def protectedPaths(self, config: AgentConfig) -> tuple[Path, ...]:
+        return config.protectedPaths(environment=self._environment)
 
     def protectedResources(self, config: Config) -> list[Path | None]:
         resources: list[Path | None] = [
@@ -324,7 +344,7 @@ class AgentSettingsService:
                 return resources
             raise
         try:
-            resources.extend(cfg.protectedPaths())
+            resources.extend(self.protectedPaths(cfg))
         except Exception as error:
             raise ApiError(
                 422,
@@ -337,9 +357,9 @@ class AgentSettingsService:
             AgentConfig.updateFrom(
                 self._directory, patch,
                 expectedRevision=config.revision,
-                impl=self._selectedImplementation(),
-                implementations=self._implementations,
+                impl=self._requireImplementation(),
                 validateCandidate=self._validateOpenLibrDefaultModel,
+                environment=self._environment,
             )
         except AgentConfigRequestError as error:
             raise ApiError(400, str(error)) from None
@@ -356,9 +376,9 @@ class AgentSettingsService:
         try:
             AgentConfig.createFrom(
                 directory, body,
-                impl=self._selectedImplementation(),
-                implementations=self._implementations,
+                impl=self._requireImplementation(),
                 validateCandidate=self._validateOpenLibrDefaultModel,
+                environment=self._environment,
             )
         except AgentConfigRequestError as error:
             raise ApiError(400, str(error)) from None
@@ -375,7 +395,7 @@ class AgentSettingsService:
         path = self._openLibrConfigPath
         if path is None:
             return
-        binding = loadConfig(path)
+        binding = loadConfig(path, implementations=self._implementations)
         if binding.error is not None:
             raise ApiError(
                 422,
@@ -439,7 +459,7 @@ class AgentSettingsService:
         path = self._openLibrConfigPath
         if path is None:
             return None
-        binding = loadConfig(path)
+        binding = loadConfig(path, implementations=self._implementations)
         if binding.error is not None or binding.config is None:
             return None
         name = binding.config.harness
@@ -488,8 +508,12 @@ class AgentSettingsService:
     def _harnessView(self, config: AgentConfig) -> dict | None:
         group = config.harness
         if group is None or group.impl is None:
-            return None
+            return self._selectedHarnessView()
         return {"name": group.impl.name}
+
+    def _selectedHarnessView(self) -> dict | None:
+        impl = self._selectedImplementation()
+        return None if impl is None else {"name": impl.name}
 
     def _projection(self, config: AgentConfig) -> tuple[dict, list[str]]:
         return config.toDocument(), []
@@ -525,6 +549,7 @@ class AgentSettingsService:
         selected = list(snapshot.specs if models is None else models)
         entries = [
             {
+                "selector": self.modelSelector(snapshot.harness, model),
                 "label": self.modelLabel(snapshot.harness, model),
                 "provider": model.provider,
                 "name": model.name,

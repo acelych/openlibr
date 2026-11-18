@@ -199,13 +199,14 @@ class LibraryLifecycle:
         if unknown:
             raise ApiError(400, f"Unsupported request fields: {sorted(unknown)}")
 
-    @staticmethod
-    def _revisionUnderLock(location: Path, revision: object) -> Config:
+    def _revisionUnderLock(self, location: Path, revision: object) -> Config:
         if not isinstance(revision, str) or not revision:
             raise ApiError(400, "revision must be the revision returned by GET settings")
         if not location.exists():
             raise ApiError(409, "The configuration does not exist")
-        binding = loadConfig(location)
+        binding = loadConfig(
+            location, implementations=self._state.implementations,
+        )
         if not binding.available:
             raise ApiError(409, "The configuration is invalid and was not modified")
         if binding.sourceRevision != revision:

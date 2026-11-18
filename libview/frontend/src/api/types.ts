@@ -286,6 +286,7 @@ export interface AdminChecks {
 }
 
 export interface AgentModelEntry {
+  selector: string;
   label: string;
   provider: string;
   name: string;

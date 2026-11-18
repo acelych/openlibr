@@ -81,14 +81,18 @@ class ConfigurationEditor:
             )
         binding = self._state.binding()
         location = binding.path
-        defaults = Config(location, Config.defaults())
+        implementations = self._state.implementations
+        defaults = Config(
+            location, Config.defaults(implementations),
+            implementations=implementations,
+        )
         try:
             with Config.lockFile(location):
                 if location.exists():
                     raise ApiError(409, "A configuration already exists")
                 try:
                     with RunLog.maintenance(defaults):
-                        Config.load(location)
+                        Config.load(location, implementations=implementations)
                 except (RunAlreadyActive, RunCheckpointConflict, RunLogError, BlockingIOError):
                     raise ApiError(
                         409, "An OpenLibr run is active or a checkpoint is retained",
@@ -140,7 +144,10 @@ class ConfigurationEditor:
                     "Only OpenLibr business path settings are editable: "
                     + ", ".join(sorted(unknownPaths)),
                 )
-        candidate = Config(config.configFile, config.toDict())
+        candidate = Config(
+            config.configFile, config.toDict(),
+            implementations=self._state.implementations,
+        )
         try:
             candidate.update(patch)
         except (ValueError, TypeError, KeyError) as error:
@@ -208,13 +215,17 @@ class ConfigurationEditor:
                 f"{snapshot.harness!r}, not {harness!r}; refresh it in the "
                 "Agent configuration area",
             )
+        matches = [
+            entry for entry in snapshot.specs
+            if entry.provider == model.provider and entry.name == model.name
+        ]
         if not any(
-            entry.provider == model.provider and entry.name == model.name
-            for entry in snapshot.specs
+            self._agent.modelSelector(snapshot.harness, entry) == selector
+            for entry in matches
         ):
             raise ApiError(
                 422,
-                f"Invalid model: {model.provider}/{model.name} is not in the "
+                f"Invalid model: {selector!r} is not a saved selector in the "
                 "Agent model cache; refresh it in the Agent configuration "
                 "area and select a discovered model",
             )

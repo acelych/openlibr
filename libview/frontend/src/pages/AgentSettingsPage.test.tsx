@@ -20,7 +20,6 @@ function makeValues(
   overrides: Partial<AdminJsonObject> = {},
 ): AdminJsonObject {
   return {
-    harness: { impl: 'opencode' },
     provider_config: {
       cannbot: {
         gateway: 'https://gateway.example/v1',
@@ -63,6 +62,7 @@ const models: AdminModels = {
   models: ['openai/gpt-5', 'cannbot/GLM-5'],
   entries: [
     {
+      selector: 'openai/gpt-5',
       label: 'openai/gpt-5',
       provider: 'openai',
       name: 'gpt-5',
@@ -70,7 +70,8 @@ const models: AdminModels = {
       contextWindow: null,
     },
     {
-      label: 'cannbot/GLM-5',
+      selector: 'cannbot/GLM-5',
+      label: 'GLM-5',
       provider: 'cannbot',
       name: 'GLM-5',
       reasoning: 'high',
@@ -218,7 +219,7 @@ describe('Agent configuration page', () => {
     expect(removeModel).toHaveAttribute('title', '删除模型');
     expect(removeModel).toHaveTextContent('删除');
     expect(screen.getByText('openai/gpt-5')).toBeVisible();
-    expect(screen.getByText('cannbot/GLM-5')).toBeVisible();
+    expect(screen.getByText('GLM-5')).toBeVisible();
     expect(screen.getByText('reasoning high')).toBeVisible();
     const settingsLink = screen.getByRole('link', { name: 'OpenLibr 配置' });
     expect(settingsLink).toHaveAttribute('href', '#/settings');
@@ -386,10 +387,7 @@ describe('Agent configuration page', () => {
   });
 
   it('requires a Native provider and fixes its provider name to native', async () => {
-    const values = makeValues({
-      harness: { impl: 'native' },
-      provider_config: {},
-    });
+    const values = makeValues({ provider_config: {} });
     vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(
       makeView({
         values,
@@ -420,6 +418,25 @@ describe('Agent configuration page', () => {
     expect(
       await screen.findByText(/native 需要名称为 native 的 Provider/),
     ).toBeVisible();
+  });
+
+  it('reads the selected harness from the top-level Agent view', async () => {
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(
+      makeView({
+        values: makeValues({
+          harness: { impl: 'opencode' },
+          provider_config: {},
+        }),
+        harness: { name: 'native' },
+        models: { ...models, harness: 'native' },
+      }),
+    );
+
+    renderPage();
+    expect(
+      (await screen.findAllByText(/native 需要至少一个 Provider/)).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText(/opencode 需要/)).toBeNull();
   });
 
   it('creates an Agent configuration with providers through the explicit Agent endpoint', async () => {
@@ -477,6 +494,36 @@ describe('Agent configuration page', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('harness');
     expect(await screen.findByText('Agent 配置已创建')).toBeVisible();
+  });
+
+  it('applies the selected harness provider rules when creating', async () => {
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(
+      makeView({
+        exists: false,
+        revision: null,
+        values: null,
+        redactedFields: [],
+        harness: { name: 'native' },
+        models: {
+          harness: null,
+          available: false,
+          stale: true,
+          discoveredAt: null,
+          models: [],
+          entries: [],
+          reason: 'The model cache has not been discovered yet',
+        },
+        contexts: [],
+      }),
+    );
+
+    renderPage();
+    expect(
+      await screen.findByText(/native 需要至少一个 Provider/),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /添加 Provider/ }));
+    const addCard = screen.getByRole('group', { name: '添加 Provider' });
+    expect(within(addCard).getByText(/固定名称：native/)).toBeVisible();
   });
 
   it('refreshes the Agent model cache through the Agent endpoint', async () => {

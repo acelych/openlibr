@@ -114,7 +114,7 @@ class AgentChecksService:
             )]
         checks: list[Check] = []
         try:
-            config.protectedPaths()
+            self._agent.protectedPaths(config)
         except Exception as error:
             checks.append(Check(
                 f"{label}.protectedPaths", "unavailable",

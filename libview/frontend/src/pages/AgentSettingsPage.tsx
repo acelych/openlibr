@@ -952,6 +952,10 @@ function AgentCreationPanel({
   };
 
   const disabled = !agent.writable || createMutation.isPending;
+  const selectedHarness = agent.harness?.name ?? '';
+  const product = agent.products.find(
+    (item) => item.name === selectedHarness,
+  );
 
   return (
     <Panel
@@ -992,7 +996,7 @@ function AgentCreationPanel({
       {adding ? (
         <AddProviderForm
           names={providers.map((provider) => provider.name)}
-          product={undefined}
+          product={product}
           disabled={disabled}
           onAdd={addProvider}
           onCancel={() => setAdding(false)}
@@ -1010,7 +1014,7 @@ function AgentCreationPanel({
       )}
       <ProviderConfigEditor
         providers={providers}
-        product={undefined}
+        product={product}
         disabled={disabled}
         onChange={setProviders}
       />
@@ -1163,16 +1167,16 @@ export function AgentSettingsPage(): JSX.Element {
   const changes = useMemo(() => flattenDiff(patch), [patch]);
 
   const fieldsDisabled = !agent?.exists || !agent.writable || saveMutation.isPending;
-  const draftHarness = edits
-    ? asObject(getValue(edits.draft, 'harness'))
-    : {};
   const providers = providerDrafts(
     edits ? getValue(edits.draft, 'provider_config') : undefined,
   );
-  const draftProduct = agent?.products.find(
-    (item) => item.name === asString(draftHarness.impl),
+  const selectedHarness = agent?.harness?.name ?? '';
+  const selectedProduct = agent?.products.find(
+    (item) => item.name === selectedHarness,
   );
-  const providerProblem = providerConfigurationProblem(draftProduct, providers);
+  const providerProblem = providerConfigurationProblem(
+    selectedProduct, providers,
+  );
 
   const canSave = Boolean(
     agent?.exists &&
@@ -1315,8 +1319,6 @@ export function AgentSettingsPage(): JSX.Element {
     );
   }
 
-  const harness = asObject(getValue(draft, 'harness'));
-  const selectedHarness = asString(harness.impl);
   const product = agent.products.find((item) => item.name === selectedHarness);
   const models = agent.models;
   const agentChecks = checksQuery.data?.checks;
@@ -1504,7 +1506,7 @@ export function AgentSettingsPage(): JSX.Element {
             </div>
             <ul className="model-cache-list">
               {models.entries.map((entry) => (
-                <li key={entry.label}>
+                <li key={entry.selector}>
                   <span className="model-cache-list__name">{entry.label}</span>
                   <span className="model-cache-list__reasoning">
                     {entry.reasoning ? `reasoning ${entry.reasoning}` : '—'}

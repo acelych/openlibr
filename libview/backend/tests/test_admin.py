@@ -10,6 +10,9 @@ import pytest
 
 from openlibr.agent import (
     AgentConfig,
+    Harness,
+    HarnessConfig,
+    HarnessProducts,
     ModelEntry,
     ModelSpec,
     ProviderConfig,
@@ -20,6 +23,7 @@ from openlibr.logging import RunLog
 
 from libview.admin.agent import AgentSettingsService
 from libview.app import create_app
+from libview.monitor import ApiError
 from libview.runs import loadConfig
 from .conftest import (
     buildContents, fileHashes, initLibraryGit, makeCheckpoint, writeConfig, writeLibrary,
@@ -36,6 +40,39 @@ def isolatedHome(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(home / ".agents" / "adapter"))
     return home
+
+
+class SelectorHarness(Harness):
+    name = "selector-test"
+
+    def listModels(self):
+        return [ModelSpec("vendor", "gpt-5")]
+
+    def execute(self) -> None:
+        return None
+
+    @classmethod
+    def parseModel(cls, value):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("model must be a nonempty string")
+        text = value.strip()
+        if "::" in text:
+            provider, name = text.split("::", 1)
+        elif "/" in text:
+            provider, name = text.split("/", 1)
+        else:
+            raise ValueError("model must use provider/name")
+        if not provider.strip() or not name.strip():
+            raise ValueError("model must use provider/name")
+        return ModelSpec(provider, name)
+
+    @classmethod
+    def modelSelector(cls, model: ModelSpec) -> str:
+        return f"{model.provider}::{model.name}"
+
+    @classmethod
+    def formatModel(cls, model: ModelSpec) -> str:
+        return f"{model.provider}@{model.name}"
 
 
 def providerConfig(name="vendor", gateway="http://127.0.0.1:8080/v1"):
@@ -58,6 +95,7 @@ def writeAgent(
             openLibr.save()
     settings = AgentSettingsService(openLibrConfigPath=openLibrPath)
     config = AgentConfig(
+        HarnessConfig(HarnessProducts.mapping()[harness]),
         provider_config=provider if provider is not None else ProviderConfig(),
     )
     config.saveTo(settings.directory, expectedRevision=None)
@@ -402,6 +440,7 @@ def test_agent_model_cache_display_refresh_and_stale(tmp_path, monkeypatch):
     assert cached.status_code == 200, cached.text
     assert cached.json()["models"] == ["openai/gpt-5"]
     assert cached.json()["entries"] == [{
+        "selector": "openai/gpt-5",
         "label": "openai/gpt-5",
         "provider": "openai",
         "name": "gpt-5",
@@ -510,7 +549,7 @@ def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
         "patch": {"model": "openai/gpt-6"},
     })
     assert unknown.status_code == 422
-    assert "not in the Agent model cache" in unknown.json()["error"]
+    assert "not a saved selector" in unknown.json()["error"]
 
     rejected = client.put("/api/admin/settings", json={
         "revision": _revision(client),
@@ -518,6 +557,40 @@ def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
     })
     assert rejected.status_code == 422
     assert "Invalid model" in rejected.json()["error"]
+
+
+def test_openlibr_default_model_requires_the_adapter_selector(tmp_path, monkeypatch):
+    products = HarnessProducts.mapping()
+    products[SelectorHarness.name] = SelectorHarness
+    monkeypatch.setattr(HarnessProducts, "_products", products)
+    config = writeConfig(tmp_path, tmp_path / "library")
+    config.update({"harness": SelectorHarness.name})
+    config.save()
+    agent = writeAgent(tmp_path, harness=SelectorHarness.name)
+    AgentConfig.saveModels(
+        [ModelSpec("vendor", "gpt-5")],
+        root=agent.directory, harness=SelectorHarness.name,
+    )
+    client = TestClient(create_app(config.configFile))
+
+    label = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "vendor/gpt-5"},
+    })
+    assert label.status_code == 422
+    assert "saved selector" in label.json()["error"]
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+
+    selector = client.put("/api/admin/settings", json={
+        "revision": _revision(client),
+        "patch": {"model": "vendor::gpt-5"},
+    })
+    assert selector.status_code == 200, selector.text
+    assert selector.json()["values"]["model"] == "vendor::gpt-5"
+    assert (
+        json.loads(config.configFile.read_text(encoding="utf-8"))["model"]
+        == "vendor::gpt-5"
+    )
 
 
 def test_openlibr_model_selection_requires_the_configured_agent_provider(tmp_path):
@@ -662,6 +735,19 @@ def test_missing_config_settings_do_not_create_files(tmp_path):
     assert agentView["harness"] is None
     assert agentView["models"]["available"] is False
     assert agentView["values"] is None
+
+
+def test_missing_agent_view_reports_the_openlibr_harness(tmp_path):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    config.update({"harness": "native"})
+    config.save()
+    client = TestClient(create_app(config.configFile))
+
+    view = _agent(client)
+
+    assert view["exists"] is False
+    assert view["harness"] == {"name": "native"}
+    assert view["values"] is None
 
 
 def test_create_config_only_once_and_require_null_revision(tmp_path):
@@ -943,6 +1029,29 @@ def test_agent_checks_report_missing_and_invalid_agent_configuration(tmp_path):
         for item in client.get("/api/admin/agent/checks").json()["checks"]
     }
     assert checks["agent"]["status"] == "unavailable"
+
+
+def test_agent_view_reports_invalid_documents_but_not_io_failures(tmp_path, monkeypatch):
+    config = writeConfig(tmp_path, tmp_path / "library")
+    agent = writeAgent(tmp_path)
+    client = TestClient(create_app(config.configFile))
+    agent.configFile.write_text("{broken", encoding="utf-8")
+
+    invalid = client.get("/api/admin/agent")
+    assert invalid.status_code == 200, invalid.text
+    assert invalid.json()["exists"] is True
+    assert invalid.json()["problem"]
+    assert invalid.json()["values"] is None
+
+    def fail():
+        raise ApiError(500, "Agent configuration could not be read")
+
+    monkeypatch.setattr(
+        client.app.state.agentAdmin, "load", fail,
+    )
+    unavailable = client.get("/api/admin/agent")
+    assert unavailable.status_code == 500
+    assert "could not be read" in unavailable.json()["error"]
 
 
 def test_agent_configuration_save_is_refused_when_the_file_is_missing(tmp_path):
