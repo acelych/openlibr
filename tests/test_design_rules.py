@@ -24,6 +24,17 @@ SOURCE_ROOTS = ("openlibr", "libview/backend/libview")
 EXCLUDED_PARTS = frozenset({"__pycache__", "build", "dist", "tests"})
 INITIALIZING_METHODS = frozenset({"__init__", "__post_init__"})
 
+# Inherited method names are dictated by standard-library or third-party base
+# classes and cannot follow the project's lowerCamel rule.  Keep the allowlist
+# explicit and scoped to the owning class so a new internal snake_case method
+# is still reported.
+EXTERNAL_OVERRIDE_METHODS: dict[str, frozenset[str]] = {
+    "Handler": frozenset({"do_GET", "do_POST", "log_message"}),
+    "_NoRedirect": frozenset({"redirect_request"}),
+    "_Parser": frozenset({"format_help", "print_help"}),
+    "_Dumper": frozenset({"represent_str"}),
+}
+
 CLASS_NAME = re.compile(r"^_?[A-Z][A-Za-z0-9]*$")
 METHOD_NAME = re.compile(r"^_?[a-z][A-Za-z0-9]*$")
 FIELD_NAME = re.compile(r"^_?[a-z][a-z0-9_]*$")
@@ -171,6 +182,8 @@ def collect_violations(
                 if isinstance(parents.get(node), ast.ClassDef):
                     owner = parents[node].name
                     if is_dunder(node.name) or has_property_decorator(node):
+                        continue
+                    if node.name in EXTERNAL_OVERRIDE_METHODS.get(owner, frozenset()):
                         continue
                     if owner.endswith("Builder") and FIELD_NAME.match(node.name):
                         continue

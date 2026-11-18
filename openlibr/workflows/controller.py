@@ -282,6 +282,8 @@ class WorkflowController:
         self._derivedScope: set[str] = set()
         self._currentItem: str | None = None
         self._derivedVisible = False
+        self._reservedResourceIds: list[str] = []
+        self._restoreKnowledge: dict | None = None
         self._answer: dict | None = None
         self._activity: str | None = None
         self._action: str | None = None

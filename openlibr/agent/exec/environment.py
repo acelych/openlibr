@@ -142,6 +142,8 @@ class RunEnvironment:
             path.expanduser().resolve()
             for path in self.requirements.statePaths.values()
         }
+        self._states: dict[str, Path] = {}
+        self._temporary: TemporaryDirectory | None = None
 
     def __enter__(self):
         # Reject protected write locations before creating any directory.

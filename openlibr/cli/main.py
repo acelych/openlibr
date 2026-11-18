@@ -64,6 +64,8 @@ class _Parser(ArgumentParser):
     caller resources.
     """
 
+    color: bool
+
     def __init__(
         self, *args, command: str | None = None, epilogSource=None, **kwargs,
     ) -> None:

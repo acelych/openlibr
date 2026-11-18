@@ -216,7 +216,7 @@ class RunLog:
         if checkpoint is not None and not isinstance(checkpoint, dict):
             raise ValueError("checkpoint must be a JSON object or null")
         with self._lock:
-            self._ensure_open()
+            self._ensureOpen()
             status = self._state.get("status")
             if status in _TERMINAL:
                 raise ValueError("Cannot change a checkpoint after the run is terminal")
@@ -257,7 +257,7 @@ class RunLog:
                     fcntl.flock(self._lockFd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise RunAlreadyActive("This configuration already has an active run") from None
-                self._read_previous_state()
+                self._readPreviousState()
                 previousCheckpoint = (
                     self._previous.get("checkpoint")
                     if isinstance(self._previous, dict) else None
@@ -285,7 +285,7 @@ class RunLog:
                 except BaseException:
                     os.close(fd)
                     raise
-                self._record_previous_state()
+                self._recordPreviousState()
                 self._publish("initializing", trigger="run_started")
                 return self
             except BaseException:
@@ -316,9 +316,9 @@ class RunLog:
         """Enter finalizing and request the outcome to commit on scope exit."""
         if outcome not in _TERMINAL:
             raise ValueError("Unknown run outcome")
-        self._validate_reason(reason)
+        self._validateReason(reason)
         with self._lock:
-            self._ensure_open()
+            self._ensureOpen()
             if self._outcome is not None:
                 raise ValueError("An outcome has already been requested")
             if self._state["status"] != "finalizing":
@@ -342,9 +342,9 @@ class RunLog:
                     if self._state["status"] != "finalizing":
                         self._carry("finalizing", reason=reason, trigger="scope_exiting")
                     self._carry(outcome, reason=reason, trigger="scope_closed")
-                self._close_stream()
-                if not self._faulted and not self._keep_state(outcome):
-                    self._remove_state()
+                self._closeStream()
+                if not self._faulted and not self._keepState(outcome):
+                    self._removeState()
             except (OSError, ValueError):
                 if error is None:
                     raise
@@ -358,14 +358,14 @@ class RunLog:
                         raise
         return False
 
-    def _ensure_open(self) -> None:
+    def _ensureOpen(self) -> None:
         if self._stream is None or self._closed or self._pid != os.getpid():
             raise ValueError("RunLog is not active in this process")
         if self._faulted:
             raise RunLogError("Run records are no longer writable")
 
     @staticmethod
-    def _validate_reason(reason) -> None:
+    def _validateReason(reason) -> None:
         if reason is not None and (
             not isinstance(reason, dict) or not set(reason) <= {"code", "message"}
             or "code" not in reason or any(not isinstance(value, str) for value in reason.values())
@@ -374,7 +374,7 @@ class RunLog:
 
     def _publish(self, status, *, activity=None, action=None, current=None, progress=None,
                  reason=None, checkpoint=_UNSET, trigger, transition=True):
-        self._ensure_open()
+        self._ensureOpen()
         previous = self._state.get("status")
         if transition and status not in _TRANSITIONS.get(previous, set()):
             raise ValueError(f"Invalid run transition: {previous} -> {status}")
@@ -386,7 +386,7 @@ class RunLog:
             raise ValueError("activity and action must be strings or null")
         if not isinstance(trigger, str) or not trigger:
             raise ValueError("trigger must be a nonempty string")
-        self._validate_reason(reason)
+        self._validateReason(reason)
         if current is not None:
             if not isinstance(current, dict) or any(not isinstance(key, str) for key in current):
                 raise ValueError("current must be a JSON object with string keys")
@@ -430,7 +430,7 @@ class RunLog:
             level, "openlibr.logging", "Run state published", event=event,
             invocationId=(current or {}).get("invocationId"), data=data, required=True,
         )
-        self._write_state(snapshot)
+        self._writeState(snapshot)
         self._state = snapshot
 
     def _carry(self, status, *, reason, trigger):
@@ -439,7 +439,7 @@ class RunLog:
 
     def _record(self, level, owner, message, *, event, invocationId=None, data=None, required=False):
         with self._lock:
-            self._ensure_open()
+            self._ensureOpen()
             seq = self._seq + 1
             line = _json({
                 "timestamp": _timestamp(), "level": std_logging.getLevelName(level), "owner": owner,
@@ -452,11 +452,11 @@ class RunLog:
                 if required:
                     os.fsync(self._stream.fileno())
             except OSError as error:
-                self._storage_error(error)
+                self._storageError(error)
             self._seq = seq
             return seq
 
-    def _write_state(self, snapshot):
+    def _writeState(self, snapshot):
         temporary = None
         try:
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.stateFile.parent,
@@ -468,12 +468,12 @@ class RunLog:
                 os.fsync(stream.fileno())
             os.replace(temporary, self.stateFile)
         except OSError as error:
-            self._storage_error(error)
+            self._storageError(error)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def _read_previous_state(self) -> None:
+    def _readPreviousState(self) -> None:
         self._previous = self._readSnapshot(self.stateFile, requireVersion=False)
 
     @staticmethod
@@ -535,7 +535,7 @@ class RunLog:
                 )
         return previous
 
-    def _record_previous_state(self):
+    def _recordPreviousState(self):
         previous = self._previous or {}
         data = {key: value for key in ("runId", "status", "activity", "logFile")
                 if isinstance(value := previous.get(key), str)}
@@ -543,7 +543,7 @@ class RunLog:
         self._record(std_logging.WARNING, "openlibr.logging", "Previous run state found",
                      event="previous_state_found", required=True, data=data)
 
-    def _keep_state(self, outcome: str) -> bool:
+    def _keepState(self, outcome: str) -> bool:
         if self._checkpoint is None:
             return False
         if outcome != "succeeded":
@@ -551,35 +551,35 @@ class RunLog:
         commit = self._checkpoint.get("commit")
         return not (isinstance(commit, dict) and commit.get("committed") is True)
 
-    def _remove_state(self):
+    def _removeState(self):
         try:
             current = json.loads(self.stateFile.read_text(encoding="utf-8"))
             if not isinstance(current, dict) or current.get("runId") != self.runId:
                 raise OSError("Run state ownership changed")
             self.stateFile.unlink()
         except OSError as error:
-            self._storage_error(error)
+            self._storageError(error)
         except (ValueError, UnicodeError) as error:
-            self._storage_error(error)
+            self._storageError(error)
 
-    def _close_stream(self):
+    def _closeStream(self):
         if self._stream is not None:
             stream, self._stream = self._stream, None
             try:
                 stream.close()
             except OSError as error:
-                self._storage_error(error)
+                self._storageError(error)
 
     def _release(self):
         try:
-            self._close_stream()
+            self._closeStream()
         finally:
             self._closed = True
             if self._lockFd is not None:
                 fd, self._lockFd = self._lockFd, None
                 os.close(fd)
 
-    def _storage_error(self, error):
+    def _storageError(self, error):
         self._faulted = True
         print("openlibr: unable to persist run records", file=sys.stderr)
         raise RunLogError("Unable to persist run records") from error

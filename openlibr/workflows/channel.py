@@ -92,6 +92,8 @@ class WorkflowChannel:
         self._taskFile = Path(
             NamedTemporaryFile(prefix="openlibr-task-", delete=False).name
         )
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: Thread | None = None
 
     @property
     def taskFile(self) -> Path:

@@ -91,7 +91,7 @@ class Config:
         try:
             values = json.loads(
                 location.read_text(encoding="utf-8"),
-                parse_constant=cls._invalid_constant,
+                parse_constant=cls._invalidConstant,
             )
             return cls(location, values, implementations=implementations)
         except (ValueError, TypeError) as error:
@@ -266,7 +266,7 @@ class Config:
                 temporary.unlink(missing_ok=True)
 
     @staticmethod
-    def _invalid_constant(value: str):
+    def _invalidConstant(value: str):
         raise ValueError(f"Non-JSON numeric constant: {value}")
 
     @classmethod
