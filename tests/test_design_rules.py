@@ -1,47 +1,49 @@
 """Objective design-rule checks for production Python sources.
 
 This test has no production counterpart on purpose.  It scans the source tree
-with ``ast`` and compares the current violations with a committed baseline, so
-legacy debt stays visible without blocking new work.
+with ``ast`` and compares the current violations with a committed Python
+baseline, so legacy debt stays visible without blocking new work.  The baseline
+is deliberately a test module rather than JSON: it is code reviewed alongside
+the rules, and failures are plain pytest assertion text.
 """
 
 from __future__ import annotations
 
 import ast
-import json
 import re
 from pathlib import Path
 
 import pytest
 
+from .design_rules_baseline import BASELINE_VIOLATIONS
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE_PATH = Path(__file__).with_name("design_rules_baseline.json")
 SOURCE_ROOTS = ("openlibr", "libview/backend/libview")
 EXCLUDED_PARTS = frozenset({"__pycache__", "build", "dist", "tests"})
+INITIALIZING_METHODS = frozenset({"__init__", "__post_init__"})
 
 CLASS_NAME = re.compile(r"^_?[A-Z][A-Za-z0-9]*$")
 METHOD_NAME = re.compile(r"^_?[a-z][A-Za-z0-9]*$")
 FIELD_NAME = re.compile(r"^_?[a-z][a-z0-9_]*$")
-BASELINE_KEYS = frozenset({"file", "scope", "rule", "name"})
 
 
 def is_dunder(name: str) -> bool:
     return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
-def source_files() -> list[Path]:
+def source_files(root: Path, source_roots: tuple[str, ...]) -> list[Path]:
     files: set[Path] = set()
-    for relative_root in SOURCE_ROOTS:
-        for path in (ROOT / relative_root).rglob("*.py"):
-            if not EXCLUDED_PARTS.intersection(path.relative_to(ROOT).parts):
+    for relative_root in source_roots:
+        for path in (root / relative_root).rglob("*.py"):
+            if not EXCLUDED_PARTS.intersection(path.relative_to(root).parts):
                 files.add(path)
     return sorted(files)
 
 
-def relative_name(path: Path) -> str:
-    return path.relative_to(ROOT).as_posix()
+def relative_name(path: Path, root: Path) -> str:
+    return path.relative_to(root).as_posix()
 
 
 def has_property_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -82,10 +84,69 @@ def field_targets(target: ast.AST) -> list[str]:
     return []
 
 
-def collect_violations() -> set[tuple[str, str, str, str]]:
+def class_methods(node: ast.ClassDef) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [
+        child
+        for child in node.body
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
+def is_dataclass(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if isinstance(target, ast.Name) and target.id == "dataclass":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "dataclass":
+            return True
+    return False
+
+
+def has_behavior(node: ast.ClassDef) -> bool:
+    return bool(class_methods(node))
+
+
+def assigned_field_names(method: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    names: set[str] = set()
+    for child in ast.walk(method):
+        if isinstance(child, ast.Assign):
+            targets = child.targets
+        elif isinstance(child, (ast.AnnAssign, ast.AugAssign)):
+            targets = [child.target]
+        else:
+            continue
+        for target in targets:
+            names.update(field_targets(target))
+    return names
+
+
+def temporary_fields(node: ast.ClassDef) -> set[str]:
+    methods = class_methods(node)
+    established = {
+        child.target.id
+        for child in node.body
+        if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name)
+    }
+    for method in methods:
+        if method.name in INITIALIZING_METHODS:
+            established.update(assigned_field_names(method))
+
+    violations: set[str] = set()
+    for method in methods:
+        if method.name in INITIALIZING_METHODS:
+            continue
+        for name in assigned_field_names(method):
+            if name not in established:
+                violations.add(name)
+    return violations
+
+
+def collect_violations(
+    root: Path = ROOT, source_roots: tuple[str, ...] = SOURCE_ROOTS
+) -> set[tuple[str, str, str, str]]:
     violations: set[tuple[str, str, str, str]] = set()
-    for path in source_files():
-        file_name = relative_name(path)
+    for path in source_files(root, source_roots):
+        file_name = relative_name(path, root)
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=file_name)
         parents: dict[ast.AST, ast.AST] = {}
         for node in ast.walk(tree):
@@ -98,6 +159,12 @@ def collect_violations() -> set[tuple[str, str, str, str]]:
                     violations.add(
                         (file_name, enclosing_scope(node, parents), "class-name", node.name)
                     )
+                if is_dataclass(node) and not has_behavior(node):
+                    violations.add(
+                        (file_name, enclosing_scope(node, parents), "bare-dataclass", node.name)
+                    )
+                for name in temporary_fields(node):
+                    violations.add((file_name, node.name, "temp-field", name))
                 continue
 
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -132,16 +199,12 @@ def collect_violations() -> set[tuple[str, str, str, str]]:
 
 
 def baseline_violations() -> set[tuple[str, str, str, str]]:
-    document = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    return {
-        (entry["file"], entry["scope"], entry["rule"], entry["name"])
-        for entry in document["violations"]
-    }
+    return set(BASELINE_VIOLATIONS)
 
 
 def format_violations(violations: set[tuple[str, str, str, str]]) -> str:
     return "\n".join(
-        f"- rule={rule} file={file_name} scope={scope} symbol={name}"
+        f"- file={file_name} scope={scope} symbol={name} rule={rule}"
         for file_name, scope, rule, name in sorted(violations)
     )
 
@@ -153,7 +216,8 @@ def test_no_new_design_rule_violations() -> None:
     assert not new_violations, (
         "New design-rule violations were introduced:\n"
         f"{format_violations(new_violations)}\n\n"
-        f"Scanned {len(source_files())} files against {len(baseline)} baseline entries."
+        f"Scanned {len(source_files(ROOT, SOURCE_ROOTS))} files against "
+        f"{len(baseline)} baseline entries."
     )
 
 
@@ -162,10 +226,74 @@ def test_checker_is_deterministic() -> None:
 
 
 def test_baseline_entries_are_structured() -> None:
-    document = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    entries = document["violations"]
-    assert isinstance(entries, list)
+    entries = baseline_violations()
+    assert entries
     for entry in entries:
-        assert isinstance(entry, dict)
-        assert set(entry) == BASELINE_KEYS
-        assert all(isinstance(entry[key], str) for key in BASELINE_KEYS)
+        assert isinstance(entry, tuple)
+        assert len(entry) == 4
+        assert all(isinstance(value, str) for value in entry)
+
+
+def scan_fixture(tmp_path: Path, source: str) -> set[tuple[str, str, str, str]]:
+    path = tmp_path / "src" / "package" / "module.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source, encoding="utf-8")
+    return collect_violations(tmp_path, ("src",))
+
+
+def test_new_naming_violation_fails(tmp_path: Path) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "class bad_name:\n"
+        "    pass\n",
+    )
+    assert ("src/package/module.py", "<module>", "class-name", "bad_name") in violations
+
+
+def test_new_bare_dataclass_fails(tmp_path: Path) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\n"
+        "class Record:\n"
+        "    value: int\n",
+    )
+    assert ("src/package/module.py", "<module>", "bare-dataclass", "Record") in violations
+
+
+def test_dataclass_with_post_init_is_not_bare(tmp_path: Path) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\n"
+        "class Record:\n"
+        "    value: int\n\n"
+        "    def __post_init__(self) -> None:\n"
+        "        if self.value < 0:\n"
+        "            raise ValueError('value must be non-negative')\n",
+    )
+    assert ("src/package/module.py", "<module>", "bare-dataclass", "Record") not in violations
+
+
+def test_new_temporary_field_fails(tmp_path: Path) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "class Worker:\n"
+        "    def __init__(self):\n"
+        "        self.ready = True\n\n"
+        "    def activate(self):\n"
+        "        self.pending = True\n",
+    )
+    assert ("src/package/module.py", "Worker", "temp-field", "pending") in violations
+    assert ("src/package/module.py", "Worker", "temp-field", "ready") not in violations
+
+
+def test_fixture_scan_is_deterministic(tmp_path: Path) -> None:
+    source = (
+        "class Worker:\n"
+        "    def __init__(self):\n"
+        "        self.ready = True\n\n"
+        "    def activate(self):\n"
+        "        self.pending = True\n"
+    )
+    assert scan_fixture(tmp_path, source) == scan_fixture(tmp_path, source)
