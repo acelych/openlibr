@@ -4,22 +4,23 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Lock
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Iterator
 
 from ..exec.environment import (
     EnvironmentRequirements,
     ExecutionEnvironment,
+    RunEnvironment,
 )
 from ..exec.process import ProcessRunner
 from ..utils.config import (
     AgentConfig,
     AgentRuntime,
-    EnvironmentPolicy,
     HarnessConfig,
     ModelSpec,
-    PathConfig,
     ProviderConfig,
 )
 from ..utils.context import AgentContext
@@ -30,7 +31,16 @@ if TYPE_CHECKING:
 
 
 class Harness(ABC):
-    """Configuration, context holding and one serial run at a time."""
+    """Configuration, context holding and one serial run at a time.
+
+    Product extension hooks are pinned by callable kind and enforced in
+    ``__init_subclass__``: class-level hooks (``parseModel``, ``modelSelector``,
+    ``formatModel``, ``protectedPaths``, ``prerequisitePaths``,
+    ``_validateFixedConfig``, ``validateExecutionPolicy``, ``default`` and
+    ``_configure``) must be ``@classmethod``; instance-level hooks
+    (``requirements``, ``_createSerializer``, ``listModels`` and ``execute``)
+    must be normal instance methods.
+    """
 
     name: str = ""
     supportedVersion: str | None = None
@@ -48,6 +58,17 @@ class Harness(ABC):
         "_runInContext", "_runLocked", "_startRun",
         "_validateContext", "_validateRunArguments", "_executeWithScope",
         "_validateProviderContract", "tokenUsage", "validate",
+        "complete", "fail", "cancel",
+    )
+
+    _classHookNames = (
+        "parseModel", "modelSelector", "formatModel", "protectedPaths",
+        "prerequisitePaths", "_validateFixedConfig", "validateExecutionPolicy",
+        "default", "_configure",
+    )
+
+    _instanceHookNames = (
+        "requirements", "_createSerializer", "listModels", "execute",
     )
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -55,15 +76,32 @@ class Harness(ABC):
         for method in Harness._lifecycleMethods:
             if method in cls.__dict__:
                 raise TypeError(
-                    f"Override _executeNative, not the shared {method} lifecycle"
+                    f"Override execute, not the shared {method} lifecycle"
+                )
+        for hook in Harness._classHookNames:
+            if hook not in cls.__dict__:
+                continue
+            if not isinstance(cls.__dict__[hook], classmethod):
+                raise TypeError(
+                    f"Harness hook {hook} is a class-level hook and must be "
+                    "declared with @classmethod"
+                )
+        for hook in Harness._instanceHookNames:
+            if hook not in cls.__dict__:
+                continue
+            member = cls.__dict__[hook]
+            if isinstance(member, (classmethod, staticmethod)):
+                raise TypeError(
+                    f"Harness hook {hook} is an instance-level hook and must "
+                    "be a normal instance method"
                 )
         name = cls.__dict__.get("name", "")
         if name and not isinstance(name, str):
             raise TypeError("Harness name must be text")
-        providerRequired = cls.__dict__.get("providerRequired", False)
+        providerRequired = getattr(cls, "providerRequired", False)
         if not isinstance(providerRequired, bool):
             raise TypeError("Harness providerRequired must be a boolean")
-        providerId = cls.__dict__.get("providerId", None)
+        providerId = getattr(cls, "providerId", None)
         if providerId is not None:
             if not providerRequired:
                 raise TypeError(
@@ -75,15 +113,6 @@ class Harness(ABC):
                 raise TypeError(
                     f"Harness providerId is invalid: {error}"
                 ) from None
-
-    @classmethod
-    def configSchema(cls) -> tuple[str, ...]:
-        return ()
-
-    @classmethod
-    def validateConfig(cls, options: Mapping) -> None:
-        if not isinstance(options, Mapping):
-            raise ValueError("Harness options must be a mapping")
 
     @classmethod
     def default(cls, cfg: "AgentConfigBuilder") -> None:
@@ -203,32 +232,6 @@ class Harness(ABC):
         return ModelSpec(cls.name, value)
 
     @classmethod
-    def requiredSettings(cls) -> tuple[str, ...]:
-        """Return optional downstream setting names declared by this adapter.
-
-        No production consumer currently enforces this declaration; it is
-        optional metadata for downstream integrations.
-        """
-        return ()
-
-    @classmethod
-    def pathSettings(cls) -> tuple[str, ...]:
-        """Return optional downstream ``paths`` keys declared by this adapter.
-
-        No production consumer currently reads this declaration; it is optional
-        metadata for downstream integrations and does not grant edit access.
-        """
-        return ()
-
-    @classmethod
-    def configPathSettings(cls) -> tuple[str, ...]:
-        """Return optional ``paths`` keys that name an adapter config file.
-
-        No production consumer currently reads this declaration.
-        """
-        return ()
-
-    @classmethod
     def protectedPaths(
         cls, cfg: HarnessConfig, *,
         environment: Mapping[str, str] | None = None,
@@ -237,8 +240,8 @@ class Harness(ABC):
 
         Adapters include their config, database and authentication resources
         here so downstream protection and overlap checks stay product-neutral.
-        ``environment`` is the complete assembly environment (root common,
-        harness-scoped values and this invocation's explicit overrides) so an
+        ``environment`` is the complete assembly environment (the runtime
+        environment merged with this invocation's explicit overrides) so an
         adapter resolves the same roots it used during ``_configure``.
         """
         return ()
@@ -255,36 +258,23 @@ class Harness(ABC):
         return ()
 
     @classmethod
-    def validateConfigFile(cls, configFile: Path | None, options: Mapping) -> None:
-        """Validate an adapter-owned config file; most adapters do not use one."""
-        return None
-
-    @classmethod
-    def validateExecutable(cls, value: str) -> str:
-        """Validate an adapter executable; most adapters defer to the runner."""
-        return value
-
-    @classmethod
     def validateExecutionPolicy(cls, policy: object) -> None:
         """Reject execution policies the adapter cannot honour."""
         return None
+
+    @classmethod
+    def modelSelector(cls, model: ModelSpec) -> str:
+        """Return the stable selector downstream stores for this model."""
+        return f"{model.provider}/{model.name}"
 
     @classmethod
     def formatModel(cls, model: ModelSpec) -> str:
         """Render one discovered model for downstream display."""
         return f"{model.provider}/{model.name}"
 
-    def __init__(
-        self, config: AgentConfig, runtime: AgentRuntime | None = None,
-    ) -> None:
+    def __init__(self, config: AgentConfig, runtime: AgentRuntime) -> None:
         if not isinstance(config, AgentConfig):
             raise TypeError("Harness requires an AgentConfig")
-        if runtime is None:
-            runtime = AgentRuntime(
-                PathConfig(Path.cwd(), AgentConfig.adapterDirectory()),
-                {},
-                EnvironmentPolicy(mode="host", inherit_home=True),
-            )
         if not isinstance(runtime, AgentRuntime):
             raise TypeError("Harness runtime must be an AgentRuntime")
         self._cfg = config
@@ -294,7 +284,7 @@ class Harness(ABC):
         harness = config.harness
         if harness is not None and harness.impl is not None:
             harness.impl.validateExecutionPolicy(runtime.exec)
-        requirements = self._requirements()
+        requirements = self.requirements()
         self._execution = ExecutionEnvironment(runtime, requirements)
         self._serializer = self._createSerializer()
         self._runLock = Lock()
@@ -306,6 +296,7 @@ class Harness(ABC):
         self._status = "created"
         self._text = ""
         self._error: str | None = None
+        self._errorKind: str | None = None
         self._artifacts: dict[str, Path] = {}
 
     @property
@@ -316,12 +307,54 @@ class Harness(ABC):
     def runtime(self) -> AgentRuntime:
         return self._runtime
 
-    def _setRuntime(self, runtime: AgentRuntime) -> None:
-        """Attach the Agent's runtime to a harness constructed without it."""
-        if not isinstance(runtime, AgentRuntime):
-            raise TypeError("Harness runtime must be an AgentRuntime")
-        self._runtime = runtime
-        self._execution = ExecutionEnvironment(runtime, self._requirements())
+    @property
+    def context(self) -> AgentContext:
+        if self._context is None:
+            raise RuntimeError(
+                "Harness context is only available during execution"
+            )
+        return self._context
+
+    @property
+    def runEnvironment(self) -> RunEnvironment:
+        if self._runEnvironment is None:
+            raise RuntimeError(
+                "Harness run environment is only available during execution"
+            )
+        return self._runEnvironment
+
+    @contextmanager
+    def modelEnvironment(self) -> Iterator[RunEnvironment]:
+        """Open the run environment for model discovery.
+
+        The context holds the same single-execution slot as a run, so model
+        discovery cannot overlap a running session. Adapters consume the
+        yielded scope instead of reaching into the base-owned lock and
+        execution binding.
+        """
+        if not self._runLock.acquire(blocking=False):
+            raise RuntimeError("Cannot list models while the harness is running")
+        try:
+            with self._execution.open() as scope:
+                self._runEnvironment = scope
+                try:
+                    yield scope
+                finally:
+                    self._runEnvironment = None
+        finally:
+            self._runLock.release()
+
+    @property
+    def runInputs(self) -> Mapping[str, str]:
+        return MappingProxyType(dict(self._variables))
+
+    @property
+    def runner(self) -> ProcessRunner:
+        return self._runner
+
+    @property
+    def serializer(self) -> ContextSerializer:
+        return self._serializer
 
     def _environment(self) -> dict[str, str]:
         return self._runtime.environment
@@ -343,8 +376,75 @@ class Harness(ABC):
         return self._error
 
     @property
+    def errorKind(self) -> str | None:
+        return self._errorKind
+
+    @property
     def artifacts(self) -> dict[str, Path]:
         return dict(self._artifacts)
+
+    def _requireRunning(self, action: str) -> None:
+        if self._status != "running":
+            raise RuntimeError(
+                f"Harness {action} is only valid during a run, not {self._status}"
+            )
+
+    @staticmethod
+    def _terminalArtifacts(
+        artifacts: Mapping[str, Path] | None,
+    ) -> dict[str, Path]:
+        if artifacts is None:
+            return {}
+        if not isinstance(artifacts, Mapping):
+            raise TypeError("Harness artifacts must be a mapping or None")
+        values: dict[str, Path] = {}
+        for name, path in artifacts.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("Artifact names must be nonempty strings")
+            if not isinstance(path, (str, Path)):
+                raise TypeError("Artifact paths must be path values")
+            values[name] = Path(path)
+        return values
+
+    def complete(
+        self, text: str = "", *, artifacts: Mapping[str, Path] | None = None,
+    ) -> None:
+        self._requireRunning("complete")
+        if not isinstance(text, str):
+            raise TypeError("Harness result text must be a string")
+        self._text = text
+        self._artifacts = self._terminalArtifacts(artifacts)
+        self._error = None
+        self._errorKind = None
+        self._status = "succeeded"
+
+    def fail(
+        self, error: str, *, text: str = "",
+        artifacts: Mapping[str, Path] | None = None,
+    ) -> None:
+        self._requireRunning("fail")
+        if not isinstance(error, str) or not error.strip():
+            raise ValueError("Harness failure error must be nonempty text")
+        if not isinstance(text, str):
+            raise TypeError("Harness result text must be a string")
+        self._text = text
+        self._artifacts = self._terminalArtifacts(artifacts)
+        self._error = error
+        self._errorKind = "harness"
+        self._status = "failed"
+
+    def cancel(
+        self, *, text: str = "",
+        artifacts: Mapping[str, Path] | None = None,
+    ) -> None:
+        self._requireRunning("cancel")
+        if not isinstance(text, str):
+            raise TypeError("Harness result text must be a string")
+        self._text = text
+        self._artifacts = self._terminalArtifacts(artifacts)
+        self._error = None
+        self._errorKind = "cancelled"
+        self._status = "cancelled"
 
     def _supports(self, feature: str) -> bool:
         if feature not in self._knownFeatures:
@@ -394,8 +494,32 @@ class Harness(ABC):
     def _failAttempt(self, error: BaseException) -> None:
         self._status = "failed"
         self._error = f"{type(error).__name__}: {error}"
+        self._errorKind = "harness"
         self._text = ""
         self._artifacts = {}
+
+    def _validateRunInputs(
+        self,
+        context: AgentContext, *,
+        cancellation: Event | None = None,
+        environment: Mapping[str, str] | None = None,
+        requiredFeatures: Collection[str] = (),
+        onEvent: Callable[[str, str], None] | None = None,
+    ) -> dict[str, str]:
+        """Validate caller inputs without mutating the Agent or context.
+
+        The Agent calls this before appending the user turn, so caller errors
+        (wrong context, environment, cancellation or unknown capability) raise
+        before any run state changes. Support gaps for declared features stay
+        runtime results instead.
+        """
+        variables = self._validateRunArguments(
+            cancellation, environment, requiredFeatures, onEvent,
+        )
+        self._validateContext(context)
+        for feature in requiredFeatures:
+            self._supports(feature)
+        return variables
 
     def _runInContext(
         self, context: AgentContext, *,
@@ -405,8 +529,12 @@ class Harness(ABC):
         onEvent: Callable[[str, str], None] | None = None,
     ) -> None:
         try:
-            variables = self._validateRunArguments(
-                cancellation, environment, requiredFeatures, onEvent,
+            variables = self._validateRunInputs(
+                context,
+                cancellation=cancellation,
+                environment=environment,
+                requiredFeatures=requiredFeatures,
+                onEvent=onEvent,
             )
         except BaseException as error:
             self._failAttempt(error)
@@ -414,11 +542,6 @@ class Harness(ABC):
         if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Harness is already running")
         try:
-            try:
-                self._validateContext(context)
-            except BaseException as error:
-                self._failAttempt(error)
-                raise
             self._context = context
             self._runLocked(
                 variables, cancellation, requiredFeatures, onEvent,
@@ -461,12 +584,14 @@ class Harness(ABC):
                     required.add("scopedEnvironment")
                 if self._cancelled():
                     self._status = "cancelled"
+                    self._errorKind = "cancelled"
                     return
                 missing = sorted(
                     feature for feature in required if not self._supports(feature)
                 )
                 if missing:
                     self._status = "unsupported"
+                    self._errorKind = "unsupported"
                     self._error = "Unsupported features: " + ", ".join(missing)
                     return
                 self._executeWithScope()
@@ -475,10 +600,12 @@ class Harness(ABC):
                         self._context.applyAfterTurn()
                     except Exception as error:
                         self._status = "failed"
+                        self._errorKind = "harness"
                         prefix = f"{self._error}; " if self._error else ""
                         self._error = f"{prefix}{type(error).__name__}: {error}"
             except BaseException as error:
                 self._status = "failed"
+                self._errorKind = "harness"
                 self._error = f"{type(error).__name__}: {error}"
                 raise
         finally:
@@ -498,6 +625,7 @@ class Harness(ABC):
         self._status = "running"
         self._text = ""
         self._error = None
+        self._errorKind = None
         self._artifacts = {}
 
     def _executeWithScope(self) -> None:
@@ -505,26 +633,27 @@ class Harness(ABC):
             with self._execution.open() as scope:
                 self._runEnvironment = scope
                 try:
-                    if self._executeNative() is not None:
-                        raise TypeError(
-                            "_executeNative must update harness state and return None"
-                        )
-                    if self._status == "running":
-                        self._status = "succeeded"
+                    self.execute()
                     if self._status not in self._terminalStates:
-                        raise ValueError("Native execution produced an invalid state")
+                        raise ValueError(
+                            "Harness execute must call complete, fail or cancel"
+                        )
                 except KeyboardInterrupt:
                     self._status = "cancelled"
+                    self._errorKind = "cancelled"
                 except Exception as error:
                     self._status = "failed"
+                    self._errorKind = "harness"
                     self._error = f"{type(error).__name__}: {error}"
                 except BaseException as error:
                     self._status = "failed"
+                    self._errorKind = "harness"
                     self._error = f"{type(error).__name__}: {error}"
                     raise
                 finally:
                     if self._cancelled():
                         self._status = "cancelled"
+                        self._errorKind = "cancelled"
                     artifacts, self._artifacts = self._artifacts, {}
                     try:
                         self._artifacts = scope.finish(
@@ -532,13 +661,16 @@ class Harness(ABC):
                         )
                     except Exception as error:
                         self._status = "failed"
+                        self._errorKind = "artifact"
                         prefix = f"{self._error}; " if self._error else ""
                         self._error = f"{prefix}Artifact preservation failed: {error}"
                         self._artifacts = scope.finish({}, success=False)
         except KeyboardInterrupt:
             self._status = "cancelled"
+            self._errorKind = "cancelled"
         except Exception as error:
             self._status = "failed"
+            self._errorKind = "harness"
             prefix = f"{self._error}; " if self._error else ""
             self._error = f"{prefix}{type(error).__name__}: {error}"
 
@@ -560,8 +692,15 @@ class Harness(ABC):
     def _createSerializer(self) -> ContextSerializer:
         return ContextSerializer()
 
-    def _requirements(self) -> EnvironmentRequirements:
-        return EnvironmentRequirements()
+    def requirements(self) -> EnvironmentRequirements:
+        """Return the run resources this adapter needs; adapters may override.
+
+        The default keeps the configured workspace visible to simple CLI
+        adapters without requiring them to know the private execution hooks.
+        """
+        return EnvironmentRequirements(
+            workDirectory=self.runtime.paths.workspace,
+        )
 
     def _cancelled(self) -> bool:
         return (
@@ -569,13 +708,19 @@ class Harness(ABC):
             and self._externalCancellation.is_set()
         )
 
+    def cancellationRequested(self) -> bool:
+        return self._cancelled()
+
     def _emit(self, kind: str, content: str) -> None:
         if not isinstance(kind, str) or not isinstance(content, str):
             raise TypeError("Event observation uses string kind and content")
         if self._onEvent is not None:
             self._onEvent(kind, content)
 
+    def emit(self, kind: str, content: str) -> None:
+        self._emit(kind, content)
+
     @abstractmethod
-    def _executeNative(self) -> None:
-        """Use protected run values and scope; do not close the scope."""
+    def execute(self) -> None:
+        """Perform one run inside the base-owned context and run scope."""
         raise NotImplementedError

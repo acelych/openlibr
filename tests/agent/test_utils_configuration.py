@@ -164,7 +164,7 @@ def test_document_rejects_duplicate_json_keys(tmp_path):
     )
 
     with pytest.raises(ValueError, match="Duplicate configuration key"):
-        AgentConfig.load(path, implementations={"opencode": OpenCodeHarness})
+        AgentConfig.load(path)
 
 
 def test_provider_configuration_is_not_mutated_through_the_snapshot():
@@ -202,7 +202,7 @@ class PrepareEchoHarness(Harness):
     def listModels(self):
         return []
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         return None
 
 
@@ -222,7 +222,7 @@ class PrepareHarness(Harness):
     def listModels(self):
         return []
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         return None
 
 

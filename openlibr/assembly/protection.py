@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +19,9 @@ class ProtectedResources:
         self, *, configFile: Path, statePath: Path | None,
         logsPath: Path | None, artifactPath: Path | None,
         agentConfig: AgentConfig, agentDirectory: Path,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
+        self._environment = {} if environment is None else dict(environment)
         self._configFile = Path(configFile)
         self._statePath = statePath
         self._logsPath = logsPath
@@ -41,7 +44,11 @@ class ProtectedResources:
             self._artifactPath,
             self._agentDirectory,
         ]
-        roots.extend(group.impl.protectedPaths(group))
+        roots.extend(
+            group.impl.protectedPaths(
+                group, environment=self._environment,
+            )
+        )
         unique = []
         for root in roots:
             if root is None:
@@ -59,6 +66,7 @@ class WorkflowPolicyAssembler:
         self, *, configFile: Path, statePath: Path | None,
         logsPath: Path | None, artifactPath: Path | None,
         agentConfig: AgentConfig, agentDirectory: Path,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         self._agentConfig = agentConfig
         self._protected = ProtectedResources(
@@ -68,6 +76,7 @@ class WorkflowPolicyAssembler:
             artifactPath=artifactPath,
             agentConfig=agentConfig,
             agentDirectory=agentDirectory,
+            environment=environment,
         )
         self._client = ClientResources()
 

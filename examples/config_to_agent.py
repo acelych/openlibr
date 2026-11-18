@@ -25,15 +25,15 @@ class FlakyDummyHarness(DummyHarness):
 
     name = "flaky-dummy"
 
-    def __init__(self, config) -> None:
-        super().__init__(config)
+    def __init__(self, config, runtime) -> None:
+        super().__init__(config, runtime)
         self._attempts = 0
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         self._attempts += 1
         if self._attempts == 1:
             raise RuntimeError("synthetic first-attempt failure")
-        super()._executeNative()
+        super().execute()
 
 
 class ConfigToAgentExample:
@@ -55,7 +55,9 @@ class ConfigToAgentExample:
         builder.harness(FlakyDummyHarness)
         builder.build().saveTo(directory, expectedRevision=None)
         self._directory = directory
-        self._config = Config.load(root / "config.json")
+        self._config = Config.load(
+            root / "config.json", implementations=self._implementations,
+        )
         self._config.update({
             "model": "dummy-model",
             "paths": {"workDirectory": str(work)},

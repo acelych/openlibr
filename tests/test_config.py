@@ -277,3 +277,32 @@ def test_save_with_expected_absent_revision_never_overwrites_a_racing_file(tmp_p
     assert {entry.name for entry in tmp_path.iterdir()} == {
         path.name, f".{path.name}.lock",
     }
+
+
+class CustomHarness:
+    """Opaque harness type used to prove explicit Config selection."""
+
+
+def test_defaults_follow_an_explicit_custom_only_mapping():
+    implementations = {CustomHarness.__name__: CustomHarness}
+
+    assert Config.defaults(implementations)["harness"] == CustomHarness.__name__
+    assert Config.defaults()["harness"] == "opencode"
+
+
+def test_harness_selection_uses_an_explicit_mapping(tmp_path):
+    path = tmp_path / "config.json"
+    implementations = {CustomHarness.__name__: CustomHarness}
+    config = Config.load(path, implementations=implementations)
+    config.update(
+        {"harness": CustomHarness.__name__},
+        implementations=implementations,
+    )
+
+    assert config.harness == CustomHarness.__name__
+    assert config.implementations == implementations
+
+    before = config.toDict()
+    with pytest.raises(ValueError, match="unknown harness"):
+        config.update({"harness": "not-registered"})
+    assert config.toDict() == before

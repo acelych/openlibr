@@ -136,11 +136,10 @@ else:
     print("Direct command: " + shlex.quote(str(launcher)))
 
 from openlibr.agent import AgentConfig
-from openlibr.assembly.harness import HarnessProducts
 
 agentConfigFile = AgentConfig.configPath()
 try:
-    agent = AgentConfig.loadFrom(implementations=HarnessProducts.mapping())
+    AgentConfig.loadFrom()
 except FileNotFoundError:
     print(
         "Agent configuration missing: create it in LibView -> Agent 配置 "
@@ -150,14 +149,5 @@ except FileNotFoundError:
 except Exception as error:
     print("Agent configuration was not loaded; the original file was left unchanged.")
     print(str(error))
-else:
-    selected = agent.harness
-    if (
-        config is not None
-        and agent.exec.mode == "sandbox"
-        and config.model is None
-        and (selected is None or selected.config_file is None)
-    ):
-        print("Agent configuration incomplete: sandbox requires an OpenLibr model or an Agent config_file.")
 print("Installation complete. Configuration: openlibr config; usage: openlibr --help")
 PY

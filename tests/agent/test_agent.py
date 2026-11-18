@@ -29,37 +29,37 @@ class EchoHarness(Harness):
     )
     executed: list[str] = []
 
-    def __init__(self, config: AgentConfig) -> None:
-        super().__init__(config)
+    def __init__(self, config: AgentConfig, runtime) -> None:
+        super().__init__(config, runtime)
         self.started = Event()
         self.gate: Event | None = None
 
-    def _requirements(self) -> EnvironmentRequirements:
+    def requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("echo", "model")]
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         EchoHarness.executed.append(self.name)
         if self.gate is not None:
             self.started.set()
             self.gate.wait(5)
-        self._text = self._serializer.serialize(self._context).message
+        self.complete(self.serializer.serialize(self.context).message)
 
 
 class NoStageHarness(Harness):
     name = "no-stage"
     contextStages = ()
 
-    def _requirements(self) -> EnvironmentRequirements:
+    def requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("no-stage", "model")]
 
-    def _executeNative(self) -> None:
-        return None
+    def execute(self) -> None:
+        self.complete("")
 
 
 class EchoTwoHarness(Harness):
@@ -68,15 +68,15 @@ class EchoTwoHarness(Harness):
     features = ("alwaysOn", "cancellation", "streaming")
     executed: list[str] = []
 
-    def _requirements(self) -> EnvironmentRequirements:
+    def requirements(self) -> EnvironmentRequirements:
         return EnvironmentRequirements(workDirectory=self._runtime.paths.workspace)
 
     def listModels(self):
         return [ModelSpec("echo", "two-model")]
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         EchoTwoHarness.executed.append(self.name)
-        self._text = self._serializer.serialize(self._context).message
+        self.complete(self.serializer.serialize(self.context).message)
 
 
 def makeConfig(tmp_path: Path) -> AgentConfigBuilder:
@@ -142,6 +142,25 @@ def test_agent_construction_and_minimal_result(tmp_path):
         AgentResult("unknown")
 
 
+def test_agent_derivation_preserves_the_runtime(tmp_path):
+    builder = (
+        makeConfig(tmp_path)
+        .environment.set("TOKEN", "value")
+        .exec.network(False)
+    )
+    agent = Agent(builder)
+    derived = agent.toBuilder()
+
+    assert derived.runtime() == agent.runtime
+    assert derived.paths.adapter() == agent.runtime.paths.adapter
+    assert derived.environment() == {"TOKEN": "value"}
+    assert derived.exec.network() is False
+
+    other = Agent(derived)
+    assert other.runtime == agent.runtime
+    assert other.run(other.newContext(), "kept").text == "kept"
+
+
 def test_cfg_is_a_snapshot_without_public_switches(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     snapshot = agent.cfg
@@ -165,7 +184,7 @@ def test_agent_run_uses_the_atomic_harness_entry(tmp_path):
     result = agent.run(context, "hello")
 
     assert result.text == "hello"
-    assert harness._context is context
+    assert harness.context is context
     assert context.environment() == {}
     assert context.cancellation() is None
     assert context.observer() is None
@@ -337,26 +356,39 @@ def test_construction_fails_when_harness_model_discovery_fails(tmp_path):
         EchoHarness.listModels = original
 
 
-def test_run_validation_failure_keeps_the_appended_turn(tmp_path):
+def test_run_validation_failure_raises_before_appending_the_turn(tmp_path):
     agent = Agent(
         AgentConfigBuilder(makeConfig(tmp_path)).harness(NoStageHarness)
     )
     context = agent.newContext()
     context.setAlwaysOnText("system")
+    before = context.toDocument()
 
     with pytest.raises(ValueError, match="context stage"):
-        agent.run(context, "must persist")
+        agent.run(context, "must not persist")
 
-    assert agent._harness.status == "failed"
-    assert "context stage" in agent._harness.error
-    assert [
-        entry["content"]["text"]
-        for entry in context.toDocument()["body"]["entries"]
-        if entry["role"] == "user"
-    ] == ["must persist"]
+    assert context.toDocument() == before
+    assert len(context.turns()) == 0
+    assert agent._harness.status == "created"
 
 
-def test_validation_failure_after_success_replaces_the_last_status(tmp_path):
+def test_pre_start_failure_never_returns_created(tmp_path):
+    agent = Agent(makeConfig(tmp_path))
+    harness = agent._harness
+    assert harness._runLock.acquire(blocking=False)
+    try:
+        result = agent.run(agent.newContext(), "blocked")
+    finally:
+        harness._runLock.release()
+
+    assert result.status == "failed"
+    assert result.errorKind == "harness"
+    assert "already running" in result.error
+
+
+def test_validation_failure_after_success_does_not_replace_the_last_status(
+    tmp_path,
+):
     agent = Agent(
         AgentConfigBuilder(makeConfig(tmp_path)).harness(NoStageHarness)
     )
@@ -365,28 +397,27 @@ def test_validation_failure_after_success_replaces_the_last_status(tmp_path):
     assert agent._harness.status == "succeeded"
     invalid = agent.newContext()
     invalid.setAlwaysOnText("system")
+    before = invalid.toDocument()
 
     with pytest.raises(ValueError, match="context stage"):
         agent.run(invalid, "second")
 
-    assert agent._harness.status == "failed"
-    assert "context stage" in agent._harness.error
+    assert invalid.toDocument() == before
+    assert agent._harness.status == "succeeded"
 
 
-def test_unknown_required_capability_keeps_the_appended_turn(tmp_path):
+def test_unknown_required_capability_raises_before_appending_the_turn(tmp_path):
     agent = Agent(makeConfig(tmp_path))
     context = agent.newContext()
     context.setRequiredCapabilities(["not-a-feature"])
+    before = context.toDocument()
 
     with pytest.raises(ValueError, match="Unknown harness feature"):
-        agent.run(context, "must remain")
+        agent.run(context, "must not remain")
 
-    assert agent._harness.status == "failed"
-    assert "Unknown harness feature" in agent._harness.error
-    assert [
-        entry["content"]["text"]
-        for entry in context.toDocument()["body"]["entries"]
-    ] == ["must remain"]
+    assert context.toDocument() == before
+    assert len(context.turns()) == 0
+    assert agent._harness.status == "created"
 
 
 def test_context_save_and_token_usage_are_idle_only(tmp_path):
@@ -400,9 +431,9 @@ def test_context_save_and_token_usage_are_idle_only(tmp_path):
     def blocking() -> None:
         entered.set()
         gate.wait(5)
-        EchoHarness._executeNative(agent._harness)
+        EchoHarness.execute(agent._harness)
 
-    agent._harness._executeNative = blocking
+    agent._harness.execute = blocking
     outcomes = []
 
     def work() -> None:
@@ -432,7 +463,7 @@ def test_failed_new_agent_construction_leaves_the_old_agent_usable(
     oldCfg = agent.cfg
     context = agent.newContext()
 
-    def fail(self, config):
+    def fail(self, config, runtime):
         raise RuntimeError("candidate construction failed")
 
     monkeypatch.setattr(EchoTwoHarness, "__init__", fail)
@@ -532,10 +563,11 @@ def test_failed_run_preserves_history_and_reports_new_turns(tmp_path):
     def fail() -> None:
         raise RuntimeError("native failed")
 
-    agent._harness._executeNative = fail
+    agent._harness.execute = fail
     result = agent.run(context, "kept after failure")
 
     assert result.status == "failed"
+    assert result.errorKind == "harness"
     assert "native failed" in result.error
     assert result.turns == 1
     assert [
@@ -552,6 +584,7 @@ def test_unsupported_run_preserves_history_and_reports_new_turns(tmp_path):
     result = agent.run(context, "kept after unsupported")
 
     assert result.status == "unsupported"
+    assert result.errorKind == "unsupported"
     assert result.turns == 1
     assert [
         entry["content"]["text"]
@@ -569,6 +602,7 @@ def test_cancelled_run_preserves_history_and_reports_new_turns(tmp_path):
     result = agent.run(context, "kept after cancellation")
 
     assert result.status == "cancelled"
+    assert result.errorKind == "cancelled"
     assert result.turns == 1
     assert [
         entry["content"]["text"]
@@ -581,15 +615,15 @@ def test_run_turns_counts_all_new_turns_added_by_the_run(tmp_path):
     context = agent.newContext()
 
     def execute(harness) -> None:
-        harness._context.appendUser("inner")
-        harness._text = "ok"
+        harness.context.appendUser("inner")
+        harness.complete("ok")
 
-    original = EchoHarness._executeNative
-    EchoHarness._executeNative = execute
+    original = EchoHarness.execute
+    EchoHarness.execute = execute
     try:
         result = agent.run(context, "outer")
     finally:
-        EchoHarness._executeNative = original
+        EchoHarness.execute = original
 
     assert result.status == "succeeded"
     assert result.turns == 2
@@ -624,7 +658,7 @@ def test_after_turn_rules_do_not_apply_after_a_failed_run(tmp_path):
     def fail() -> None:
         raise RuntimeError("native failure")
 
-    agent._harness._executeNative = fail
+    agent._harness.execute = fail
     result = agent.run(context, "failed")
 
     assert result.status == "failed"

@@ -73,8 +73,8 @@ class OpenCodeHarness(Harness):
                 unique.append(path)
         return tuple(unique)
 
-    def __init__(self, config, runtime=None) -> None:
-        values = {} if runtime is None else runtime.environment
+    def __init__(self, config, runtime) -> None:
+        values = runtime.environment
         configFile = values.get("OPENCODE_CONFIG")
         self._configFile = (
             None if not configFile
@@ -86,7 +86,7 @@ class OpenCodeHarness(Harness):
         self._promptMode = "append"
         super().__init__(config, runtime)
 
-    def _requirements(self) -> EnvironmentRequirements:
+    def requirements(self) -> EnvironmentRequirements:
         values = self._environment()
         state: dict[str, Path] = {}
         database = values.get("OPENCODE_DB")
@@ -101,12 +101,8 @@ class OpenCodeHarness(Harness):
         )
 
     def listModels(self) -> list[ModelSpec]:
-        if not self._runLock.acquire(blocking=False):
-            raise RuntimeError("Cannot list models while the harness is running")
-        try:
-            return self._listModels()
-        finally:
-            self._runLock.release()
+        with self.modelEnvironment() as scope:
+            return self._listModels(scope)
 
     def _applyProviderConfig(
         self, overlay: dict, environment: dict, model: ModelSpec | None,
@@ -150,31 +146,30 @@ class OpenCodeHarness(Harness):
         providerOptions["baseURL"] = entry.gateway
         providerOptions["apiKey"] = entry.api_key
 
-    def _listModels(self) -> list[ModelSpec]:
-        with self._execution.open() as scope:
-            environment = scope.environment(self._environment())
-            environment["PWD"] = str(scope.workDirectory)
-            if self._configFile is not None:
-                environment["OPENCODE_CONFIG"] = str(self._configFile)
-            model = self._cfg.model()
-            if self._cfg.provider_config.providers and model is not None:
-                overlay = json.loads(
-                    environment.get("OPENCODE_CONFIG_CONTENT") or "{}"
-                )
-                if not isinstance(overlay, dict):
-                    raise ValueError(
-                        "OPENCODE_CONFIG_CONTENT must be a native config object"
-                    )
-                self._applyProviderConfig(overlay, environment, model)
-                environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
-            process = self._runner.run(
-                [self._executable, "models"],
-                cwd=scope.workDirectory,
-                environment=environment,
-                input="",
-                timeout=10,
-                runEnvironment=scope,
+    def _listModels(self, scope) -> list[ModelSpec]:
+        environment = scope.environment(self._environment())
+        environment["PWD"] = str(scope.workDirectory)
+        if self._configFile is not None:
+            environment["OPENCODE_CONFIG"] = str(self._configFile)
+        model = self._cfg.model()
+        if self._cfg.provider_config.providers and model is not None:
+            overlay = json.loads(
+                environment.get("OPENCODE_CONFIG_CONTENT") or "{}"
             )
+            if not isinstance(overlay, dict):
+                raise ValueError(
+                    "OPENCODE_CONFIG_CONTENT must be a native config object"
+                )
+            self._applyProviderConfig(overlay, environment, model)
+            environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
+        process = self.runner.run(
+            [self._executable, "models"],
+            cwd=scope.workDirectory,
+            environment=environment,
+            input="",
+            timeout=10,
+            runEnvironment=scope,
+        )
         if process.status == "timed_out":
             raise RuntimeError(
                 "OpenCode model listing timed out after 10 seconds"
@@ -219,9 +214,9 @@ class OpenCodeHarness(Harness):
             models.append(ModelSpec(provider, name))
         return models
 
-    def _executeNative(self) -> None:
-        context = self._context
-        scope = self._runEnvironment
+    def execute(self) -> None:
+        context = self.context
+        scope = self.runEnvironment
         workspace = self._runtime.paths.workspace
         model = self._cfg.model()
         if self._cfg.provider_config.providers and model is None:
@@ -241,7 +236,7 @@ class OpenCodeHarness(Harness):
         )
         database = scope.statePath("database")
         environment = scope.environment(
-            self._environment(), self._variables,
+            self._environment(), self.runInputs,
         )
         environment["PWD"] = str(workspace)
         if self._configFile is not None:
@@ -254,7 +249,7 @@ class OpenCodeHarness(Harness):
                 "OPENCODE_CONFIG_CONTENT must be a native config object"
             )
         self._applyProviderConfig(overlay, environment, model)
-        serialized = self._serializer.serialize(context)
+        serialized = self.serializer.serialize(context)
         if self._promptMode == "append":
             alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(
                 "AGENTS.md",
@@ -301,23 +296,23 @@ class OpenCodeHarness(Harness):
             if not session.startswith("ses_"):
                 raise ValueError("Invalid native session id")
             command.extend(["--session", session])
-        version = self._runner.run(
+        version = self.runner.run(
             [self._executable, "--version"],
             cwd=workspace,
             environment=environment,
             input="",
             timeout=10,
-            cancellation=self._cancelled,
+            cancellation=self.cancellationRequested,
             runEnvironment=scope,
         )
         if (
             version.status != "exited"
             or version.returncode != 0
         ):
-            self._status = (
-                "cancelled" if version.status == "cancelled" else "failed"
-            )
-            self._error = (
+            if version.status == "cancelled":
+                self.cancel()
+                return
+            self.fail(
                 "OpenCode version probe timed out after 10 seconds"
                 if version.status == "timed_out"
                 else version.error or "OpenCode version probe failed"
@@ -341,36 +336,44 @@ class OpenCodeHarness(Harness):
                 context.setProductSessionID(sessionID)
             if kind == "text":
                 text.append(content)
-                self._text = "\n".join(text)
             if error:
                 event_error = error
-            self._emit(kind, content)
+            self.emit(kind, content)
 
-        process = self._runner.run(
+        process = self.runner.run(
             command,
             cwd=workspace,
             environment=environment,
             input=serialized.message,
-            cancellation=self._cancelled,
+            cancellation=self.cancellationRequested,
             onLine=receive,
             runEnvironment=scope,
         )
-        self._status = (
-            "cancelled" if process.status == "cancelled" else "failed"
-        )
+        result = "\n".join(text)
+        artifacts = {"database": database} if database is not None else {}
+        if process.status == "cancelled":
+            if result:
+                context.appendAssistant(result)
+            self.cancel(text=result, artifacts=artifacts)
+            return
         if (
             process.status == "exited" and process.returncode == 0
             and event_count and event_error is None
         ):
-            self._status = "succeeded"
-        self._error = process.error or event_error or (
+            if result:
+                context.appendAssistant(result)
+            self.complete(result, artifacts=artifacts)
+            return
+        error = process.error or event_error or (
             "No OpenCode events received" if not event_count else None
         )
-        self._artifacts = (
-            {"database": database} if database is not None else {}
+        if result:
+            context.appendAssistant(result)
+        self.fail(
+            error or "OpenCode run failed",
+            text=result,
+            artifacts=artifacts,
         )
-        if self._text:
-            context.appendAssistant(self._text)
 
     @staticmethod
     def _decodeEvent(value: object) -> tuple[str, str, str | None, str | None]:

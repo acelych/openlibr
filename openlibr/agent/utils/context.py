@@ -12,8 +12,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 import stat
 from threading import Event, Lock
+from types import MappingProxyType
 from typing import Mapping
 from uuid import uuid4
+
+from ..prompts import referenceLocation
 
 
 _SCHEMA_VERSION = 1
@@ -1529,6 +1532,18 @@ class AgentContext:
     def turnIds(self) -> tuple[str, ...]:
         return tuple(self._body._orderedTurnIds())
 
+    def entries(self) -> tuple[Entry, ...]:
+        return self._body.entries()
+
+    def resources(self) -> Mapping[str, ResourceRef]:
+        return MappingProxyType(dict(self._resources._resources))
+
+    def lastUserMessage(self) -> str:
+        for entry in reversed(self._body.entries()):
+            if entry.role == "user":
+                return self._entryText(entry)
+        return ""
+
     def onEachTurn(self) -> "AgentContext.TurnRuleBuilder":
         return AgentContext.TurnRuleBuilder(self)
 
@@ -1697,6 +1712,37 @@ class AgentContext:
     def _syncReferences(self) -> None:
         entries = (*self._body.entries(), *self._body.eachTurnEntries())
         self._resources._recount(entries)
+
+    @staticmethod
+    def _fallbackText(item: object) -> str:
+        if isinstance(item, ResourceRef):
+            return (
+                f"[unsupported resource {item.id} ({item.mediaType}, "
+                f"{item.size} bytes)]"
+            )
+        return f"[unsupported content {type(item).__name__}]"
+
+    def _entryText(self, entry: Entry) -> str:
+        content = entry.content
+        if isinstance(content, str):
+            return content
+        if content.loadMode == "reference":
+            return referenceLocation(content.origin, "none")
+        try:
+            value = self._resources.materialize(content.id)
+        except ValueError:
+            return self._fallbackText(content)
+        if not isinstance(value, str):
+            return self._fallbackText(content)
+        if isinstance(content.loadMode, tuple):
+            _, start, end = content.loadMode
+            lines = value.splitlines()
+            if end > len(lines):
+                raise ValueError(
+                    f"Resource excerpt is out of range: {content.id}"
+                )
+            return "\n".join(lines[start - 1:end])
+        return value
 
     def toDocument(self) -> dict[str, object]:
         return {

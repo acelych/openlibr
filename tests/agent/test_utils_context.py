@@ -946,3 +946,38 @@ def test_serializer_uses_none_content_for_tool_call_only_assistant(tmp_path):
     assert serialized.messages[-1]["role"] == "assistant"
     assert serialized.messages[-1]["content"] is None
     assert serialized.messages[-1]["tool_calls"][0]["id"] == "call-1"
+
+
+def test_public_context_read_views_expose_entries_resources_and_last_user(
+    tmp_path,
+):
+    path = tmp_path / "source.md"
+    path.write_text("line one\nline two\n", encoding="utf-8")
+    context = AgentContext("read-views", tmp_path)
+    context.setAlwaysOnText("system rule")
+    context.appendUser("first question")
+    context.appendAssistant("first answer")
+    context.appendUser("second question")
+
+    entries = context.entries()
+    assert [entry.role for entry in entries] == [
+        "system", "user", "assistant", "user",
+    ]
+    resources = context.resources()
+    assert resources == {}
+
+    context.setAlwaysOn(path)
+    resource = next(iter(context.resources().values()))
+    assert isinstance(resource, ResourceRef)
+    with pytest.raises(TypeError):
+        context.resources()["other"] = resource
+
+    assert context.lastUserMessage() == "second question"
+
+    fileContext = AgentContext("file-user", tmp_path)
+    fileContext.setAlwaysOn(path)
+    fileContext.insertFile(path)
+    assert fileContext.lastUserMessage() == "line one\nline two\n"
+
+    empty = AgentContext("empty", tmp_path)
+    assert empty.lastUserMessage() == ""

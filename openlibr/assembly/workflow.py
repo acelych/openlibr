@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Iterable
 
@@ -20,6 +21,7 @@ class WorkflowAssembly:
     def __init__(
         self, config: Config, agentConfig: AgentConfig, *,
         agentDirectory: str | Path | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         paths = {
             name: (
@@ -30,6 +32,8 @@ class WorkflowAssembly:
         self._paths = paths
         self._model = config.model
         self._agentConfig = agentConfig
+        self._agentDirectory = AgentConfig.adapterDirectory(agentDirectory)
+        self._environment = {} if environment is None else dict(environment)
         self._harness = HarnessAssembler(agentConfig)
         self._policies = WorkflowPolicyAssembler(
             configFile=config.configFile,
@@ -37,7 +41,8 @@ class WorkflowAssembly:
             logsPath=paths.get("logs"),
             artifactPath=paths.get("artifacts"),
             agentConfig=agentConfig,
-            agentDirectory=AgentConfig.adapterDirectory(agentDirectory),
+            agentDirectory=self._agentDirectory,
+            environment=self._environment,
         )
         self._isolation = WorkflowIsolation(resourcePaths=paths)
 
@@ -73,7 +78,10 @@ class WorkflowAssembly:
             libraryRoot=libraryRoot,
         )
         builder = self._agentConfig.toBuilder()
+        builder.paths.adapter(self._agentDirectory)
         builder.paths.workspace(target.workDirectory)
+        if self._environment:
+            builder.environment.update(self._environment)
         builder.exec.policy(policy)
         if self._model is not None:
             builder.model(self._harness.model(self._model))

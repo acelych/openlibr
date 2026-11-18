@@ -4,13 +4,16 @@ import pytest
 
 from openlibr.agent import (
     AgentConfig,
+    AgentRuntime,
+    EnvironmentPolicy,
+    Harness,
     HarnessConfig,
     ModelEntry,
     ModelSpec,
+    PathConfig,
     ProviderConfig,
     ProviderEntry,
 )
-from openlibr.agent import Harness
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 
 
@@ -23,14 +26,21 @@ def providers(name="vendor", gateway="https://example.test/v1", api="secret"):
     })
 
 
-def test_native_requires_and_reads_the_native_provider_entry():
+def test_native_requires_and_reads_the_native_provider_entry(tmp_path):
     config = AgentConfig(
         HarnessConfig(NativeHarness), providers("native"),
         model=ModelSpec("native", "model"),
     )
+    work = tmp_path / "work"
+    work.mkdir()
+    runtime = AgentRuntime(
+        PathConfig(work, tmp_path / "adapter"),
+        {},
+        EnvironmentPolicy(mode="host"),
+    )
 
     Harness.validate(config)
-    native = NativeHarness(config)
+    native = NativeHarness(config, runtime)
 
     assert native._baseUrl == "https://example.test/v1"
     assert native._endpoint == "https://example.test/v1/chat/completions"

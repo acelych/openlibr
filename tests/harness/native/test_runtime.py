@@ -32,7 +32,7 @@ def contextFor(tmp_path, *alwaysOn):
 
 def bodyEntries(context):
     return [
-        entry for entry in context._body.entries()
+        entry for entry in context.entries()
         if entry.section == "body"
     ]
 

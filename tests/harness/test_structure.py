@@ -35,7 +35,9 @@ def test_configuration_modules_are_split_by_responsibility():
 
 def test_single_abstract_harness_and_shared_lifecycle():
     assert isabstract(Harness)
-    assert Harness.__abstractmethods__ == {"_executeNative", "listModels"}
+    assert Harness.__abstractmethods__ == {"execute", "listModels"}
+    assert not hasattr(Harness, "_executeNative")
+    assert not hasattr(Harness, "_setRuntime")
     assert not hasattr(Harness, "validateInstallation")
     for name in ("implementations", "names", "unregister"):
         assert not hasattr(Harness, name)
@@ -43,7 +45,7 @@ def test_single_abstract_harness_and_shared_lifecycle():
     assert not isabstract(NativeHarness)
     assert OpenCodeHarness._runInContext is Harness._runInContext
     assert NativeHarness._runInContext is Harness._runInContext
-    with pytest.raises(TypeError, match="Override _executeNative"):
+    with pytest.raises(TypeError, match="Override execute"):
         class Bypass(Harness):
             def _runInContext(self, context, **options):
                 pass
@@ -68,18 +70,18 @@ def test_products_are_explicit_types_not_a_catalog():
     [
         "_runInContext", "_runLocked", "_startRun", "_validateContext",
         "_validateRunArguments", "_executeWithScope", "tokenUsage",
-        "validate",
+        "validate", "complete", "fail", "cancel",
     ],
 )
 def test_shared_lifecycle_methods_cannot_be_overridden(method):
-    with pytest.raises(TypeError, match="Override _executeNative"):
+    with pytest.raises(TypeError, match="Override execute"):
         type(
             f"LifecycleOverride_{method.lstrip('_')}",
             (Harness,),
             {
                 "name": f"lifecycle-override-{method.lstrip('_')}",
                 method: lambda self: None,
-                "_executeNative": lambda self: None,
+                "execute": lambda self: None,
             },
         )
 
@@ -94,17 +96,25 @@ def test_subclasses_may_implement_hooks():
         def listModels(self):
             return [ModelSpec("hook", "model")]
 
-        def _requirements(self):
-            return super()._requirements()
+        def requirements(self):
+            return super().requirements()
 
         def _createSerializer(self):
             return super()._createSerializer()
 
-        def _executeNative(self):
+        def execute(self):
             pass
 
     assert HookHarness.name == "hook-harness-test"
     assert not hasattr(Harness, "implementations")
+
+
+def test_provider_required_is_inherited_by_subclasses():
+    class InheritedProviderHarness(NativeHarness):
+        name = "inherited-provider"
+
+    assert InheritedProviderHarness.providerRequired is True
+    assert InheritedProviderHarness.providerId == "native"
 
 
 def test_fixed_provider_id_requires_provider_required():
@@ -120,7 +130,7 @@ def test_fixed_provider_id_requires_provider_required():
             def listModels(self):
                 return []
 
-            def _executeNative(self):
+            def execute(self):
                 pass
 
 
@@ -129,13 +139,13 @@ def test_adapter_extension_defaults_are_product_neutral():
     assert Harness.supportedVersion is None
     assert OpenCodeHarness.supportedVersion == "1.19.4"
     assert NativeHarness.supportedVersion is None
-    assert Harness.pathSettings() == ()
-    assert Harness.configPathSettings() == ()
     assert Harness.prerequisitePaths(group) == ()
     assert Harness.protectedPaths(group) == ()
     assert Harness.protectedPaths(group, environment={}) == ()
     Harness.validateExecutionPolicy(object())
+    assert Harness.modelSelector(ModelSpec("vendor", "model")) == "vendor/model"
     assert Harness.formatModel(ModelSpec("vendor", "model")) == "vendor/model"
+    assert NativeHarness.modelSelector(ModelSpec("native", "model")) == "model"
     assert NativeHarness.formatModel(ModelSpec("native", "model")) == "model"
     assert ("HTTP worker", NativeHarness.transportPath()) in (
         NativeHarness.prerequisitePaths(group)
@@ -246,7 +256,7 @@ assert "openlibr.agent.harness.entry" not in sys.modules
 assert "openlibr.config" not in sys.modules
 assert "openlibr.core" not in sys.modules
 assert "openlibr.workflows" not in sys.modules
-assert "RunEnvironment" not in agent.__all__
+assert "RunEnvironment" in agent.__all__
 '''
     result = subprocess.run(
         [sys.executable, "-I", "-c", code, str(root)], cwd=tmp_path,
@@ -275,3 +285,27 @@ def test_workflow_controller_does_not_import_terminal_rendering():
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.extend(node.module.split("."))
     assert not {"yaml", "cli", "channel", "output"}.intersection(modules)
+
+
+def test_hook_callable_kind_is_enforced():
+    class_hooks = (
+        "parseModel", "modelSelector", "formatModel", "protectedPaths",
+        "prerequisitePaths", "_validateFixedConfig", "validateExecutionPolicy",
+        "default", "_configure",
+    )
+    for hook in class_hooks:
+        with pytest.raises(TypeError, match="class-level hook"):
+            type(
+                f"WrongClassHook_{hook.lstrip('_')}",
+                (Harness,), {hook: lambda self, *args: None},
+            )
+
+    instance_hooks = (
+        "requirements", "_createSerializer", "listModels", "execute",
+    )
+    for hook in instance_hooks:
+        with pytest.raises(TypeError, match="instance-level hook"):
+            type(
+                f"WrongInstanceHook_{hook.lstrip('_')}",
+                (Harness,), {hook: classmethod(lambda cls, *args: None)},
+            )

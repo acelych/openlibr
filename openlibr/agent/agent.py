@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from .utils.config import AgentConfig, ModelSpec
+from .utils.config import AgentConfig, AgentRuntime, ModelSpec
 from .utils.configbuilder import AgentConfigBuilder
 from .utils.context import AgentContext
 
@@ -18,6 +18,7 @@ class AgentResult:
     """Read-only snapshot of one run; diagnostics stay in events and logs."""
 
     _statuses = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
+    _errorKinds = frozenset({None, "harness", "unsupported", "cancelled", "artifact"})
 
     def __init__(
         self,
@@ -26,6 +27,7 @@ class AgentResult:
         error: str | None = None,
         artifacts: Mapping[str, Path] | None = None,
         turns: int = 0,
+        errorKind: str | None = None,
     ) -> None:
         if status not in self._statuses:
             raise ValueError(f"Invalid agent result status: {status}")
@@ -37,11 +39,14 @@ class AgentResult:
             raise TypeError("Agent result artifacts must be a mapping")
         if type(turns) is not int:
             raise TypeError("Agent result turns must be an integer")
+        if errorKind not in self._errorKinds:
+            raise ValueError(f"Invalid agent result error kind: {errorKind}")
         self._status = status
         self._text = text
         self._error = error
         self._artifacts = dict(artifacts or {})
         self._turns = turns
+        self._errorKind = errorKind
 
     @property
     def status(self) -> str:
@@ -62,6 +67,10 @@ class AgentResult:
     @property
     def turns(self) -> int:
         return self._turns
+
+    @property
+    def errorKind(self) -> str | None:
+        return self._errorKind
 
     @property
     def complete(self) -> bool:
@@ -98,18 +107,34 @@ class Agent:
 
     def _buildHarness(self):
         impl = self._cfg.harness.impl
-        try:
-            return impl(self._cfg, self._runtime)
-        except TypeError as error:
-            if "positional" not in str(error):
-                raise
-            harness = impl(self._cfg)
-            harness._setRuntime(self._runtime)
-            return harness
+        harness = impl(self._cfg, self._runtime)
+        if harness.runtime != self._runtime:
+            raise ValueError(
+                "Harness construction did not preserve the Agent runtime"
+            )
+        return harness
 
     @property
     def cfg(self) -> AgentConfig:
         return deepcopy(self._cfg)
+
+    @property
+    def runtime(self) -> AgentRuntime:
+        return self._runtime
+
+    def toBuilder(self) -> AgentConfigBuilder:
+        """Return a builder seeded with both the static config and this runtime.
+
+        Unlike ``AgentConfig.toBuilder()``, which is static-only, the derived
+        builder keeps the workspace, adapter directory, environment and exec
+        policy used by this Agent.
+        """
+        builder = AgentConfigBuilder(self._cfg)
+        builder.paths.workspace(self._runtime.paths.workspace)
+        builder.paths.adapter(self._runtime.paths.adapter)
+        builder.environment.update(self._runtime.environment)
+        builder.exec.policy(self._runtime.exec)
+        return builder
 
     def newContext(self, base: Path | str | None = None) -> AgentContext:
         location = self._runtime.paths.workspace if base is None else base
@@ -184,6 +209,14 @@ class Agent:
         capabilities = set(context.requiredCapabilities())
         onEvent = context.observer()
 
+        self._harness._validateRunInputs(
+            context,
+            cancellation=cancellation,
+            environment=variables,
+            requiredFeatures=capabilities,
+            onEvent=onEvent,
+        )
+
         if not self._runLock.acquire(blocking=False):
             raise RuntimeError("Agent does not support overlapping runs")
         contextAcquired = False
@@ -195,19 +228,37 @@ class Agent:
             contextAcquired = True
             before = set(context.turnIds())
             context.appendUser(message)
-            self._harness._runInContext(
-                context,
-                cancellation=cancellation,
-                environment=variables,
-                requiredFeatures=capabilities,
-                onEvent=onEvent,
-            )
+            failure: Exception | None = None
+            try:
+                self._harness._runInContext(
+                    context,
+                    cancellation=cancellation,
+                    environment=variables,
+                    requiredFeatures=capabilities,
+                    onEvent=onEvent,
+                )
+            except Exception as error:
+                # The base harness records run-time failures as a terminal
+                # result; they must not escape the Agent run.
+                failure = error
+            status = self._harness.status
+            error = self._harness.error
+            errorKind = self._harness.errorKind
+            if failure is not None and status not in {
+                "failed", "cancelled", "unsupported",
+            }:
+                # A failure before the run started must never be reported with
+                # the harness's previous state (including ``created``).
+                status = "failed"
+                error = f"{type(failure).__name__}: {failure}"
+                errorKind = "harness"
             return AgentResult(
-                self._harness.status,
+                status,
                 self._harness.text,
-                self._harness.error,
+                error,
                 self._harness.artifacts,
                 len(set(context.turnIds()) - before),
+                errorKind=errorKind,
             )
         finally:
             if contextAcquired:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -39,6 +40,7 @@ class WorkflowInvocation:
             )
             validateWorkflowResources(
                 self.config, materials, self.config.getPath("library"),
+                environment=os.environ,
             )
             self._prepared = (materials, requestKey(self.request))
         return self
@@ -197,6 +199,7 @@ class WorkflowInvocation:
                 createWorkflowAgent,
                 self.config, work, resolvedMaterials, taskDirectory,
                 controller.library.root,
+                environment=os.environ,
             )
             return WorkflowRunner(
                 controller, taskDirectory=taskDirectory, materialsFile=materialsFile,

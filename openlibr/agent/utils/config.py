@@ -739,6 +739,18 @@ class AgentConfig:
         return products
 
     @classmethod
+    def modelSelector(
+        cls, harness: str | None, model: ModelSpec,
+        implementations: Mapping[str, type] | None = None,
+    ) -> str:
+        """Return the stable selector saved by downstream configuration."""
+        impl = None if implementations is None else implementations.get(harness)
+        return (
+            f"{model.provider}/{model.name}"
+            if impl is None else impl.modelSelector(model)
+        )
+
+    @classmethod
     def modelLabel(
         cls, harness: str | None, model: ModelSpec,
         implementations: Mapping[str, type] | None = None,
@@ -753,52 +765,57 @@ class AgentConfig:
     @classmethod
     def createFrom(
         cls, root: str | Path, sections: Mapping[str, object], *,
-        impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
+        impl: type,
         validateCandidate: Callable[["AgentConfig"], None] | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> "AgentConfig":
-        """Validate one creation request and publish it as a new configuration."""
+        """Validate one creation request and publish it as a new configuration.
+
+        Creation always requires the harness implementation selected at the
+        application boundary; a harness-less configuration is never persisted.
+        """
+        if impl is None:
+            raise ValueError("Agent configuration creation requires a harness impl")
         directory = cls.adapterDirectory(root)
-        base = cls(None if impl is None else HarnessConfig(impl))
+        base = cls(HarnessConfig(impl))
         candidate = base.withSections(
-            sections, implementations=implementations, requireHarness=True,
+            sections, impl=impl, requireHarness=True,
+            environment=environment,
         )
         if validateCandidate is not None:
             validateCandidate(candidate)
         candidate.saveTo(directory, expectedRevision=None)
-        return cls.loadFrom(
-            directory, impl=impl, implementations=implementations,
-        )
+        return cls.loadFrom(directory, impl=impl)
 
     @classmethod
     def updateFrom(
         cls, root: str | Path, patch: Mapping[str, object], *,
-        expectedRevision: int, impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
+        expectedRevision: int, impl: type,
         validateCandidate: Callable[["AgentConfig"], None] | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> "AgentConfig":
         """Validate one update request and publish it against ``expectedRevision``."""
+        if impl is None:
+            raise ValueError("Agent configuration update requires a harness impl")
         directory = cls.adapterDirectory(root)
         expected = cls._expectedRevision(expectedRevision)
-        current = cls.loadFrom(
-            directory, impl=impl, implementations=implementations,
-        )
+        current = cls.loadFrom(directory, impl=impl)
         if expected is not None and current.revision != expected:
             raise cls._revisionConflict(expected, current.revision)
         candidate = current.withSections(
-            patch, implementations=implementations, requireHarness=True,
+            patch, impl=impl, requireHarness=True,
+            environment=environment,
         )
         if validateCandidate is not None:
             validateCandidate(candidate)
         candidate.saveTo(directory, expectedRevision=expected)
-        return cls.loadFrom(
-            directory, impl=impl, implementations=implementations,
-        )
+        return cls.loadFrom(directory, impl=impl)
 
     def withSections(
         self, sections: Mapping[str, object], *,
-        implementations: Mapping[str, type] | None = None,
+        impl: type | None = None,
         requireHarness: bool = False,
+        environment: Mapping[str, str] | None = None,
     ) -> "AgentConfig":
         """Return a validated candidate carrying the requested section patch."""
         if not isinstance(sections, Mapping):
@@ -810,16 +827,14 @@ class AgentConfig:
             )
         document = self.toDocument()
         self._mergeProviderConfig(document, sections.get("provider_config"))
-        impl = (
-            self._harness.impl
-            if self._harness is not None else None
-        )
-        candidate = self.fromDocument(
-            document, impl=impl, implementations=implementations,
-        )
-        if candidate.harness is not None and candidate.harness.impl is not None:
+        if impl is None and self._harness is not None:
+            impl = self._harness.impl
+        candidate = self.fromDocument(document, impl=impl)
+        if requireHarness or (
+            candidate.harness is not None and candidate.harness.impl is not None
+        ):
             candidate.toBuilder().build()
-        candidate._validateProtectedPaths()
+        candidate._validateProtectedPaths(environment)
         return candidate
 
     def protectedPaths(
@@ -838,24 +853,42 @@ class AgentConfig:
         snapshot = self.loadModels(root)
         return ModelConfig(stale=True) if snapshot is None else snapshot
 
-    def refreshModels(self, root: str | Path | None = None) -> ModelConfig:
-        """Discover this configuration's models and atomically refresh the cache."""
+    def refreshModels(
+        self, root: str | Path | None = None, *,
+        runtime: AgentRuntime | None = None,
+    ) -> ModelConfig:
+        """Discover this configuration's models and atomically refresh the cache.
+
+        ``runtime`` lets an application pass the same workspace, environment,
+        adapter and exec inputs used to construct its Agent.  Standalone callers
+        may omit it and get the management default.
+        """
         group = self.harness
         if group is None or group.impl is None:
             raise ValueError(
                 "Harness impl must be bound before model discovery"
             )
         directory = self.adapterDirectory(root)
-        specs = group.impl(self).listModels()
+        if runtime is None:
+            runtime = AgentRuntime(
+                PathConfig(Path.cwd(), directory),
+                {},
+                EnvironmentPolicy(mode="host", inherit_home=True),
+            )
+        elif not isinstance(runtime, AgentRuntime):
+            raise TypeError("Model discovery runtime must be an AgentRuntime")
+        specs = group.impl(self, runtime).listModels()
         snapshot = ModelConfig(
             specs, ModelConfig.timestamp(), False, group.impl.name,
         )
         snapshot.save(self.modelsPath(directory))
         return ModelConfig.requireFresh(self.modelsPath(directory))
 
-    def _validateProtectedPaths(self) -> None:
+    def _validateProtectedPaths(
+        self, environment: Mapping[str, str] | None = None,
+    ) -> None:
         try:
-            self.protectedPaths()
+            self.protectedPaths(environment=environment)
         except Exception as error:
             raise ValueError(
                 f"Agent protected paths failed: {error}"
@@ -890,6 +923,12 @@ class AgentConfig:
         )
 
     def toBuilder(self):
+        """Return a static-only builder; runtime inputs are not copied.
+
+        Workspace, adapter directory, environment and exec are application
+        runtime inputs rather than AgentConfig values.  Use ``Agent.toBuilder``
+        when the derived builder must keep the current runtime.
+        """
         from .configbuilder import AgentConfigBuilder
 
         return AgentConfigBuilder(self)
@@ -1034,6 +1073,14 @@ class AgentConfig:
         keeps the current revision, matching the historical contract.
         """
         self.validateStatic()
+        group = self.harness
+        if group is None or group.impl is None:
+            raise ValueError(
+                "Agent configuration cannot be persisted without a harness impl"
+            )
+        from ..harness.base import Harness
+
+        Harness.validate(self)
         target = (
             Path(path).expanduser() if path is not None
             else self.configPath()
@@ -1084,6 +1131,7 @@ class AgentConfig:
             except FileNotFoundError:
                 pass
             raise
+        self._revision = revision
         if target == self.configPath(directory):
             group = self.harness
             harness = None if group is None or group.impl is None else getattr(
@@ -1120,31 +1168,24 @@ class AgentConfig:
     def open(
         cls, directory: str | Path | None = None, *,
         impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
         """Open the configuration owned by one Agent directory.
 
-        This is the complete downstream opening use case: the directory is
-        resolved through ``adapterDirectory`` and the stored implementation
-        name is resolved through the caller's explicit mapping. Callers do not
-        compose those two steps themselves.
+        The directory is resolved through ``adapterDirectory`` and the caller
+        supplies the harness implementation selected at the application
+        boundary.
         """
-        return cls.loadFrom(
-            directory, impl=impl, implementations=implementations,
-        )
+        return cls.loadFrom(directory, impl=impl)
 
     @classmethod
     def loadFrom(
         cls, root: str | Path | None = None, *, impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
         """Load the configuration owned by the Agent directory ``root``."""
         directory = cls.adapterDirectory(root)
         path = directory / "config.json"
         try:
-            return cls.load(
-                path, impl=impl, implementations=implementations,
-            )
+            return cls.load(path, impl=impl)
         except FileNotFoundError:
             raise FileNotFoundError(
                 f"Agent configuration not found: {path}"
@@ -1197,7 +1238,6 @@ class AgentConfig:
     @classmethod
     def load(
         cls, path: Path | str, *, impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
         target = Path(path).expanduser()
         try:
@@ -1214,9 +1254,7 @@ class AgentConfig:
             )
         except json.JSONDecodeError as error:
             raise ValueError("Configuration file is not valid JSON") from error
-        return cls.fromDocument(
-            document, impl=impl, implementations=implementations,
-        )
+        return cls.fromDocument(document, impl=impl)
 
     def toDocument(self) -> dict[str, object]:
         from .configcodec import AgentConfigCodec
@@ -1226,10 +1264,8 @@ class AgentConfig:
     @classmethod
     def fromDocument(
         cls, document: Mapping[str, object], *, impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
     ) -> "AgentConfig":
         from .configcodec import AgentConfigCodec
 
-        return AgentConfigCodec.decode(
-            document, impl=impl, implementations=implementations,
+        return AgentConfigCodec.decode(document, impl=impl,
         )

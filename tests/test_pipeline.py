@@ -9,6 +9,7 @@ from openlibr.agent import (
     Agent,
     AgentConfig,
     EnvironmentPolicy,
+    Harness,
     HarnessConfig,
     ModelEntry,
     ModelSpec,
@@ -198,3 +199,78 @@ def test_explicit_environment_policy_reaches_the_runtime(tmp_path, monkeypatch):
     agent = createAgent(config, environmentPolicy=policy)
 
     assert agent._runtime.exec == policy
+
+
+def test_create_agent_keeps_the_explicit_adapter_and_network_runtime(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(
+        OpenCodeHarness, "listModels",
+        lambda self: [ModelSpec("vendor", "model")],
+    )
+    directory = AgentConfig.adapterDirectory(tmp_path / "custom-agent")
+    AgentConfig(
+        HarnessConfig(OpenCodeHarness), providerConfig(),
+    ).saveTo(directory, expectedRevision=None)
+    config = hostConfig(tmp_path, "vendor/model")
+    policy = EnvironmentPolicy(mode="host", inherit_home=True, network=False)
+
+    agent = createAgent(
+        config, agentDirectory=directory, environmentPolicy=policy,
+    )
+
+    assert agent.runtime.paths.adapter == directory
+    assert agent.runtime.exec.network is False
+    assert agent.toBuilder().runtime() == agent.runtime
+
+
+def test_list_harness_models_passes_the_runtime_through(tmp_path, monkeypatch):
+    from openlibr.agent import AgentRuntime, PathConfig
+
+    writeAgentConfig(tmp_path)
+    seen = []
+
+    def capture(self):
+        seen.append(self.runtime)
+        return [ModelSpec("vendor", "model")]
+
+    monkeypatch.setattr(OpenCodeHarness, "listModels", capture)
+    runtime = AgentRuntime(
+        PathConfig(tmp_path / "work", tmp_path / "agent"), {"TOKEN": "value"},
+    )
+
+    assert listHarnessModels(
+        hostConfig(tmp_path), runtime=runtime,
+    ) == [ModelSpec("vendor", "model")]
+    assert seen == [runtime]
+
+
+class CustomOnlyHarness(Harness):
+    """A product that only exists in an explicit implementation mapping."""
+
+    name = "custom"
+
+    def listModels(self):
+        return [ModelSpec(self.name, "model")]
+
+    def execute(self) -> None:
+        self.complete("custom")
+
+
+def test_create_agent_defaults_to_the_config_implementation_mapping(tmp_path):
+    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
+    AgentConfig(HarnessConfig(CustomOnlyHarness)).saveTo(directory)
+    (tmp_path / "work").mkdir()
+    config = Config.load(
+        tmp_path / "config.json",
+        implementations={"custom": CustomOnlyHarness},
+    )
+    config.update({"paths": {"workDirectory": "work"}})
+
+    agent = createAgent(
+        config,
+        environmentPolicy=EnvironmentPolicy(mode="host", inherit_home=True),
+    )
+
+    assert config.implementations == {"custom": CustomOnlyHarness}
+    assert agent.cfg.harness.impl is CustomOnlyHarness

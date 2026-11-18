@@ -248,8 +248,11 @@ class WorkflowStatesExample:
         builder.exec.policy(EnvironmentPolicy(mode="sandbox", inherit_home=False))
         builder.harness(DummyHarness)
         builder.build().saveTo(directory, expectedRevision=None)
-        self._config = Config.load(root / "config.json")
+        self._config = Config.load(
+            root / "config.json", implementations=implementations,
+        )
         self._config.update({
+            "harness": DummyHarness.name,
             "model": "dummy-model",
             "paths": {
                 "library": str(root / "library"),

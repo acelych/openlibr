@@ -64,7 +64,6 @@ class AgentConfigCodec:
     @classmethod
     def decode(
         cls, document: Mapping[str, object], *, impl: type | None = None,
-        implementations: Mapping[str, type] | None = None,
     ) -> AgentConfig:
         if not isinstance(document, Mapping):
             raise ValueError("Configuration document must be a mapping")

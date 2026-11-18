@@ -18,15 +18,15 @@ class FlakyHarness(DummyHarness):
 
     name = "flaky"
 
-    def __init__(self, config) -> None:
-        super().__init__(config)
+    def __init__(self, config, runtime) -> None:
+        super().__init__(config, runtime)
         self._attempts = 0
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         self._attempts += 1
         if self._attempts == 1:
             raise RuntimeError("synthetic first-attempt failure")
-        super()._executeNative()
+        super().execute()
 
 
 def main() -> None:

@@ -253,7 +253,7 @@ def test_sandbox_network_false_never_reaches_the_host_endpoint(
     )
     monkeypatch.setattr(
         NativeHarness, "_listModels",
-        lambda self: [ModelSpec("native", "test/model")],
+        lambda self, scope: [ModelSpec("native", "test/model")],
     )
     try:
         agent = nativeAgent(

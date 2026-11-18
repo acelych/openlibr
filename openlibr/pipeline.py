@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import os
 from pathlib import Path
 from typing import Iterable
 
 from openlibr.agent import (
     Agent,
     AgentConfig,
+    AgentRuntime,
     EnvironmentPolicy,
     HarnessConfig,
-    HarnessProducts,
     ModelSpec,
 )
 
@@ -44,13 +45,13 @@ def createAgent(
     if selected is None:
         raise ValueError("OpenLibr harness is not configured")
     impl = (
-        HarnessProducts.mapping()
-        if implementations is None else implementations
+        config.implementations if implementations is None else implementations
     ).get(selected)
     if not isinstance(impl, type):
         raise ValueError(f"Unknown OpenLibr harness: {selected}")
     agentConfig = AgentConfig.open(agentDirectory, impl=impl)
     builder = agentConfig.toBuilder()
+    builder.paths.adapter(AgentConfig.adapterDirectory(agentDirectory))
     workspace = (
         projectDirectory if projectDirectory is not None
         else overrides.options.get("workDirectory")
@@ -80,8 +81,7 @@ def assembleHarnessConfig(
     if selected is None:
         raise ValueError("OpenLibr harness is not configured")
     impl = (
-        HarnessProducts.mapping()
-        if implementations is None else implementations
+        config.implementations if implementations is None else implementations
     ).get(selected)
     if not isinstance(impl, type):
         raise ValueError(f"Unknown OpenLibr harness: {selected}")
@@ -106,8 +106,7 @@ def agentConfigFromConfig(
     if selected is None:
         raise ValueError("OpenLibr harness is not configured")
     impl = (
-        HarnessProducts.mapping()
-        if implementations is None else implementations
+        config.implementations if implementations is None else implementations
     ).get(selected)
     if not isinstance(impl, type):
         raise ValueError(f"Unknown OpenLibr harness: {selected}")
@@ -117,20 +116,20 @@ def agentConfigFromConfig(
 def listHarnessModels(
     config: Config, *, agentDirectory: Path | str | None = None,
     implementations: Mapping[str, type] | None = None,
+    runtime: AgentRuntime | None = None,
 ) -> list[ModelSpec]:
     """Discover the Agent configuration catalog and refresh its cache."""
     selected = config.harness
     if selected is None:
         raise ValueError("OpenLibr harness is not configured")
     impl = (
-        HarnessProducts.mapping()
-        if implementations is None else implementations
+        config.implementations if implementations is None else implementations
     ).get(selected)
     if not isinstance(impl, type):
         raise ValueError(f"Unknown OpenLibr harness: {selected}")
     return list(
         AgentConfig.open(agentDirectory, impl=impl)
-        .refreshModels(agentDirectory)
+        .refreshModels(agentDirectory, runtime=runtime)
         .specs
     )
 
@@ -147,14 +146,15 @@ def validateWorkflowResources(
     *,
     agentDirectory: Path | str | None = None,
     implementations: Mapping[str, type] | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> None:
     """Preflight one workflow invocation before opening its run resources."""
+    environment = dict(os.environ) if environment is None else environment
     selected = config.harness
     if selected is None:
         raise ValueError("OpenLibr harness is not configured")
     impl = (
-        HarnessProducts.mapping()
-        if implementations is None else implementations
+        config.implementations if implementations is None else implementations
     ).get(selected)
     if not isinstance(impl, type):
         raise ValueError(f"Unknown OpenLibr harness: {selected}")
@@ -162,6 +162,7 @@ def validateWorkflowResources(
         config,
         AgentConfig.open(agentDirectory, impl=impl),
         agentDirectory=agentDirectory,
+        environment=environment,
     ).prepare(
         materialPaths=materialPaths, libraryRoot=libraryRoot,
     )
@@ -176,14 +177,15 @@ def createWorkflowAgent(
     *,
     agentDirectory: Path | str | None = None,
     implementations: Mapping[str, type] | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> Agent:
     """Create one Agent with the protected workflow environment."""
+    environment = dict(os.environ) if environment is None else environment
     selected = config.harness
     if selected is None:
         raise ValueError("OpenLibr harness is not configured")
     impl = (
-        HarnessProducts.mapping()
-        if implementations is None else implementations
+        config.implementations if implementations is None else implementations
     ).get(selected)
     if not isinstance(impl, type):
         raise ValueError(f"Unknown OpenLibr harness: {selected}")
@@ -191,6 +193,7 @@ def createWorkflowAgent(
         config,
         AgentConfig.open(agentDirectory, impl=impl),
         agentDirectory=agentDirectory,
+        environment=environment,
     ).create(
         workDirectory=workDirectory,
         materialPaths=materialPaths,

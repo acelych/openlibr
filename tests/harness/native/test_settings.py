@@ -57,7 +57,7 @@ def test_runtime_values_are_snapshotted(tmp_path):
 
 def test_only_the_expected_native_python_resources_are_declared(tmp_path):
     harness = nativeHarness(tmp_path)
-    declared = set(harness._requirements().readOnlyPaths)
+    declared = set(harness.requirements().readOnlyPaths)
     assert Path(sys.executable) in declared
     assert Path(sys.executable).resolve() in declared
     assert Path(sysconfig.get_path("stdlib")) in declared

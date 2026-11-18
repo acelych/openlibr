@@ -1,5 +1,6 @@
 """OpenLibr's JSON configuration and named-resource manager."""
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
@@ -27,9 +28,18 @@ class Config:
     Resource directories and subprocesses are not created implicitly.
     """
 
-    def __init__(self, configFile: str | Path, values: dict) -> None:
+    def __init__(
+        self, configFile: str | Path, values: dict, *,
+        implementations: Mapping[str, type] | None = None,
+    ) -> None:
         self._configFile = Path(configFile).expanduser().resolve()
-        self._values = self._validate(self._merge(self.defaults(), values))
+        self._implementations = dict(
+            HarnessProducts.mapping()
+            if implementations is None else implementations
+        )
+        self._values = self._validate(
+            self._merge(self.defaults(implementations), values)
+        )
 
     @staticmethod
     def _agentConfigFile() -> Path:
@@ -37,10 +47,20 @@ class Config:
         return AgentConfig.configPath()
 
     @staticmethod
-    def defaults() -> dict:
-        """Return independent defaults, also written in full on first startup."""
+    def defaults(
+        implementations: Mapping[str, type] | None = None,
+    ) -> dict:
+        """Return independent defaults, also written in full on first startup.
+
+        An explicit implementation mapping that does not contain ``opencode``
+        selects its first product instead of hard-coding a name that the same
+        mapping will reject.
+        """
+        harness = "opencode"
+        if implementations is not None and harness not in implementations:
+            harness = next(iter(implementations), None)
         return {
-            "harness": "opencode",
+            "harness": harness,
             "model": None,
             "paths": {
                 "library": "library",
@@ -55,19 +75,25 @@ class Config:
         }
 
     @classmethod
-    def load(cls, configFile: str | Path | None = None) -> "Config":
+    def load(
+        cls, configFile: str | Path | None = None, *,
+        implementations: Mapping[str, type] | None = None,
+    ) -> "Config":
         location = (
             Path(configFile).expanduser().resolve() if configFile is not None
             else Path.home() / ".config" / "openlibr" / "config.json"
         )
         if not location.exists():
-            cls(location, cls.defaults())._write(createOnly=True)
+            values = cls.defaults(implementations)
+            cls(
+                location, values, implementations=implementations,
+            )._write(createOnly=True)
         try:
             values = json.loads(
                 location.read_text(encoding="utf-8"),
                 parse_constant=cls._invalid_constant,
             )
-            return cls(location, values)
+            return cls(location, values, implementations=implementations)
         except (ValueError, TypeError) as error:
             raise ValueError(f"Invalid OpenLibr configuration {location}: {error}") from error
 
@@ -112,6 +138,11 @@ class Config:
         return self._configFile.parent
 
     @property
+    def implementations(self) -> dict[str, type]:
+        """Return the explicit harness mapping this configuration validates."""
+        return dict(self._implementations)
+
+    @property
     def harness(self) -> str | None:
         """Return the OpenLibr-selected adapter product name, if any."""
         return self._values["harness"]
@@ -146,10 +177,23 @@ class Config:
     def getLoggingSettings(self) -> dict:
         return deepcopy(self._values["logging"])
 
-    def update(self, patch: dict) -> None:
-        """Merge object keys, replace scalar/list values, then validate atomically."""
+    def update(
+        self, patch: dict, *,
+        implementations: Mapping[str, type] | None = None,
+    ) -> None:
+        """Merge object keys, replace scalar/list values, then validate atomically.
+
+        ``implementations`` optionally replaces the explicit harness mapping used
+        for this and subsequent validation; omitting it keeps the loaded mapping.
+        """
+        mapping = (
+            self._implementations
+            if implementations is None else dict(implementations)
+        )
         candidate = self._merge(self._values, patch)
-        self._values = self._validate(candidate)
+        validated = self._validate(candidate, mapping)
+        self._implementations = dict(mapping)
+        self._values = validated
 
     def save(self, *, expectedRevision: str | None | object = _REVISION_UNSET) -> None:
         """Persist atomically under the config lock.
@@ -237,8 +281,14 @@ class Config:
                 result[key] = deepcopy(value)
         return result
 
-    @staticmethod
-    def _validate(values: dict) -> dict:
+    def _validate(
+        self, values: dict,
+        implementations: Mapping[str, type] | None = None,
+    ) -> dict:
+        mapping = (
+            self._implementations
+            if implementations is None else implementations
+        )
         allowed = {"harness", "model", "paths", "logging"}
         removed = set(values) & {
             "defaultHarness", "harnesses", "environment", "executionEnvironment",
@@ -247,9 +297,10 @@ class Config:
             raise ValueError(
                 "Agent-owned configuration sections are no longer stored in "
                 f"{sorted(removed)}; keep the selected adapter name in harness, "
-                f"move exec and environment settings to {Config._agentConfigFile()}, "
-                "and keep business paths, logging and the default model here; "
-                "the original file is not rewritten automatically"
+                f"Agent configuration lives at {Config._agentConfigFile()}, "
+                "supply workspace, environment and exec as assembly-time runtime "
+                "inputs, and keep business paths, logging and the default model "
+                "here; the original file is not rewritten automatically"
             )
         if set(values) != allowed:
             raise ValueError(f"unknown or missing configuration sections: {set(values) ^ allowed}")
@@ -257,10 +308,12 @@ class Config:
         if harness is not None:
             if not isinstance(harness, str) or not harness.strip() or "\0" in harness:
                 raise ValueError("harness must be a nonempty adapter name or null")
-            try:
-                HarnessProducts.resolve(harness)
-            except KeyError:
-                raise ValueError(f"harness is not a registered adapter: {harness}") from None
+            if harness not in mapping:
+                candidates = sorted(mapping)
+                raise ValueError(
+                    f"unknown harness {harness!r}; available harnesses: "
+                    f"{candidates}"
+                )
         # Reject non-JSON objects and non-finite numbers, including update() input.
         json.dumps(values, allow_nan=False)
         for section in ("paths", "logging"):

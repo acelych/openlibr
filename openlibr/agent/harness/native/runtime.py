@@ -74,10 +74,6 @@ class NativeHarness(Harness):
         return ModelSpec(cls.name, value)
 
     @classmethod
-    def requiredSettings(cls) -> tuple[str, ...]:
-        return ("model", "provider")
-
-    @classmethod
     def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
         return ()
 
@@ -92,6 +88,10 @@ class NativeHarness(Harness):
             and not getattr(policy, "network", True)
         ):
             raise ValueError("Native HTTP cannot enforce network=False in host mode")
+
+    @classmethod
+    def modelSelector(cls, model: ModelSpec) -> str:
+        return model.name
 
     @classmethod
     def formatModel(cls, model: ModelSpec) -> str:
@@ -122,7 +122,7 @@ class NativeHarness(Harness):
                 f"Native HTTP transport resource is missing: {transport}"
             )
 
-    def __init__(self, config, runtime=None) -> None:
+    def __init__(self, config, runtime) -> None:
         self._executable = sys.executable
         self._pythonResourcePaths = None
         super().__init__(config, runtime)
@@ -277,7 +277,7 @@ class NativeHarness(Harness):
                     candidates.extend((library, library.resolve()))
         return self._uniqueResources(candidates)
 
-    def _requirements(self) -> EnvironmentRequirements:
+    def requirements(self) -> EnvironmentRequirements:
         readOnly = self._pythonResources()
         return EnvironmentRequirements(
             workDirectory=self._runtime.paths.workspace,
@@ -287,32 +287,27 @@ class NativeHarness(Harness):
         )
 
     def listModels(self) -> list[ModelSpec]:
-        if not self._runLock.acquire(blocking=False):
-            raise RuntimeError("Cannot list models while the harness is running")
-        try:
-            return self._listModels()
-        finally:
-            self._runLock.release()
+        with self.modelEnvironment() as scope:
+            return self._listModels(scope)
 
-    def _listModels(self) -> list[ModelSpec]:
-        with self._execution.open() as scope:
-            environment = scope.environment(self._environment())
-            payload = {
-                "operation": "models",
-                "url": self._baseUrl + "/models",
-                "apiKey": self._apiKey,
-                "requestTimeout": self._requestTimeout,
-            }
-            process = self._runner.run(
-                [self._executable, "-I", str(self.transportPath())],
-                cwd=scope.workDirectory,
-                environment=environment,
-                input=json.dumps(payload, ensure_ascii=False),
-                timeout=self._requestTimeout,
-                cancellation=None,
-                runEnvironment=scope,
-                encodingErrors="strict",
-            )
+    def _listModels(self, scope) -> list[ModelSpec]:
+        environment = scope.environment(self._environment())
+        payload = {
+            "operation": "models",
+            "url": self._baseUrl + "/models",
+            "apiKey": self._apiKey,
+            "requestTimeout": self._requestTimeout,
+        }
+        process = self.runner.run(
+            [self._executable, "-I", str(self.transportPath())],
+            cwd=scope.workDirectory,
+            environment=environment,
+            input=json.dumps(payload, ensure_ascii=False),
+            timeout=self._requestTimeout,
+            cancellation=None,
+            runEnvironment=scope,
+            encodingErrors="strict",
+        )
         if process.status == "cancelled":
             raise RuntimeError("Model listing request was cancelled")
         if process.status == "timed_out":
@@ -380,7 +375,7 @@ class NativeHarness(Harness):
             models.append(ModelSpec(self.name, identifier))
         return models
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         if self._cfg.model() is None:
             raise ValueError("Native harness requires a model")
         pending: list[NativeProtocol.ToolRequest] = []
@@ -388,7 +383,7 @@ class NativeHarness(Harness):
             self._runConversation(pending)
         finally:
             for call in pending:
-                self._context.appendToolResult(
+                self.context.appendToolResult(
                     call.id,
                     NativeTools.failureContent(
                         "not_executed",
@@ -400,32 +395,34 @@ class NativeHarness(Harness):
         self, pending: list[NativeProtocol.ToolRequest],
     ) -> None:
         while True:
-            if self._cancelled():
-                self._status = "cancelled"
+            if self.cancellationRequested():
+                self.cancel()
                 return
             reply = self._request(self._messages())
             if reply is None:
+                self.cancel()
                 return
             calls = tuple(
                 ToolCall(call.id, call.name, call.arguments)
                 for call in reply.toolCalls
             )
-            self._context.appendAssistant(reply.content, calls)
+            self.context.appendAssistant(reply.content, calls)
             pending[:] = list(reply.toolCalls)
-            if reply.content:
-                self._text = reply.content
-                self._emit("text", reply.content)
             if not reply.toolCalls:
                 pending.clear()
+                self.complete(reply.content)
+                self.emit("text", reply.content)
                 return
+            if reply.content:
+                self.emit("text", reply.content)
             for call in reply.toolCalls:
-                if self._cancelled():
-                    self._status = "cancelled"
+                if self.cancellationRequested():
+                    self.cancel()
                     return
                 outcome = self._invokeTool(call)
-                self._context.appendToolResult(call.id, outcome.content)
+                self.context.appendToolResult(call.id, outcome.content)
                 pending.pop(0)
-                self._emit("tool", json.dumps({
+                self.emit("tool", json.dumps({
                     "name": call.name,
                     "status": outcome.status,
                     "arguments": self._displayArguments(call.arguments),
@@ -433,7 +430,7 @@ class NativeHarness(Harness):
                     "error": outcome.error,
                 }, ensure_ascii=True, allow_nan=False))
                 if outcome.cancelled:
-                    self._status = "cancelled"
+                    self.cancel()
                     return
                 if outcome.infrastructure:
                     raise RuntimeError(
@@ -441,7 +438,7 @@ class NativeHarness(Harness):
                     )
 
     def _messages(self) -> list[dict]:
-        serialized = self._serializer.serialize(self._context)
+        serialized = self.serializer.serialize(self.context)
         messages: list[dict] = []
         if serialized.alwaysOnText:
             messages.append({
@@ -451,9 +448,9 @@ class NativeHarness(Harness):
         return messages
 
     def _request(self, messages: list[dict]):
-        scope = self._runEnvironment
+        scope = self.runEnvironment
         environment = scope.environment(
-            self._environment(), self._variables,
+            self._environment(), self.runInputs,
         )
         payload = {
             "url": self._endpoint,
@@ -466,18 +463,17 @@ class NativeHarness(Harness):
         model = self._cfg.model()
         if model is not None and model.reasoning is not None:
             payload["reasoning_effort"] = model.reasoning
-        process = self._runner.run(
+        process = self.runner.run(
             [self._executable, "-I", str(self.transportPath())],
             cwd=scope.workDirectory,
             environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
             timeout=self._requestTimeout,
-            cancellation=self._cancelled,
+            cancellation=self.cancellationRequested,
             runEnvironment=scope,
             encodingErrors="strict",
         )
         if process.status == "cancelled":
-            self._status = "cancelled"
             return None
         if process.status == "timed_out":
             raise RuntimeError(
@@ -537,15 +533,15 @@ class NativeHarness(Harness):
                 NativeTools.failureContent("error", message),
                 "error", error=message,
             )
-        scope = self._runEnvironment
-        environment = scope.environment(self._environment(), self._variables)
-        process = self._runner.run(
+        scope = self.runEnvironment
+        environment = scope.environment(self._environment(), self.runInputs)
+        process = self.runner.run(
             values["argv"],
             cwd=scope.workDirectory,
             environment=environment,
             input=values["input"],
             timeout=None,
-            cancellation=self._cancelled,
+            cancellation=self.cancellationRequested,
             runEnvironment=scope,
             encodingErrors="replace",
         )

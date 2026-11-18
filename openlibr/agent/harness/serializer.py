@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from ..prompts import referenceLocation
 from ..utils.context import AgentContext, Entry, ResourceManager, ResourceRef
 
 
@@ -32,12 +31,7 @@ class ContextSerializer:
         return ResourceManager.supportsText(mediaType)
 
     def fallback(self, item: object) -> str:
-        if isinstance(item, ResourceRef):
-            return (
-                f"[unsupported resource {item.id} ({item.mediaType}, "
-                f"{item.size} bytes)]"
-            )
-        return f"[unsupported content {type(item).__name__}]"
+        return AgentContext._fallbackText(item)
 
     def serialize(self, context: AgentContext) -> "ContextSerializer.Serialized":
         if not isinstance(context, AgentContext):
@@ -90,23 +84,4 @@ class ContextSerializer:
         return None
 
     def _text(self, context: AgentContext, entry: Entry) -> str:
-        content = entry.content
-        if isinstance(content, str):
-            return content
-        if content.loadMode == "reference":
-            return referenceLocation(content.origin, "none")
-        try:
-            value = context._resources.materialize(content.id)
-        except ValueError:
-            return self.fallback(content)
-        if not isinstance(value, str):
-            return self.fallback(content)
-        if isinstance(content.loadMode, tuple):
-            _, start, end = content.loadMode
-            lines = value.splitlines()
-            if end > len(lines):
-                raise ValueError(
-                    f"Resource excerpt is out of range: {content.id}"
-                )
-            return "\n".join(lines[start - 1:end])
-        return value
+        return context._entryText(entry)

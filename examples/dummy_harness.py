@@ -26,9 +26,9 @@ class DummyHarness(Harness):
     def listModels(self) -> list[ModelSpec]:
         return [ModelSpec(self.name, "dummy-model")]
 
-    def _executeNative(self) -> None:
-        if self._cancelled():
-            self._status = "cancelled"
+    def execute(self) -> None:
+        if self.cancellationRequested():
+            self.cancel()
             return
-        self._text = "dummy"
-        self._context.appendAssistant(self._text)
+        self.context.appendAssistant("dummy")
+        self.complete("dummy")

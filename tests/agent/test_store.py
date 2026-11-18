@@ -9,11 +9,14 @@ from openlibr.agent import (
     AgentConfig,
     AgentConfigConflict,
     AgentConfigRequestError,
+    AgentRuntime,
+    EnvironmentPolicy,
     Harness,
     HarnessConfig,
     ModelConfig,
     ModelEntry,
     ModelSpec,
+    PathConfig,
     ProviderConfig,
     ProviderEntry,
 )
@@ -30,7 +33,7 @@ class StoreHarness(Harness):
     def listModels(self):
         return [ModelSpec("vendor", "model")]
 
-    def _executeNative(self) -> None:
+    def execute(self) -> None:
         return None
 
 
@@ -208,10 +211,12 @@ def test_create_and_update_use_cases_publish_through_agent_config(tmp_path):
         },
     }
 
-    created = AgentConfig.createFrom(directory, sections)
+    created = AgentConfig.createFrom(
+        directory, sections, impl=StoreHarness,
+    )
 
     assert created.revision == 1
-    assert created.harness is None
+    assert created.harness.impl is StoreHarness
     assert created.provider_config.require("vendor").api_key == "secret"
 
     updated = AgentConfig.updateFrom(
@@ -226,6 +231,7 @@ def test_create_and_update_use_cases_publish_through_agent_config(tmp_path):
             },
         },
         expectedRevision=created.revision,
+        impl=StoreHarness,
     )
 
     assert updated.revision == 2
@@ -235,6 +241,7 @@ def test_create_and_update_use_cases_publish_through_agent_config(tmp_path):
             directory,
             sections,
             expectedRevision=created.revision,
+            impl=StoreHarness,
         )
 
 
@@ -256,6 +263,7 @@ def test_candidate_validator_runs_before_create_and_update_publish(tmp_path):
     created = AgentConfig.createFrom(
         directory,
         sections,
+        impl=StoreHarness,
         validateCandidate=accept,
     )
     before = AgentConfig.configPath(directory).read_bytes()
@@ -275,6 +283,7 @@ def test_candidate_validator_runs_before_create_and_update_publish(tmp_path):
                 },
             },
             expectedRevision=created.revision,
+            impl=StoreHarness,
             validateCandidate=reject,
         )
     assert AgentConfig.configPath(directory).read_bytes() == before
@@ -339,6 +348,7 @@ def test_create_from_publishes_provider_configuration_only(tmp_path):
                 },
             },
         },
+        impl=ProviderStoreHarness,
     )
 
     assert created.provider_config.require("store-provider").api_key == "secret"
@@ -349,6 +359,7 @@ def test_create_from_publishes_provider_configuration_only(tmp_path):
     with pytest.raises(AgentConfigRequestError, match="Unsupported"):
         AgentConfig.createFrom(
             directory, {"harness": {"impl": ProviderStoreHarness.name}},
+            impl=ProviderStoreHarness,
         )
 
 
@@ -364,7 +375,7 @@ def test_harness_provider_id_metadata_reuses_provider_id_rules(invalidProviderId
             def listModels(self):
                 return []
 
-            def _executeNative(self) -> None:
+            def execute(self) -> None:
                 return None
 
 
@@ -580,3 +591,45 @@ def test_config_write_failure_leaves_the_fresh_cache_unchanged(tmp_path):
     assert snapshot is not None
     assert snapshot.stale is False
     assert snapshot.specs == before.specs
+
+
+def test_save_updates_the_configurations_own_revision(tmp_path):
+    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
+    config = configured(tmp_path)
+    assert config.revision == 0
+
+    config.saveTo(directory, expectedRevision=None)
+    assert config.revision == 1
+    config.saveTo(directory, expectedRevision=1)
+    assert config.revision == 2
+    assert AgentConfig.revisionOf(directory) == 2
+
+
+def test_save_refuses_a_harness_less_configuration(tmp_path):
+    config = AgentConfig(provider_config=provider())
+    with pytest.raises(ValueError, match="without a harness impl"):
+        config.save(tmp_path / "config.json")
+    assert not (tmp_path / "config.json").exists()
+
+
+def test_refresh_models_uses_the_explicit_runtime(tmp_path, monkeypatch):
+    seen = []
+    original = StoreHarness.listModels
+
+    def capture(self):
+        seen.append(self.runtime)
+        return original(self)
+
+    monkeypatch.setattr(StoreHarness, "listModels", capture)
+    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
+    config = configured(tmp_path)
+    (tmp_path / "work").mkdir()
+    runtime = AgentRuntime(
+        PathConfig(tmp_path / "work", directory), {"TOKEN": "value"},
+        EnvironmentPolicy(mode="host", network=False),
+    )
+
+    snapshot = config.refreshModels(directory, runtime=runtime)
+
+    assert seen == [runtime]
+    assert snapshot.harness == StoreHarness.name
