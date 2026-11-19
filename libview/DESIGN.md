@@ -100,15 +100,31 @@ classDiagram
         +readChanges(basis) ChangeView
     }
     class RunReader {
-        +readState() StateObservation
-        +readEvents(runId) EventView[]
-        +listRuns() RunSummary[]
+        +readState(binding) StateObservation
+        +events(binding, run) EventView[]
+        +listRuns(binding, state) RunSummary[]
     }
     class LibraryReader {
-        +readGraph(snapshot) KnowledgeGraph
-        +readResource(id, version) ResourceView
-        +readHistory(target, cursor) HistoryView
-        +compare(before, after) ChangeView
+        +readDisk(binding) DiskState
+        +graphForContents(contents) KnowledgeGraph
+        +changes(before, after) ChangeView
+        +commitDetail(binding, value)
+    }
+    class ConfigBinding {
+        <<value>>
+        +path : Path
+        +config : Optional~Config~
+        +error : Optional~String~
+        +sourceRevision : Optional~String~
+        +statePath : Optional~Path~
+        +libraryPath : Optional~Path~
+    }
+    class GitMetadata {
+        <<git view>>
+        +ownRoot() bool
+        +head() Optional~String~
+        +dirty() Optional~bool~
+        +info() dict
     }
     class SystemProbe {
         +observeOwner(statePath, pid) LivenessView
@@ -132,6 +148,9 @@ classDiagram
         +apply(values) tuple
         +rejectPlaceholders(environment, prefix)
     }
+    class MessageSanitizer {
+        +sanitize(error, limit) String
+    }
     class RunStateFacts {
         +observe(binding) StateFacts
     }
@@ -145,13 +164,17 @@ classDiagram
     class AgentSettingsService {
         <<HTTP adapter>>
         -openLibrConfigPath : Path|None
+        +load() AgentConfig
         +view() AgentView
         +create(request) AgentView
         +update(request) AgentView
         +models(refresh) ModelsView
+        +refreshModels() ModelsView
+        +cachedModels() Optional~ModelConfig~
+        +requireFreshModels() ModelConfig
         +products() Product[]
         +contexts() String[]
-        +protectedResources(config) Path[]
+        +protectedResources(config) Optional~Path~[]
     }
     class ChecksService {
         +view() ChecksView
@@ -206,6 +229,30 @@ classDiagram
         +entries : JsonObject[]
         +reason : String
     }
+    class AgentView {
+        <<HTTP DTO>>
+        +configPath : String
+        +contextsPath : String
+        +exists : Boolean
+        +revision : String
+        +writable : Boolean
+        +blockedReason : String
+        +values : JsonObject
+        +redactedFields : String[]
+        +harness : JsonObject
+        +models : ModelsView
+        +contexts : String[]
+        +products : Product[]
+        +fieldNotes : JsonObject
+        +problem : String
+    }
+    class Product {
+        <<HTTP DTO>>
+        +name : String
+        +description : String
+        +providerRequired : Boolean
+        +providerId : String
+    }
     class LibraryAdminResult {
         <<HTTP DTO>>
         +path : String
@@ -223,6 +270,10 @@ classDiagram
     }
     class AgentConfig {
         <<Agent-owned>>
+        +harness : Optional~HarnessConfig~
+        +provider_config : ProviderConfig
+        +revision : int
+        +model() Optional~ModelSpec~
         +adapterDirectory(root)
         +configPath(root)
         +modelsPath(root)
@@ -235,8 +286,8 @@ classDiagram
         +updateFrom(root, patch, expectedRevision, impl, validateCandidate, environment)
         +withSections(sections, impl, requireHarness, environment)
         +protectedPaths(environment)
-        +models : ModelConfig
-        +refreshModels()
+        +models(root) ModelConfig
+        +refreshModels(root, env) ModelConfig
         +open(directory, impl)
         +loadFrom(root, impl)
         +saveTo(root, expectedRevision)
@@ -246,6 +297,47 @@ classDiagram
         +invalidateModels(root, harness)
         +requireFreshModels(root)
     }
+    class HarnessConfig {
+        <<Agent config value>>
+        +impl : Optional~type~
+        +options : Mapping~String,Object~
+    }
+    class Harness {
+        <<Agent contract>>
+        +name : String
+        +supportedVersion : Optional~String~
+        +providerRequired : bool
+        +providerId : Optional~String~
+        +validate(cfg)
+        +parseModel(value) ModelSpec
+        +modelSelector(model) String
+        +formatModel(model) String
+        +protectedPaths(cfg, environment) Path[]
+        +prerequisitePaths(cfg)
+        +listModels()
+    }
+    class ProviderConfig {
+        <<Agent config value>>
+        +providers : Mapping~String,ProviderEntry~
+    }
+    class ProviderEntry {
+        +gateway : String
+        +api_key : String
+        +models : Tuple~ModelEntry~
+    }
+    class ModelEntry {
+        +name : String
+        +reasoning : Optional~String~
+        +context_window : Optional~int~
+        +max_tokens : Optional~int~
+    }
+    class EnvConfig {
+        <<runtime input>>
+        +workspace : Optional~Path~
+        +paths : List~Tuple~
+        +env_vals : Mapping~String,String~
+        +mode : String
+    }
     class AgentConfigCodec {
         <<document ↔ value>>
         +encode(config, revision)
@@ -253,10 +345,10 @@ classDiagram
     }
     class ModelConfig {
         <<model cache>>
-        +specs
-        +discoveredAt
-        +stale
-        +harness
+        +specs : Tuple~ModelSpec~
+        +discoveredAt : Optional~String~
+        +stale : bool
+        +harness : Optional~String~
         +load(path)
         +save(path)
         +invalidate(path, harness)
@@ -266,9 +358,9 @@ classDiagram
     }
     class ModelSpec {
         <<model identity>>
-        +provider
-        +name
-        +reasoning
+        +provider : String
+        +name : String
+        +reasoning : Optional~String~
     }
     class KnowledgeLibrary {
         <<OpenLibr existing>>
@@ -297,50 +389,80 @@ classDiagram
     MonitorService --> RunReader
     MonitorService --> LibraryReader
     MonitorService --> SystemProbe
+    MonitorService --> ConfigBinding : binding()
+    ConfigBinding --> Config : 已加载配置
     OpenLibrAdminService --> SettingsProjector
     OpenLibrAdminService --> ConfigurationEditor
     OpenLibrAdminService --> ChecksService
     OpenLibrAdminService --> AgentSettingsService : model validation／protected resources
     OpenLibrAdminService --> LibraryLifecycle
+    OpenLibrAdminService ..> LibraryAdminResult : initializeLibrary／resetLibrary
     ConfigurationState --> MonitorService : binding／invalidate
     SettingsProjector --> ConfigurationState
     SettingsProjector --> Redaction
     SettingsProjector --> RunStateFacts
     SettingsProjector --> LibraryInspector
+    SettingsProjector ..> SettingsView : 投影
     ConfigurationEditor --> ConfigurationState
     ConfigurationEditor --> AgentSettingsService : model validation
     ConfigurationEditor --> LibraryPathPolicy
     ConfigurationEditor --> Config : revision／lock／save
     ConfigurationEditor --> RunLog : maintenance lock
-    ConfigurationEditor --> Redaction
+    ConfigurationEditor ..> MessageSanitizer : 错误脱敏
     ChecksService --> ConfigurationState
     ChecksService --> VersionProbe
     ChecksService --> PathProbe
+    ChecksService ..> ChecksView : 投影
     AgentChecksService --> AgentSettingsService : configuration／model cache
+    AgentChecksService --> VersionProbe
+    AgentChecksService ..> Harness : validate／prerequisitePaths
+    AgentChecksService ..> ChecksView : 投影
     AgentSettingsService ..> AgentConfig : 目录／config／revision／缓存入口
+    AgentSettingsService ..> Harness : impl 元数据／parseModel
+    Harness ..> ModelSpec : parseModel／发现
+    AgentSettingsService ..> ModelConfig : 模型缓存视图
+    AgentSettingsService ..> EnvConfig : refreshModels 运行输入
+    AgentSettingsService ..> MessageSanitizer : 错误脱敏
+    AgentSettingsService ..> AgentView : 投影
+    AgentSettingsService ..> ModelsView : models()
+    AgentSettingsService ..> Product : products()
+    AgentView *-- ModelsView : models
+    AgentView o-- "0..*" Product : products
+    AgentConfig *-- "0..1" HarnessConfig : harness
+    AgentConfig *-- ProviderConfig : provider_config
+    ProviderConfig *-- "0..*" ProviderEntry : entries
+    ProviderEntry *-- "0..*" ModelEntry : models
+    AgentConfig o-- "0..1" ModelSpec : model
+    AgentConfig ..> Harness : validate(cfg)／impl 契约
     AgentConfig ..> AgentConfigCodec : 文档↔值
     AgentConfig ..> ModelConfig : 模型缓存
-    ModelConfig ..> ModelSpec : specs
-    AgentChecksService --> VersionProbe
+    ModelConfig *-- "0..*" ModelSpec : specs
     LibraryInspector --> MonitorService : library counts
+    LibraryInspector --> PathSafety
+    LibraryInspector --> GitMetadata : 只读 Git 元数据
+    LibraryInspector ..> Config : 配置路径
     LibraryPathPolicy --> AgentSettingsService : protected resources
     LibraryPathPolicy --> PathSafety
+    LibraryPathPolicy ..> Config : 候选路径
     LibraryLifecycle --> ConfigurationState
     LibraryLifecycle --> LibraryPathPolicy
     LibraryLifecycle --> PathSafety
     LibraryLifecycle --> KnowledgeLibrary : initialize／reset
     LibraryLifecycle --> RunLog : maintenance lock
-    RunReader --> Config : resource paths
+    RunStateFacts --> SystemProbe : 锁／进程探测
+    RunStateFacts ..> RunLog : readSnapshot
+    RunReader ..> ConfigBinding : state／logs 路径
     RunReader --> RunLog : public snapshot reader
-    LibraryReader --> Config : library path
+    LibraryReader ..> ConfigBinding : library 路径
+    LibraryReader --> GitMetadata : 只读 Git 元数据
     LibraryReader --> KnowledgeLibrary : public read methods
     KnowledgeLibrary --> KnowledgeGraph : parses snapshot
     LibraryReader --> KnowledgeGraph : public queries
 ```
 
-`OpenLibrAdminService` 只保留 `settings`／`updateSettings`／`createConfig`／`checks`／`initializeLibrary`／`resetLibrary` 的薄编排和公开入口；`AgentSettingsService` 只提供 HTTP 参数、错误映射与 DTO 投影，直接使用 `AgentConfig` 公开方法。创建／更新候选、`protectedPaths`、模型缓存查询／刷新与 `contexts`／`products` 视图数据都归 `AgentConfig` 的 `createFrom`／`updateFrom`／`withSections`／`protectedPaths`／`models`／`refreshModels`／`contexts`／`products`／`modelSelector`／`modelLabel`；`AgentConfig` 聚合 Agent 目录、`config.json`、`models.json` 缓存入口、`contexts/` location、revision 与 impl 映射；`AgentConfigCodec` 只做配置文档↔值，同级 `ModelConfig` 持有模型缓存状态与 `models.json` 文档↔值，`ModelSpec` 表示模型标识；模型发现由 `Harness.listModels()` 负责，`AgentConfig.refreshModels` 写回；不存在 `AgentSettings`／`AgentProfile` 平行 facade。`AgentSettingsService` 持有注入的唯一实现映射并把它交给 `AgentConfig` 用例。两个管理面不共享混合 patch，也不互相写回配置文件。`products` DTO 投影 adapter 声明的 `providerRequired`／`providerId`，前端只消费该 DTO，不按产品名维护 Provider 规则。Agent 创建／更新在应用边界读取 OpenLibr `Config`，候选 harness 由其中的 `harness` 经注入映射选出；若已有默认 model，则用该 harness 的 `parseModel` 解析并与候选 Provider 比对，不一致返回 422 且不发布 Agent 配置；该校验以通用 `validateCandidate` 回调注入 `AgentConfig.createFrom`／`updateFrom`，AgentConfig 不依赖 OpenLibr Config，跨配置校验也不写回 OpenLibr 配置。设置投影与脱敏归 `SettingsProjector`／`Redaction`，OpenLibr 配置 patch 与保存归 `ConfigurationEditor`，应用静态检查归 `ChecksService`，Agent 静态检查归 `AgentChecksService`，库视图与生命周期归 `LibraryInspector`／`LibraryPathPolicy`／`LibraryLifecycle`，路径规则归 `PathSafety`。两个检查入口分别对应 `/api/admin/checks` 与 `/api/admin/agent/checks`。Agent 区与 OpenLibr 区使用独立数据源：前者读写 `~/.agents/adapter`，后者读写 `~/.config/openlibr`；前端导航与设置页也按同一所有权拆成 Agent 区和 OpenLibr 区。模块级不保留无归属 helper；失败关闭语义、错误码、脱敏和 Harness 契约不因拆分改变。
+`OpenLibrAdminService` 只保留 `settings`／`updateSettings`／`createConfig`／`checks`／`initializeLibrary`／`resetLibrary` 的薄编排和公开入口；`AgentSettingsService` 只提供 HTTP 参数、错误映射与 DTO 投影，直接使用 `AgentConfig` 公开方法。创建／更新候选、`protectedPaths`、模型缓存查询／刷新与 `contexts`／`products` 视图数据都归 `AgentConfig` 的 `createFrom`／`updateFrom`／`withSections`／`protectedPaths`／`models`／`refreshModels`／`contexts`／`products`／`modelSelector`／`modelLabel`；`AgentConfig` 聚合 Agent 目录、`config.json`、`models.json` 缓存入口、`contexts/` location、revision、impl 映射、单个 `HarnessConfig` 与 `provider_config`。`HarnessConfig` 保存 `impl` 类型值与自由 JSON `options`；`ProviderConfig` 按 provider 名组合 `ProviderEntry`，`ProviderEntry` 再组合 `ModelEntry`。`AgentConfigCodec` 只做配置文档↔值，同级 `ModelConfig` 持有模型缓存状态与 `models.json` 文档↔值，`ModelSpec` 表示模型标识并作为缓存 `specs` 的组合值；`AgentConfig` 只在构造期内存持有固定 `ModelSpec`，不写入文档。模型发现由 `Harness.listModels()` 负责，`AgentConfig.refreshModels` 写回；`AgentSettingsService` 为刷新显式构造 `EnvConfig`（包含 `workspace`、`paths`、`env_vals` 与 `mode`），不把该运行输入写入 Agent 配置。不存在 `AgentSettings`／`AgentProfile` 平行 facade。`AgentSettingsService` 持有注入的唯一实现映射并把它交给 `AgentConfig` 用例。两个管理面不共享混合 patch，也不互相写回配置文件。`products` DTO 投影 adapter 声明的 `providerRequired`／`providerId`，前端只消费该 DTO，不按产品名维护 Provider 规则。Agent 创建／更新在应用边界读取 OpenLibr `Config`，候选 harness 由其中的 `harness` 经注入映射选出；若已有默认 model，则用该 harness 的 `parseModel` 解析并与候选 Provider 比对，不一致返回 422 且不发布 Agent 配置；该校验以通用 `validateCandidate` 回调注入 `AgentConfig.createFrom`／`updateFrom`，AgentConfig 不依赖 OpenLibr Config，跨配置校验也不写回 OpenLibr 配置。设置投影与脱敏归 `SettingsProjector`／`Redaction`，OpenLibr 配置 patch 与保存归 `ConfigurationEditor`，应用静态检查归 `ChecksService`，Agent 静态检查归 `AgentChecksService`，库视图与生命周期归 `LibraryInspector`／`LibraryPathPolicy`／`LibraryLifecycle`，路径规则归 `PathSafety`。两个检查入口分别对应 `/api/admin/checks` 与 `/api/admin/agent/checks`。Agent 区与 OpenLibr 区使用独立数据源：前者读写 `~/.agents/adapter`，后者读写 `~/.config/openlibr`；前端导航与设置页也按同一所有权拆成 Agent 区和 OpenLibr 区。模块级不保留无归属 helper；失败关闭语义、错误码、脱敏和 Harness 契约不因拆分改变。
 
-`MonitorSnapshot`、`SettingsView`、`ChecksView`、`ModelsView`、`LibraryAdminResult` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象或公开 Python 实体，也不是 checkpoint schema 或状态机。监控路径不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口；管理路径只经第 11 节公开入口保存配置、初始化和重置库，不推进 controller 业务状态。
+`MonitorSnapshot`、`SettingsView`、`ChecksView`、`ModelsView`、`AgentView`、`Product`、`LibraryAdminResult` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象或公开 Python 实体，也不是 checkpoint schema 或状态机。监控路径不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口；管理路径只经第 11 节公开入口保存配置、初始化和重置库，不推进 controller 业务状态。
 
 配置读取必须避免 `Config.load()` 在配置缺失时创建文件的副作用：读取已有配置后使用公开构造及校验；不存在时显示“尚未配置”，不初始化 OpenLibr。同样不为监控而创建库、状态文件或锁文件。
 
@@ -653,7 +775,7 @@ libview/
 
 | 分区 | 能力 | 与现有设施的关系 |
 | --- | --- | --- |
-| Agent 区 | 读取 `~/.agents/adapter/config.json` 的 provider_config；展示 `models.json` 缓存（含来源 harness）、发现时间、失效状态和 `contexts/`；刷新模型发现；展示 Agent 静态检查；不选择 harness | 使用 `AgentSettingsService` 并直接消费 `AgentConfig` 公开方法；实现映射由服务注入（默认由 `openlibr.agent.harness.HarnessProducts` 提供），当前 harness 由 OpenLibr 配置选中；LibView 只做 HTTP／错误／DTO 适配，不复制默认值、provider 校验规则或运行期输入。Agent 区与 OpenLibr 区不共享一个混合服务或 checks 端点。视图不显示原生 config／executable／exec、运行期 workspace／environment、transport 选项或上下文 transport 设置 |
+| Agent 区 | 读取 `~/.agents/adapter/config.json` 的 provider_config；展示 `models.json` 缓存（含来源 harness）、发现时间、失效状态和 `contexts/`；刷新模型发现；展示 Agent 静态检查；不选择 harness | 使用 `AgentSettingsService` 并直接消费 `AgentConfig` 公开方法；实现映射由服务注入（默认由 `openlibr.agent.harness.HarnessProducts` 提供），当前 harness 由 OpenLibr 配置选中；LibView 只做 HTTP／错误／DTO 适配，不复制默认值、provider 校验规则或运行期输入。Agent 区与 OpenLibr 区不共享一个混合服务或 checks 端点。视图不显示原生 config／executable、运行期 workspace／paths／env_vals／mode、transport 选项或上下文 transport 设置 |
 | OpenLibr 应用 · 程序设置 | 查看并设置日志等级；展示 state／日志等程序级资源位置 | 只修改 Config 中的应用设置；不把日志区嵌进 harness，也不因通用 Agent 调用自动创建运行资源 |
 | OpenLibr 应用 · 知识库 | 查看解析后的实际位置、资源数量、Git 和 checkpoint 状态；显式初始化空库；提供语义清晰的重置操作 | 管理行为归 OpenLibr 的公开设施：`KnowledgeLibrary.initialize`／`reset` 负责 JSONL／Git 生命周期，LibView 只负责表单、展示和调用 |
 
@@ -672,7 +794,7 @@ HTTP 与通用 CLI 仍接受 `agent`、`promptMode`、`permissions` 等 Agent-si
 
 模型查询统一经由 Harness 的模型发现取得，与 Agent 构造使用同一路径；每个模型条目同时返回稳定 `selector` 与展示 `label`：`selector` 由 adapter 的 `modelSelector()` 决定并用于 OpenLibr 默认 model 保存／校验，`label` 由 `formatModel()` 决定且只用于展示，不硬编码 provider／模型清单。模型选项只来自该发现结果，页面不能手工添加模型。保留“使用原生默认模型”的选择，并说明 sandbox 下 model 为空时仍需显式模型或 adapter 可读的配置文件。`provider_config` 作为 AgentConfig 顶层映射由 Harness 消费，按 provider 名保存必填的 gateway 与 api_key，models 可为空；不保存 header 或 api_key_env。Provider 是否必填与是否固定 ID 由所选 Harness 的 `providerRequired`／`providerId` 声明并在 `products` DTO 中返回：OpenCode 声明可选且不固定，Native 声明必填且固定为 `native`；前端不维护产品名规则。配置 provider 时模型 provider 必须是其中一个 provider 名，Native 的固定规则由 Harness 静态校验落实；裸 URL 字符串不是可写设置；原生认证与插件继续由 harness 管理，不在 LibView 新建一套认证配置。模型缓存展示 label 与 reasoning；reasoning 只是展示与执行参数，不参与 OpenLibr 默认 model 选择，默认选择只承载 provider/name；context window 当前不提供，页面显式说明不展示。Agent 配置页展示 provider 卡片和 OpenLibr 所选 harness（只读，不能在此切换）；不显示原生 config_file／executable／exec／environment、运行期 workspace、transport 选项或上下文 transport 设置。
 
-检查和保存校验统一消费 Harness 契约：基类不可覆写的 `validate(cfg)`（按 cfg.harness.impl 分派 Provider 契约与 `_validateFixedConfig`）、`prerequisitePaths`、`protectedPaths`、`supportedVersion`、`parseModel`／`modelSelector`／`formatModel`。已删除没有生产消费者的 `requiredSettings`／`pathSettings`／`configPathSettings` 声明。OpenLibr 生产路径不调用 `Harness.prepare`；首次 Agent 配置由应用或 LibView 通过 `POST /api/admin/agent` 显式使用 `AgentConfigBuilder` 和 `AgentConfig.saveTo(expectedRevision=None)` 创建，读取端点从不创建文件。创建只写 provider_config 与 revision，harness 由 OpenLibr 配置的 `harness` 选中并复用同一 `Harness.validate` 校验；无效输入不留下 `config.json`，已存在的文件不被覆盖。OpenLibr 保存默认 `model` 时除 `parseModel` 外还必须核对 Agent 自有 `models.json` 的新鲜缓存，并要求提交值等于缓存条目的 `modelSelector()`，不接受 display label；Agent 配置存在 provider_config 时，解析出的 model provider 必须是其中一个 provider 名，Native 的 provider id 由 Agent 配置静态校验固定为 `native`，OpenCode 未配置 Provider 时按原生配置语义处理；模型缓存缺失、stale、损坏、属于其他 harness 或不含所选 provider/name，以及 provider/model 不一致时失败关闭。新增 adapter 不需要在 LibView 增加产品分支；配置／数据库／认证等受保护资源由 adapter 声明，LibView 只做通用路径重叠检查。`protectedPaths(cfg, *, environment)` 接收 `AgentRuntime.environment` 与本次显式 override 合并后的完整装配环境；LibView 在应用边界显式传入该环境（`create_app` 省略时取进程环境），不自行推断 adapter 的 XDG 或安装根。版本检查只读取 adapter 的 `supportedVersion`；为 `None` 表示不约束版本，不再从 docstring 或产品名猜测。环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。`AgentSettingsService` 只解析 HTTP 参数并调用 `AgentConfig.createFrom`／`updateFrom`；这两个用例复用 AgentConfig 文档解码、基类 `Harness.validate(cfg)` 与显式环境的 `protectedPaths` 完成创建／更新校验并保存。创建／更新保存前，LibView 应用边界以只读方式打开 OpenLibr `Config`，候选 harness 由其中的 `harness` 选出；若已有默认 model，则用该 harness 的 `parseModel` 解析该选择并检查 provider 与候选 Provider 一致，不一致返回 422 且不写 Agent 配置。该校验通过 `validateCandidate` 回调传入用例，AgentConfig 不依赖 OpenLibr Config，也不写回 OpenLibr 配置。`AgentChecksService` 消费同一 Agent 配置、模型缓存与 Harness 契约做版本／环境检查，不创建 Agent，也不新增协议；模型缓存缺失、损坏或过期时 Agent checks 失败关闭，显式 refresh 重新发现并原子修复。pipeline 与 Agent 构造不读取 `models.json`，Agent 在构造时由 Harness 实时发现模型，因此缓存损坏只影响 LibView 的展示／选择与 checks。应用检查和 Agent 检查是独立入口：`ChecksService` 经 `/api/admin/checks` 只报告 Python、Git 与 OpenLibr 资源路径；`AgentChecksService` 经 `/api/admin/agent/checks` 报告 Agent 配置、安装资源、受保护路径和模型缓存，二者都不请求模型。VersionProbe 使用同一 root+harness PATH 环境，不回退宿主 PATH。adapter 装配、统一静态校验或保护根解析失败是 checks 与保存校验的一等错误：checks 返回 unavailable；保存时路径越界先按 400 拒绝，其余安装缺失按 422 返回，受保护根校验失败关闭，不跳过该 adapter。
+检查和保存校验统一消费 Harness 契约：基类不可覆写的 `validate(cfg)`（按 cfg.harness.impl 分派 Provider 契约与 `_validateFixedConfig`）、`prerequisitePaths`、`protectedPaths`、`supportedVersion`、`parseModel`／`modelSelector`／`formatModel`。已删除没有生产消费者的 `requiredSettings`／`pathSettings`／`configPathSettings` 声明。OpenLibr 生产路径不调用 `Harness.prepare`；首次 Agent 配置由应用或 LibView 通过 `POST /api/admin/agent` 显式使用 `AgentConfigBuilder` 和 `AgentConfig.saveTo(expectedRevision=None)` 创建，读取端点从不创建文件。创建只写 provider_config 与 revision，harness 由 OpenLibr 配置的 `harness` 选中并复用同一 `Harness.validate` 校验；无效输入不留下 `config.json`，已存在的文件不被覆盖。OpenLibr 保存默认 `model` 时除 `parseModel` 外还必须核对 Agent 自有 `models.json` 的新鲜缓存，并要求提交值等于缓存条目的 `modelSelector()`，不接受 display label；Agent 配置存在 provider_config 时，解析出的 model provider 必须是其中一个 provider 名，Native 的 provider id 由 Agent 配置静态校验固定为 `native`，OpenCode 未配置 Provider 时按原生配置语义处理；模型缓存缺失、stale、损坏、属于其他 harness 或不含所选 provider/name，以及 provider/model 不一致时失败关闭。新增 adapter 不需要在 LibView 增加产品分支；配置／数据库／认证等受保护资源由 adapter 声明，LibView 只做通用路径重叠检查。`protectedPaths(cfg, *, environment)` 接收 `EnvConfig.env_vals` 与本次显式 override 合并后的完整装配环境；LibView 在应用边界显式传入该环境（`create_app` 省略时取进程环境），不自行推断 adapter 的 XDG 或安装根。版本检查只读取 adapter 的 `supportedVersion`；为 `None` 表示不约束版本，不再从 docstring 或产品名猜测。环境检查应区分“程序存在”“版本符合”“沙箱资源可访问”和“实际模型请求成功”。静态检查不调用模型，也不能根据 TCP 连接宣称模型可用；是否增加用户主动发起的模型连通测试及其具体请求，另行确定。`AgentSettingsService` 只解析 HTTP 参数并调用 `AgentConfig.createFrom`／`updateFrom`；这两个用例复用 AgentConfig 文档解码、基类 `Harness.validate(cfg)` 与显式环境的 `protectedPaths` 完成创建／更新校验并保存。创建／更新保存前，LibView 应用边界以只读方式打开 OpenLibr `Config`，候选 harness 由其中的 `harness` 选出；若已有默认 model，则用该 harness 的 `parseModel` 解析该选择并检查 provider 与候选 Provider 一致，不一致返回 422 且不写 Agent 配置。该校验通过 `validateCandidate` 回调传入用例，AgentConfig 不依赖 OpenLibr Config，也不写回 OpenLibr 配置。`AgentChecksService` 消费同一 Agent 配置、模型缓存与 Harness 契约做版本／环境检查，不创建 Agent，也不新增协议；模型缓存缺失、损坏或过期时 Agent checks 失败关闭，显式 refresh 重新发现并原子修复。pipeline 与 Agent 构造不读取 `models.json`，Agent 在构造时由 Harness 实时发现模型，因此缓存损坏只影响 LibView 的展示／选择与 checks。应用检查和 Agent 检查是独立入口：`ChecksService` 经 `/api/admin/checks` 只报告 Python、Git 与 OpenLibr 资源路径；`AgentChecksService` 经 `/api/admin/agent/checks` 报告 Agent 配置、安装资源、受保护路径和模型缓存，二者都不请求模型。VersionProbe 使用同一 root+harness PATH 环境，不回退宿主 PATH。adapter 装配、统一静态校验或保护根解析失败是 checks 与保存校验的一等错误：checks 返回 unavailable；保存时路径越界先按 400 拒绝，其余安装缺失按 422 返回，受保护根校验失败关闭，不跳过该 adapter。
 
 ### 11.2 配置保存与生效
 
