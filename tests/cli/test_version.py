@@ -84,5 +84,5 @@ def test_banner_uses_pyfiglet_and_the_selected_version(monkeypatch):
     monkeypatch.setattr(cli.CliApplication, "_versionLabel", lambda self: "v0.1.0")
     assert cli.CliApplication()._versionBanner() == (
         figlet_format("OpenLibr", font="small").rstrip()
-        + "\n\nv0.1.0 | Facts first. Knowledge that evolves.\n\n"
+        + "\n\nv0.1.0\n\n"
     )

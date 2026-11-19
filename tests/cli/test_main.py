@@ -53,7 +53,7 @@ def test_entry_point_initializes_default_user_config(capsys, monkeypatch, tmp_pa
 
     assert captured.out.startswith(figlet_format("OpenLibr", font="small").rstrip())
     assert "\nusage: openlibr" in captured.out
-    assert "fact-first experience library" in captured.out
+    assert "experience knowledge base" in captured.out
     assert f"Configuration: {path}" in captured.out
     assert 'openlibr add "' in captured.out
     assert "\\n" not in captured.out

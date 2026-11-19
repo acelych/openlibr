@@ -365,7 +365,7 @@ runner 选择已授权来源、当前阶段与启动数据；prompts 读取 star
 
 `add --help` 与 `ask --help` 在参数帮助之后，分别原样附上 `openlibr/prompts/caller-add.md`、`caller-ask.md` 的英文调用方指导，与 CLI 帮助语言一致；调用方原文、证据和名称仍保留原语言。指导说明事实与解释的区别、带条件的提问／经验提交、精确材料授权及结果的适用性，不要求调用方预先归类、得出通用结论或承担内部管理员任务。正文只保存在 prompts 资源中，通过现有资源读取机制交付，不进入内部 Agent 的常驻上下文，也不授予业务权限；其他命令帮助不附加这两份指导。指导由 add／ask 子 parser 实例持有，只在该命令格式化帮助时读取；顶层、查询或无关命令的帮助不读取这两份资源。必需指导资源缺失时，帮助报错且 stdout 不留下部分输出。
 
-仅无任何参数的 `openlibr` 在帮助前显示由 pyfiglet 生成的 ASCII 标题，随后同一行显示版本和简介“Facts first. Knowledge that evolves.”。源码目录从自身仓库的 `v` 前缀版本标签读取版本，可附距标签提交数、提交短哈希和 dirty 标记；无标签时显示 unreleased。发行包由 setuptools-scm 从 Git 标签生成版本，脱离源码仓库时从包元数据读取，不依赖调用方工作目录。显式帮助、带参数入口和各子命令不显示标题，不污染业务结果。
+仅无任何参数的 `openlibr` 在帮助前显示由 pyfiglet 生成的 ASCII 标题，随后显示版本号。源码目录从自身仓库的 `v` 前缀版本标签读取版本，可附距标签提交数、提交短哈希和 dirty 标记；无标签时显示 unreleased。发行包由 setuptools-scm 从 Git 标签生成版本，脱离源码仓库时从包元数据读取，不依赖调用方工作目录。显式帮助、带参数入口和各子命令不显示标题，不污染业务结果。
 
 所有 handler 返回已有实例，包括 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、Config；不 print、不拼排版、不 safe_dump。单命令也是长度 1 的执行链，唯一终端出口先完整序列化再写一次 stdout。任何段失败统一写 stderr、非零退出，标明段索引、命令、具体问题，stdout 不留部分成功结果。
 

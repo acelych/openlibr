@@ -1,32 +1,60 @@
 # OpenLibr
 
-事实优先的经验知识库，通过 CLI 提交、整理和检索知识。工作流与数据设计从 [docs/DESIGN.md](docs/DESIGN.md) 开始阅读；上游执行 package 与 workflow 接入分别见 [docs/AGENT.md](docs/AGENT.md)、[docs/WORKFLOW.md](docs/WORKFLOW.md)。
+## 项目定位
 
-## Installation manager
+OpenLibr 是一个本地优先的经验知识库管理器，由软件与内部图书管理员 Agent 共同构成。它主要服务外部工作 Agent，也支持人工使用，用于把观察、条件、过程、结果和解释整理为可检索、可追溯的经验知识。
 
-Run from the repository root:
+## 主要能力
+
+- **记录经验**：保存事实经验及其条件、过程、结果与依据，也保存对事实关系和原因的解释。
+- **整理知识**：通过受控工作流完成事实标注、范围确认、标签重组和解释维护，而不是由自由对话直接写回知识库。
+- **检索知识**：按标签、关系和问题范围检索相关经验，并沿事实与关系回溯当前认识的形成过程。
+- **追溯版本**：知识以可读的 JSONL 文件保存，并由 Git 管理；可查询提交历史并回溯旧版本。
+- **扩展使用**：提供命令行入口、可选的 LibView 可视化界面，以及面向 OpenCode 与 Native harness 的 Agent 执行能力。
+
+## 设计特点
+
+- **两类经验分离**：事实经验与派生经验分别保存。派生经验是事后解释，可以修订或删除，但不反向裁定事实应如何划分。
+- **标签网络组织**：标签与经验构成同一张图；标签具有稳定身份，经验通过标签关联被发现和组织，而不是依赖固定目录树。
+- **流程受控**：知识整理由明确的状态、任务队列、提交协议和 checkpoint 推进；模型负责语义判断，程序负责阶段顺序、读取范围和实际写入。
+- **本地可读**：知识保存在 `tag.jsonl`、`fact.jsonl` 与 `deriv.jsonl`，可直接阅读、审计和版本化，不依赖专用数据库。
+- **人机共用**：人类可以通过 CLI 或 LibView 使用，外部 Agent 可以通过 harness 接入同一套知识设施。
+
+工作流与数据设计从 [docs/DESIGN.md](docs/DESIGN.md) 开始阅读；上游执行包与工作流接入分别见 [docs/AGENT.md](docs/AGENT.md)、[docs/WORKFLOW.md](docs/WORKFLOW.md)。
+
+## 安装管理
+
+在仓库根目录执行：
 
 ```bash
 ./scripts/setup.sh
 ```
 
-The English-language manager uses the current Python environment (Python 3.11+), without creating a virtual environment. By default it manages **both OpenLibr and LibView** and displays the installation status of each. If neither is installed, it installs both automatically. If either is already installed, it displays the checkout commit, the last successfully installed commits and their relationships, then offers **update, reinstall, reinstall and delete configuration, uninstall or exit**. Missing components are installed when update or reinstall is selected.
+安装管理器使用当前 Python 环境（要求 Python 3.11 及以上），不创建新的虚拟环境。默认同时管理 OpenLibr 与 LibView，并显示两者的安装状态。若两者均未安装，管理器会自动安装；若已有安装，则显示当前检出提交、最近一次成功安装的提交及其关系，并提供更新、重装、重装并删除配置、卸载和退出等操作。
 
-Select the scope with `--component all` (default), `--component openlibr`, or `--component libview`. LibView setup also installs OpenLibr if missing; uninstalling both removes LibView first. OpenLibr-only uninstallation is rejected while LibView is installed. Managing LibView requires Node.js 20.19+ and npm for installation/build; OpenLibr-only setup does not require them.
+可通过 `--component` 选择范围：
 
-### Versions and actions
+```bash
+./scripts/setup.sh --component all
+./scripts/setup.sh --component openlibr
+./scripts/setup.sh --component libview
+```
 
-Git ancestry determines whether the checkout is newer, older or diverged; commit hashes are not ordered numerically or by date. **Update installs the current local checkout; it does not fetch or pull.** It accepts the same commit or a descendant of the installed commit. Downgrades, diverged histories and unknown installations require an explicit reinstall selection.
+LibView 安装时会同时安装 OpenLibr。卸载两者时先卸载 LibView；LibView 仍在使用时，不允许单独卸载 OpenLibr。安装 LibView 需要 Node.js 20.19 及以上版本和 npm；仅安装 OpenLibr 不需要 Node.js。
 
-When tags are available, current and last-installed commits from this checkout also show `git describe --tags` labels, such as `v0.1.0` or `v0.1.0-3-gabcdef0`, alongside their full hashes. Missing tags or unavailable history fall back to hashes. Tags aid comparison; they do not change ancestry-based update decisions or the installation receipt format.
+### 版本与操作
 
-`--action install` also acts as an explicit reinstall when the selected component is already installed. `--action reinstall-reset` or menu option 3 reinstalls and deletes the OpenLibr and Agent `config.json` files (and their lock files); knowledge, contexts, logs and Git history are preserved.
+安装管理器依据 Git 祖先关系判断当前检出相对已安装提交是更新、回退还是分叉；提交哈希不按数值或时间排序。更新操作只安装当前本地检出，不执行 fetch 或 pull。更新仅接受与已安装提交相同或为其后代的提交；回退、分叉以及来源不明的安装需要显式选择重装。
 
-Installation is editable: source edits take effect immediately. The receipt records the commit and working-tree modified flag at the last successful setup, not an immutable copy of the application. Modified files are reported separately and are not represented by the commit hash. Installations made outside this manager have an unknown installed commit until successfully reinstalled here.
+存在标签时，当前提交与最近安装提交还会显示 `git describe --tags` 标签，例如 `v0.1.0` 或 `v0.1.0-3-gabcdef0`。标签仅用于辅助比较，不改变基于祖先关系的更新判断，也不改变安装回执格式。
 
-Receipts are stored in `.openlibr-installation.json` in the selected Python environment's scripts directory. Each component is recorded after successful installation/build/entry validation; a failed operation does not advance its receipt. Operations across components are not transactional.
+`--action install` 在组件已安装时等同于显式重装。`--action reinstall-reset` 或菜单中的“重装并删除配置”会删除 OpenLibr 与 Agent 的 `config.json` 及其锁文件；知识库、上下文、日志与 Git 历史保持不变。
 
-For unattended use, select an action explicitly. An installed application with no interactive input fails rather than choosing an action:
+安装采用 editable 模式，源码修改会立即生效。安装回执记录最近一次成功安装时的提交与工作区修改标记，不代表应用的不可变副本；未提交修改会单独报告，不能由提交哈希表示。由其他方式完成的安装，在通过本管理器成功重装前，其已安装提交视为未知。
+
+安装回执保存在所选 Python 环境 scripts 目录下的 `.openlibr-installation.json`。每个组件仅在安装、构建和入口校验均成功后更新回执；操作失败不会推进回执。跨组件操作不承诺事务性。
+
+非交互环境应显式指定操作。已安装应用在缺少交互输入时直接失败，不会自行选择操作：
 
 ```bash
 ./scripts/setup.sh --action status
@@ -37,7 +65,7 @@ For unattended use, select an action explicitly. An installed application with n
 ./scripts/setup.sh --component all --action uninstall
 ```
 
-Check requirements without changing packages, configuration, shell files or receipts:
+仅检查依赖与安装条件，不修改软件包、配置、shell 文件或安装回执：
 
 ```bash
 ./scripts/setup.sh --check
@@ -45,42 +73,46 @@ Check requirements without changing packages, configuration, shell files or rece
 ./scripts/setup.sh --action uninstall --check
 ```
 
-Use `--python /path/to/python` (or `--python=/path/to/python`) or `PYTHON` to select an existing environment, including when uninstalling. The script supports absolute invocation paths from any directory. It does not use sudo, create another Python environment or change Git configuration. A package-manager failure stops setup with its error.
+可通过 `--python /path/to/python`、`--python=/path/to/python` 或环境变量 `PYTHON` 指定已有 Python 环境，卸载时同样适用。脚本支持从任意目录以绝对路径调用，不使用 sudo，不创建额外 Python 环境，也不修改 Git 配置。包管理器失败时，安装立即终止并报告错误。
 
-### Configuration and Agent readiness
+### 配置与 Agent 就绪
 
-OpenLibr setup checks Python, pip and Git, probes OpenCode/bwrap, installs the package in editable mode, initializes configuration through `Config.load()` and validates the command. Existing configuration is preserved and validated; invalid configuration fails without replacement or migration.
+OpenLibr 安装会检查 Python、pip 与 Git，探测 OpenCode 与 bwrap，以 editable 模式安装软件包，通过 `Config.load()` 初始化配置，并校验命令行入口。已有配置会被保留并校验；配置无效时安装失败，不执行替换或迁移。
 
-The default configuration is `~/.config/openlibr/config.json` (0600); knowledge defaults to `~/.config/openlibr/library`. Knowledge, sessions, logs and state are created on demand, without an empty Git commit. If `openlibr` is missing from PATH, setup creates an owned launcher in `~/.local/bin` and configures Bash/Zsh/POSIX shell startup. Open a new terminal or source the printed startup file; a child script cannot change the parent terminal environment.
+默认配置位于 `~/.config/openlibr/config.json`，权限为 0600；知识库默认位于 `~/.config/openlibr/library`。知识库、会话、日志和运行状态按需创建，不产生空 Git 提交。若 `openlibr` 不在 PATH 中，安装会在 `~/.local/bin` 创建受管理的启动器，并配置 Bash、Zsh 或 POSIX shell 的启动文件。安装完成后应重新打开终端，或加载输出提示中的启动文件；子进程无法改变父终端的运行环境。
 
-Run `openlibr` to initialize/read configuration and display command help with the configuration location. `openlibr --help` lists commands and examples without loading configuration; use `openlibr add --help` for command details. Help is plain text. `openlibr config` prints configuration locations as YAML.
+执行 `openlibr` 可初始化或读取配置，并显示命令帮助及其配置位置。`openlibr --help` 在不加载配置的情况下列出命令与示例；`openlibr add --help` 显示命令详情。帮助文本为纯文本，`openlibr config` 以 YAML 输出配置位置。
 
-`openlibr add --help` includes guidance on preserving conditions, observations and evidence; `openlibr ask --help` explains how to start from an unclear situation and use conditional findings. Both guides are English prompt resources under `openlibr/prompts/caller-*.md`, appended to the corresponding command's help.
+`openlibr add --help` 包含保留条件、观察与证据的说明；`openlibr ask --help` 说明如何从尚不明确的情境出发，并使用有条件结论。这两份说明是 `openlibr/prompts/caller-*.md` 下的英文提示资源，会追加到对应命令的帮助中。
 
-`ask` and `add` accept the same material arguments: put existing absolute file or directory paths after the question/text. The CLI detects each path's type and mounts it read-only for that invocation. A single file does not expose its parent directory. Relative paths, missing paths, symlinks and unsupported file types are rejected. `ask` does not ingest these materials into the library.
+`ask` 与 `add` 接受相同的材料参数：在问题或文本之后给出已存在的绝对文件路径或目录路径。命令行会识别每个路径的类型，并在本次调用中只读挂载该路径。单文件不会暴露其父目录。相对路径、缺失路径、符号链接及不支持的文件类型均会被拒绝。`ask` 不会将这些材料写入知识库。
 
 ```bash
-openlibr ask "Find experiences relevant to this observation" /absolute/path/report.txt /absolute/path/project
-openlibr add "Record this observation and its conditions" /absolute/path/report.txt /absolute/path/project
+openlibr ask "查找与当前观察相关的经验" /absolute/path/report.txt /absolute/path/project
+openlibr add "记录该观察及其条件" /absolute/path/report.txt /absolute/path/project
 ```
 
-The bare `openlibr` command starts with a `pyfiglet` ASCII title, followed by the version and tagline “Facts first. Knowledge that evolves.” on one line. Source checkouts read their own Git release tags (`v0.1.0`, with commit distance/hash or `-dirty` when applicable); an untagged checkout shows `unreleased`. Package versions are generated from Git tags by `setuptools-scm`, so wheel installations retain their build version without requiring Git. Banners are omitted from explicit help and all subcommand output.
+直接执行 `openlibr` 时，程序先显示 `pyfiglet` 生成的 ASCII 标题，随后显示版本号。源码检出会读取自身 Git 发布标签，例如 `v0.1.0`，并附带提交距离、哈希或 `-dirty` 标记；无标签检出显示 `unreleased`。软件包版本由 `setuptools-scm` 根据 Git 标签生成，因此 wheel 安装无需 Git 也能保留构建版本。显式帮助和所有子命令输出均不显示标题。
 
-**Application installation and Agent readiness are reported separately.** Deterministic CLI commands do not need a model. Agent workflows use the harness selected by the single `harness` value in OpenLibr's `~/.config/openlibr/config.json` and require the verified OpenCode 1.19.4 and bwrap on Linux, plus an explicit OpenLibr default `model` or readable native OpenCode configuration for sandbox assembly. OpenLibr business configuration stores `harness`, `model`, `paths` and `logging`; the Agent-owned `~/.agents/adapter/config.json` stores only `provider_config` and `revision`. The Agent document does not contain a harness, `schemaVersion`, paths, environment, exec, `config_file`, `executable`, `options`, `headers` or `api_key_env`; the harness is selected in OpenLibr configuration and injected into `AgentConfig` in memory. Provider entries contain a `gateway`, `api_key` and `models`; each model requires `name`, with optional `reasoning`, `context_window` and `max_tokens`. `models.json` is a discovery cache (model list, discovery time, stale flag and source harness), not credentials or runtime configuration. OpenCode can use its native provider and authentication, or the Agent provider entries; authorized native configuration, authentication and plugins must be available inside the sandbox. An optional `native` harness is also registered for OpenAI-compatible, non-streaming endpoints; it requires an explicit model, provider id `native`, a gateway URL and tool authorization, with the API key read from its Agent provider entry, and sandbox mode requires bwrap. It uses process-local sessions only. Legacy `defaultHarness`, `harnesses`, environment and execution-policy keys are rejected rather than migrated. LibView's Agent page edits only provider and model entries; harness and default-model selection live in OpenLibr settings. See [workflow and application integration](docs/WORKFLOW.md) and the [upstream execution package model](docs/AGENT.md).
+**应用安装与 Agent 就绪状态分别报告。** 确定性命令行操作不需要模型。Agent 工作流使用 OpenLibr 配置 `~/.config/openlibr/config.json` 中单一 `harness` 值所选定的执行实现，并要求已验证的 OpenCode 1.19.4、Linux 上的 bwrap，以及显式的 OpenLibr 默认 `model` 或可读的原生 OpenCode 配置，才能完成 sandbox 装配。
 
-### Uninstall
+OpenLibr 业务配置保存 `harness`、`model`、`paths` 与 `logging`；Agent 自有配置 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`。Agent 配置文档不保存 harness、`schemaVersion`、路径、环境、执行策略、`config_file`、`executable`、`options`、`headers` 或 `api_key_env`；harness 在 OpenLibr 配置中选择，并在加载时注入内存中的 `AgentConfig`。Provider 条目包含 `gateway`、`api_key` 与 `models`；每个模型必须提供 `name`，可选提供 `reasoning`、`context_window` 与 `max_tokens`。`models.json` 是模型发现缓存，记录模型列表、发现时间、失效标记和来源 harness，不保存凭据，也不属于运行配置。
 
-Stop related processes, then use the same manager:
+OpenCode 可以使用原生 provider 与认证，也可以使用 Agent 的 provider 条目；经授权的原生配置、认证与插件必须能在 sandbox 内访问。另有一个可选的 `native` harness，用于 OpenAI 兼容的非流式接口；它要求显式模型、provider 名为 `native`、gateway URL 与工具授权，API key 从 Agent provider 条目读取，sandbox 模式还要求 bwrap。该实现仅使用进程内会话。旧版 `defaultHarness`、`harnesses`、环境与执行策略键会被明确拒绝，不执行迁移。LibView 的 Agent 页面只编辑 provider 与模型条目；harness 与默认模型选择位于 OpenLibr 设置页。工作流与应用集成见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，上游执行包模型见 [docs/AGENT.md](docs/AGENT.md)。
+
+### 卸载
+
+先停止相关进程，再使用同一安装管理器：
 
 ```bash
 ./scripts/setup.sh
-# Select Uninstall, or use:
+# 选择“卸载”，或执行：
 ./scripts/setup.sh --action uninstall
-# To uninstall only OpenLibr (after removing LibView):
+# 在已卸载 LibView 后，仅卸载 OpenLibr：
 ./scripts/setup.sh --component openlibr --action uninstall
 ```
 
-Uninstallation removes the selected environment's package and its owned launcher, preserving configuration, knowledge, Git history, logs, checkpoints, source and shared Python dependencies. Shared PATH settings remain while other user commands exist. It does not search other Python environments. LibView uninstallation also removes its generated frontend/build directories in this checkout.
+卸载会移除所选 Python 环境中的软件包及其受管理的启动器，同时保留配置、知识库、Git 历史、日志、检查点、源码和共享 Python 依赖。仅当其他用户命令仍存在时，共享 PATH 设置会保留。卸载不会搜索其他 Python 环境。卸载 LibView 时还会删除当前检出中由其生成的前端构建目录。
 
 ## LibView
 
@@ -91,7 +123,11 @@ Uninstallation removes the selected environment's package and its owned launcher
 libview
 ```
 
-本机打开 http://127.0.0.1:8765，其他电脑打开 `http://服务器IP:8765`（默认监听所有 IPv4 网卡）。LibView 依赖 OpenLibr，但运行进程独立；完整卸载使用 `./scripts/setup.sh --component all --action uninstall`。
+本机访问 `http://127.0.0.1:8765`，其他计算机访问 `http://服务器IP:8765`。LibView 依赖 OpenLibr，但运行进程独立；完整卸载使用：
+
+```bash
+./scripts/setup.sh --component all --action uninstall
+```
 
 ## 脚本验证
 
@@ -99,4 +135,4 @@ libview
 python -m pytest -q tests/test_installation.py
 ```
 
-这些 integration 测试在隔离 HOME 中执行真实 Bash、配置初始化和 shell PATH 接入，使用替身 pip，不安装／卸载宿主机的软件。覆盖检查模式无副作用、已有配置保留、含空格路径、重复安装、Bash／Zsh 接入、错误中止及卸载数据保留；不运行真实模型或全量业务测试。
+这些集成测试在隔离的 HOME 目录中执行真实 Bash、配置初始化与 shell PATH 接入，并使用替身 pip，不安装或卸载宿主机软件。测试覆盖检查模式无副作用、已有配置保留、含空格路径、重复安装、Bash／Zsh 接入、错误中止及卸载数据保留；不运行真实模型或全量业务测试。

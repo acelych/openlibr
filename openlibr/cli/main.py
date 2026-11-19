@@ -230,7 +230,7 @@ class CliParser:
             return self._parser
         parser = _Parser(
             prog="openlibr",
-            description="OpenLibr — fact-first experience library.",
+            description="OpenLibr — experience knowledge base.",
             epilog=(
                 "Examples:\n"
                 '  openlibr add "An observation, its conditions and outcome"\n'
@@ -524,7 +524,7 @@ class CliApplication:
 
         return (
             f"{figlet_format('OpenLibr', font='small').rstrip()}\n\n"
-            f"{self._versionLabel()} | Facts first. Knowledge that evolves.\n\n"
+            f"{self._versionLabel()}\n\n"
         )
 
     def _taskCommand(self, args: Namespace):
