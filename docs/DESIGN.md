@@ -19,21 +19,21 @@
 
 ### 1.1 事实优先，派生解释后置
 
-派生经验是管理员根据事实、标签和世界知识作出的**事后解释**，不是等待检索命中的标准答案。它可以解释关系、提出原因和模型，也可以修订或删除，但不能用来裁定本轮事实应该如何划分。
+派生经验是管理员根据事实、标签和世界知识作出的**事后解释**。管理员可以提出原因与模型，也可以随着新事实修订或删除解释。
 
-事实贴标签、质疑、扩展问题范围和 tag 重组阶段，管理员只读取事实经验。禁止材料包括派生正文、标题、cue、摘要、转述及含这些内容的旧会话；不能换成一份摘要后继续充当分类准则。
+事实贴标签、质疑、扩展问题范围和标签重组阶段，管理员只读取事实经验。程序从模型材料中排除派生正文、标题、cue、摘要、转述及含这些内容的旧会话。标签重组生效后才开放派生经验。
 
-回答需要回溯事实的条件、结果和关系怎样形成当前认识，而不是把旧解释宣布为早已存在的答案。事后解释不能把原记录中的失败、未知或偶然改写成当时已知、必然成立的结论。
+检索时可以沿派生线索找回事实。回答须交代哪些条件、结果和关系形成了当前认识，并按原记录保留当时的失败、未知和偶然性。
 
-这不要求模型没有世界知识，也不禁止检索使用派生线索。限制的是旧派生在本轮标签组织中的地位。事实经验的可编辑结论仍是认识，不等同于 fact.jsonl 中的固定事实与依据。
+`fact.jsonl` 中的固定事实与依据保留原始观察；事实经验的可编辑结论记录当前认识。
 
 ### 1.2 一个网络，一种范围递归
 
 标签和经验属于同一网络。概念上经验连接多个标签；程序采用两类节点的二分关联，同类节点不直接连边。Tag 是冻结的 `Tag(id, name)` 资源：id 稳定且默认由 graph 的共享 SHA-256 分配器生成，名称唯一、可使用中文、不得含空白字符且最长 32 个字符；范围由实际事实关联体现，不靠自带定义、边界或别名列表裁定。
 
-递归只用于**重组前的问题范围发现**：标记问题 tag，沿该标签的 Primary 事实关联扩展待查事实；Related 关联保留给组织与查询，不因标记而把事实入队。不边检查边重组，也不在候选 B、D 间反复改写。后续内容修改不自动重开本轮发现范围。
+递归用于**重组前的问题范围发现**：标记问题标签后，沿 Primary 关联将事实去重入队；Related 关联用于组织与查询。队列检查完成后重组标签，本轮发现范围随之固定。
 
-目录、树和局部谱系是阅读视图，不是知识唯一合法的形态。同一经验可以通过多条有依据的路径发现，不因一个树视图只能指定一个父节点就删除其他联系。
+目录、树和局部谱系提供不同的阅读视图。图保留同一经验的全部有效关联，支持沿不同标签找到它。
 
 无法贴标签可能因为缺少区别、旧组过宽或混杂、条件或关联角色不足、并行问题框架，或者记录本身不充分；不能一律自动增加标签。新的划分应改变事实的发现、区分或使用方式，不以穷尽正文或为每篇文档增加名字为目标。
 
@@ -42,13 +42,11 @@
 - **派生经验**：tag 重组后才加载；先修正、补充、新建或删除内容，再为保留条目贴标签。
 - **事实经验**：先贴更新后的标签，再修改 title、cue 和 conclusion；固定事实及依据不变，不能整体删除。
 
-两类都使用相同标签关联，不意味着可以采用相同的无顺序编辑过程。
-
 ### 1.4 程序与模型的责任
 
 模型承担语义判断；程序负责可确定执行的操作、阶段顺序、读取范围、队列去重和实际结果。提出建议不等于已经写入，进程退出不等于成功交付。
 
-结果格式由**提交 CLI 当场检查**，错误直接返回当前 Agent。会话结束后的问题是“本次有没有成功提交”，不是追加一轮 LLM 自检。cue 是可编辑内容，不单设 LLM 核实流程。
+提交 CLI 当场检查格式并向当前 Agent 返回错误。会话结束时，控制面根据已消费的提交和状态完成记录核验结果。cue 随经验的可编辑内容维护。
 
 ## 2. 产品目标、职责与用例
 
@@ -396,14 +394,14 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 
 控制面是 `workflows/` 中的业务编排，与知识库和 harness 职责分离。它由主程序持有，保存本次业务运行的状态和进度，经 storage 读写知识。Agent 由主程序启动，通过本机 CLI 读取主程序中的数据、领取任务和提交答案；CLI 不自行保存业务状态，也不推进队列。控制面类关系、上游 Agent 接入和完整模块协作见 [WORKFLOW](WORKFLOW.md)，本节保留业务状态与任务协议的基线。
 
-| 职责 | 控制面（主程序）负责 | 不负责 |
-| --- | --- | --- |
-| 状态所有权 | activity／action、当前任务、队列、已查集合、完成记录、阶段权限；运行中为权威状态，重试时从 state.json 的 checkpoint 恢复 | 不从模型文本推断完成，不让普通读取方凭状态文件自行推进队列 |
-| 任务分发 | `task --get` 返回当前任务与提交格式，`task --set` 成功后返回下一任务或完成 | 不要求 Agent 保存队列，不让 CLI 自行推进 |
-| 知识读取 | `seek` 只读，按请求时的阶段过滤后交给 storage | 不改状态、不预拼材料包、不接受放宽范围的参数 |
-| 提交处理 | 核对当前任务与格式，应用修改，消费并选择下一任务 | 不把业务修改推迟到会话结束后的纯校验，不等会话结束后才消费 |
+| 操作 | 控制面的行为 |
+| --- | --- |
+| 恢复 | 从 `state.json` 的 checkpoint 恢复 activity、action、当前任务、队列、已查集合、完成记录和阶段权限。 |
+| `task --get` | 返回当前任务与提交格式。 |
+| `seek` | 通过 storage 读取知识，按请求时的阶段权限返回可见内容，保持当前状态。 |
+| `task --set` | 校验任务与答案格式，通过后立即消费提交、应用修改，返回下一任务或完成回执。 |
 
-控制面使用以下既有类型，不新增平行类族。下表是当前字段—操作—关系映射；DATA 的 core 接口表和 AGENT 的 harness 接口表继续保留，代码与字段逐项对应按此表核对。
+下表列出控制面类型的字段与操作。知识对象见 [DATA](DATA.md)，执行接口见 [AGENT](AGENT.md)。
 
 | 类型 | 字段 | 操作 | 关系与职责 |
 | --- | --- | --- | --- |
@@ -605,7 +603,7 @@ sequenceDiagram
 
 ### 5.4 返回内容
 
-`ask` 向调用方输出 YAML（不是 JSON）。abstract 为摘要文本，reference 为引用数组，每项列出经验的 id、title、cue：
+`ask` 输出 YAML：`abstract` 是摘要，`reference` 是引用数组，每项列出经验的 `id`、`title` 和 `cue`：
 
 ```yaml
 abstract: Summary of findings, applicability, and remaining uncertainty.
@@ -774,13 +772,13 @@ paths 支持额外的命名资源路径，值为非空路径字符串或 null；
 
 Agent 自有 `~/.agents/adapter/config.json` 不含 `schemaVersion`，只保存 `provider_config` 与 `revision`；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入，不写入该文档。`provider_config` 是按 provider 名索引的映射，条目只含 `gateway`、`api_key` 与 `models`，不保存 `headers` 或 `api_key_env`。workspace、paths、env_vals 与 mode 是应用运行输入，不写入该文档。模型发现缓存由同目录 `models.json` 保存，包含模型列表、发现时间、stale 标记和来源 harness，不含凭据；上下文由 `contexts/` 保存。`AgentConfig` 的 `adapter_home` 默认 `~/.agents/adapter`，在 open／load 初始化时固定为只读；没有构造参数、builder 入口或 setter，`saveTo`、`refreshModels`、`toBuilder` 与 contexts 都不能改写它。该目录不由 OpenLibr `configDirectory` 推导或覆盖。`AgentConfig.save`／`AgentConfig.saveTo` 接受 `expectedRevision`：`None` 只在文件缺失时创建，整数要求已发布 revision 匹配，冲突不覆盖；不带该参数的 save 才是显式覆盖。JSON 读写只作为 load／saveTo 内部实现；同目录 `models.json` 的缓存状态（`specs`、发现时间、`stale`、来源 harness）与原子替换归同级 `ModelConfig`。模型缓存只服务 LibView，pipeline 与 Agent 构造不读取。Agent 构造实时发现并验证模型，缓存损坏只影响 LibView 模型展示／选择与 Agent checks，显式 refresh 原子修复。`model` 是 OpenLibr 保存的默认模型选择，可为 null；pipeline 在构造 Agent 时把它经 adapter 的 `parseModel` 写入 builder，Agent 层不保存该选择。
 
-Agent 环境来自 `EnvConfig.env_vals`，再与本次 run environment 合并，不修改宿主 os.environ。隔离语义由 `EnvConfig.mode`、`workspace` 与 `paths` 承载，ExecutionEnvironment／RunEnvironment 位于 `openlibr/agent/exec/`，每次运行由 Harness 基类打开和回收资源；`openlibr.agent` 下的执行依赖为 agent → harness → exec，通用配置与上下文位于三者依赖的 utils。sandbox 的临时工作区、临时 HOME／TMP 与回收由 exec 内部处理，不进入应用配置；`workspace` 为空时创建临时工作区，产物通过 `Agent.copyWorkspace(destination)` 导出。应用装配、模型选择与 workflow 覆盖见 WORKFLOW 第 2 节。
+每个 Agent 的运行时配置和资源统一由 `AgentConfig` 管理。Harness 和 exec 使用同一份 `cfg`：`cfg.env.workspace` 指定工作目录，`mode` 和 `paths` 决定执行模式与额外访问权限。本次调用的环境变量覆盖 `cfg.env.env_vals` 中的同名项，覆盖范围限于本次调用。单次临时资源随运行结束释放；Agent 自有的临时工作区跨运行保留，可通过 `Agent.copyWorkspace(destination)` 显式导出。应用装配见 WORKFLOW 第 2 节。
 
 执行隔离采用白名单：`EnvConfig.workspace` 是核心工作目录，`EnvConfig.paths` 列出 sandbox 额外可访问的宿主文件或目录及是否可写；workspace 天然可读写，无需重复授权。workflow 装配只把本次素材、任务目录和显式声明的客户端资源放入 `paths`，不挂载整个仓库；知识库根、OpenLibr config、state、日志和 Agent 自有目录不进入白名单。原生执行明确需要的 session／config 文件必须由应用先加入 `EnvConfig.workspace` 或 `EnvConfig.paths` 白名单；sandbox 校验白名单，host 不执行白名单校验并由 harness 负责。配置、日志或会话目录不得整体挂载。workflow 只接受 sandbox 模式；host 模式在装配前直接拒绝。
 
 #### 8.1.1 Agent 执行系统配置与 OpenLibr 应用配置
 
-Agent 配置与 OpenLibr 业务配置使用不同目录和不同所有者。Agent 配置位于 `~/.agents/adapter/config.json`，保存 `provider_config`（provider 名、gateway、api_key、models）与 `revision`，不保存 harness、workspace、paths、env_vals 或 mode；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入。同目录 `models.json` 保存模型发现缓存，`contexts/` 保存上下文；OpenLibr 配置位于 `~/.config/openlibr/config.json`，保存 `harness`、业务路径、logging 和默认 model 选择。首次 Agent 配置通过公开 `AgentConfigBuilder` 配合 `AgentConfig.saveTo(expectedRevision=None)` 显式创建；后续更新传已发布整数 revision（LibView HTTP 投影为其十进制文本），冲突不覆盖。`AgentConfig.saveTo` 不带 `expectedRevision` 时保留已发布 revision，带 `expectedRevision` 时校验并递增。pipeline 不读取 `models.json`，Agent 构造实时发现模型，缓存损坏只影响 LibView 模型展示／选择与 checks。pipeline 从 OpenLibr Config 读取 `harness` 与默认 model，打开 AgentConfig 后写入实现、默认 model 和工作区，并只使用已保存的 Agent 配置；`AgentConfigBuilder.validate()`／`build()` 与基类 `Harness.validate(cfg)` 仍是唯一静态校验入口。`openlibr.pipeline` 只保留薄公开入口，内部按所有权委托给 `openlibr.assembly`：composition root 只读取一次 OpenLibr `Config` 并把工作区、资源路径、library 和默认 model 等明确值传给协作者，只保留这一份 Config 及其快照；公开入口以 OpenLibr `harness` 在显式 `implementations` 映射中选出的 `impl` 调用 `AgentConfig.open` 读取 `AgentConfig`；`adapter_home` 在 open／load 内固定为只读，创建／更新用例（`createFrom`／`updateFrom` 及其候选 `withSections`）、`protectedPaths`、`contexts`／`products` 视图数据与模型缓存查询／刷新（`models`／`refreshModels`）归 `AgentConfig`，`protectedPaths` 只是 adapter 静态资源声明，不参与运行隔离，`HarnessAssembler` 只把显式 override 应用到调用方 builder，模型发现由 `Harness.listModels()` 负责并由 `AgentConfig.refreshModels` 写回（目录与文件持久化、revision、impl 映射归 `AgentConfig`，缓存状态与 `models.json` 读写归 `ModelConfig`），pipeline 与 `WorkflowAssembly` 从 `AgentConfig.toBuilder()` 派生并显式恢复 workspace、paths、env_vals 与 mode；已有 Agent 用还原构建输入的 `Agent.toBuilder()`，`client` 声明客户端资源；workflow 装配由 `target`／`protection`／`isolation`／`workflow` 中的 `WorkflowTarget`、`WorkflowPolicyAssembler`、`WorkflowIsolation` 与 `WorkflowAssembly` 分工。`WorkflowPolicyAssembler` 只从本次素材、任务目录和显式客户端只读资源生成 `paths` 白名单及静态校验路径，不定义运行可见范围。`WorkflowAssembly` 为一次 workflow 调用持有唯一已读取 Config 的明确值和 Agent 配置；Agent 配置缺失或 adapter 装配失败直接失败关闭，不裁剪显式资源声明。sandbox 只按 `EnvConfig.workspace` 与 `paths` 白名单投影，不做 source→target 映射；`library`、`config`、`state`、`logs` 不加入 `paths`，因此运行时不可见。模块级公开入口只做薄委托，不承载业务流程或平行装配。workspace 由应用运行输入提供；standalone Agent 使用调用方设置，workflow 始终使用自己的 workspace。
+OpenLibr 选择执行产品和默认模型，Agent 管理 provider 配置与运行资源。pipeline 在一次装配中读取一份业务 Config，将 `harness` 映射为实现类，再用 `AgentConfig.open(impl=...)` 打开已保存的配置。独立调用使用调用方指定的工作区，workflow 使用自己的工作区。装配和隔离流程见 [WORKFLOW 第 2 节](WORKFLOW.md#2-应用配置与执行装配)。
 
 | 分区 | 配置项 | 所有者与使用者 |
 | --- | --- | --- |

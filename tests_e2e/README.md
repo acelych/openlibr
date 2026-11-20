@@ -4,13 +4,13 @@ Opt-in end-to-end tests for `openlibr.agent`. This directory is intentionally
 outside `pyproject.toml`'s `testpaths = ["tests"]` and is never part of the
 default test run.
 
-`AgentContext` is a caller-owned memory object with no `base`; it is not owned by
-an Agent, and only `saveContext` writes adapter `contexts/`. The live tests read
-or copy `AgentResult.artifacts` before any `Agent.close`, because those files are
-Agent-private temporary copies that expire at close. `Agent.close` is idempotent,
-is refused while a run is active, and releases only Agent-owned run workspace,
-artifact temporary files and execution handles; it does not delete the context,
-`config.json`, `contexts/`, knowledge files, logs or model cache.
+`AgentResult` records what happened during a run. Verify file changes at the
+paths configured by the test. To export an Agent-owned temporary workspace,
+call `Agent.copyWorkspace(destination)` before close.
+
+`Agent.close()` releases the Agent's temporary workspace and execution handles.
+It is idempotent and is refused while a run is active. The caller's workspace
+and `AgentContext` outlive the Agent; only `saveContext` writes `contexts/`.
 
 ## Live OpenCode tests
 
@@ -27,13 +27,8 @@ require `bwrap`, but still needs the host's native OpenCode configuration/auth.
 
 Builds `AgentConfigBuilder().env.workspace(project)` and binds the OpenCode
 implementation explicitly with `builder.harness(OpenCodeHarness)`. The test
-explicitly calls `Harness.prepare` before constructing `Agent`; prepare is a
-downstream product-configuration step, not an Agent construction path, and its
-`_configure` hook only fills in the installed config file and `database` option
-(from `OPENCODE_CONFIG`/`OPENCODE_DB` or the host XDG directories); it does not
-read or bind `auth.json`/`session.json`. Product
-`default` is not applied automatically. Host authentication and sessions remain
-native to OpenCode, while sandbox runs still need explicit credential bindings.
+constructs the Agent directly and leaves authentication and session management
+to OpenCode.
 The independent builder otherwise defaults to `EnvConfig.mode="host"`, so
 OpenCode resolves its native config/model/auth/session from the host
 `HOME`/XDG directories. This test leaves model selection to OpenCode: the
@@ -48,8 +43,8 @@ session in the host OpenCode SQLite database. It asserts the run succeeds, `resu
 
 Runs OpenCode inside the exec sandbox and uses only test-owned resources: a
 temporary project, a temporary `opencode.json` and SQLite database, and
-test-owned read-only copies of `auth.json` and `session.json` bound into the
-run-owned `HOME`. The real model, OpenCode CLI and bwrap sandbox are always
+test-owned copies of `auth.json` and `session.json` in a read-only test XDG
+data directory at its original path. The real model, OpenCode CLI and bwrap sandbox are always
 used.
 
 Requirements for the shared preflight:
@@ -68,7 +63,7 @@ every missing item. The tests never print or expose
 credential contents. For the sandbox test, `auth.json` and `session.json` are
 copied into a test-owned temporary directory (mode `0700`) whose copies are mode
 `0600` (isolating the snapshot from external host refreshes), and only those
-copies are read-only bound into the run-owned `HOME`; the directory is deleted
+copies are made visible at the test XDG data path; the directory is deleted
 when the test ends, including on failure, and the live files are never printed
 or written back. Their sha256 digests are checked before and after the run. This
 keeps the read-only-binding assertion deterministic even if an unrelated host
@@ -105,8 +100,8 @@ proves:
 - the temporary OpenCode SQLite database has exactly one `session` row for the
   context session id, with `parent_id` null and the model provider/id equal to
   `agent.model()`
-- `result2.complete` is true and `result2.artifacts["database"]` points at an
-  existing regular file
+- `result2.complete` is true; database writes are verified at the SQLite path
+  configured by the test
 - importing `openlibr.agent` in a clean `python -I -c` subprocess loads no other
   `openlibr.*` module
 - `~/.config/openlibr` is unchanged recursively, and the run-owned read-only

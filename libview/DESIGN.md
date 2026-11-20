@@ -1,16 +1,14 @@
 # LibView 设计与实现
 
-**状态：业务与 HTTP 边界已实现；前端按用户反馈整体重新排布。** 之前的卡片总览和总览专属主题已被用户否定，不作为已获认可的界面基线。HTTP 展示契约见 [API.md](API.md)，启动与验收见 [README.md](README.md)。文中的展示 DTO 属于 LibView，不是 OpenLibr 的业务提交协议。
+本文说明 LibView 的页面、数据来源与管理权限。HTTP 展示契约见 [API.md](API.md)，启动与验收见 [README.md](README.md)。
 
 ## 1. 定位与边界
 
 LibView 是 OpenLibr 的独立运行监控台：观测路径只读，另经显式的设置与管理入口提供配置和知识库管理写入；其应用代码全部放在 `./libview/`。经确认补充的两个 OpenLibr 公开只读接口见 4.1，管理接口见第 11 节。
 
-- **依赖方向：LibView → OpenLibr**。后端直接 import OpenLibr，复用 Config、KnowledgeLibrary、KnowledgeGraph 和经验对象，不复制 JSONL 解析器、资源身份规则或业务控制器。
-- **运行独立**：LibView 与 OpenLibr CLI 是不同进程；任一方启动、退出不要求另一方同时运行。OpenLibr 不导入 LibView，也不用为界面常驻一个 Agent。
-- 浏览器通过 LibView 后端观察本机资源，默认查看 `~/.config/openlibr/config.json` 指向的库，也可在启动时指定另一个已有配置。
-- 本期提供状态、当前任务、变更、知识网络、Git 历史和网络连接视图，并提供设置与管理入口。不从界面启动、提交、取消或恢复工作流。
-- `state.json` 是观测及恢复资料，不是 LibView 可写的控制接口；管理写入不修改 state 或 checkpoint。controller 仍是业务状态的唯一所有者。
+LibView 与 OpenLibr CLI 各自启动和退出。依赖方向为 LibView → OpenLibr：后端通过 Config、KnowledgeLibrary 和 KnowledgeGraph 读取本机资源，默认查看 `~/.config/openlibr/config.json` 指向的库，也支持启动时指定已有配置。
+
+观测页面展示运行状态、当前任务、变更、知识网络、Git 历史和网络连接。controller 管理业务状态和 checkpoint；LibView 只读 `state.json`。设置与管理页提供配置保存和知识库生命周期操作。
 
 设计基线：`../docs/DESIGN.md` 3.3、3.5、3.6、8；`../docs/DATA.md` 6–7；`../docs/WORKFLOW.md` 1.1。通用执行 package 的目标边界另见 `../docs/AGENT.md`，不将应用观测反向放入上游。下列五状态直接采用主设计，不重新定义工作流。
 
@@ -32,13 +30,13 @@ LibView 是 OpenLibr 的独立运行监控台：观测路径只读，另经显�
 
 开发时 Vite 代理 `/api`，保留浏览器的 Host 和 Origin，沿用后端同源校验，不改写跨源 Origin；运行时 Uvicorn 同源提供前端构建产物和 API。关系图布局由 Python 后端计算并缓存，不依赖 Node 运行时；Node.js 只用于安装时构建前端。静态 `index.html`（含 SPA fallback）使用 `Cache-Control: no-store`，哈希资源使用一年 `immutable` 缓存；正常刷新必然拿到新入口和对应新资源，不依赖用户清缓存。LibView 自己维护 Python/npm 依赖，不把前端依赖加入 OpenLibr 的 pyproject。开发环境可 editable 安装父目录 OpenLibr；不通过修改 `sys.path` 或复制源码接入。
 
-Python 依赖安装到 OpenLibr 当前使用的环境，不为 LibView 创建额外 `.venv`。独立指包职责和进程生命周期独立，不要求另占一份 Python 环境；日常入口为 `libview`。
+LibView 使用 OpenLibr 所在的 Python 环境，通过 `libview` 命令独立启动。
 
 服务默认只监听 `127.0.0.1:8765`，定位为本地管理面，不做远程认证或多用户授权；Provider 的 `api_key` 按当前产品决定以可编辑明文返回。`--host`／`--port` 可覆盖默认值；需要其他机器访问时必须显式改绑地址并自行提供网络边界保护。
 
 安装管理统一由仓库 `scripts/setup.sh` 提供英文交互入口，支持 `--component openlibr|libview|all`、显式 `--action` 和无副作用 `--check`。未安装时自动安装；已有安装时比较 checkout 与所选 Python 环境中安装回执的 commit 祖先关系，选择更新、重装或卸载。回执在各组件成功后原子写入该环境 scripts 目录的 `.openlibr-installation.json`，记录源码路径、commit 和工作树修改标记；editable 安装不构成不可变源码快照。内部组件脚本串联环境检查、依赖安装、前端构建和入口验证；单独卸载 LibView 不卸载共享 OpenLibr 或触碰用户数据，完整卸载按依赖逆序。安装器不创建额外 Python 环境。
 
-本期不引入 WebSocket、消息队列、后台任务系统或额外历史数据库。刷新只在 LibView 自身取样；不向模型请求工作进度。
+页面通过 HTTP 轮询更新，后端从本机文件、Git 和进程信息取样。
 
 ## 3. 部署与依赖图
 

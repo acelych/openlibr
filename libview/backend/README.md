@@ -1,12 +1,8 @@
 # LibView backend
 
-FastAPI backend for LibView with read-only monitoring and explicit
-administration. It imports the installed `openlibr` package, binds one existing
-`config.json`, and never creates or writes the configuration, state, logs,
-library JSONL or library Git repository while observing. Explicit administration
-endpoints can create the default configuration and initialize/reset the bound
-knowledge library; they reuse OpenLibr's Config, RunLog and KnowledgeLibrary
-locks and validation.
+The FastAPI backend monitors one OpenLibr configuration and its library through
+read-only endpoints. Administration endpoints create or update configuration
+and initialize or reset the library using OpenLibr's locks and validation.
 
 ## Backend structure
 
@@ -17,24 +13,21 @@ methods directly; model cache state is owned by `ModelConfig` and model
 discovery is delegated to `Harness.listModels()`. Their package keeps the
 responsibilities bounded:
 
-- `service.py` orchestrates the OpenLibr business-management public methods and
-  nothing else;
+- `service.py` coordinates the OpenLibr administration endpoints;
 - `binding.py` reads the monitor-bound configuration and invalidates its caches;
 - `settings.py` projects redacted settings and retained run-state facts;
 - `configuration.py` validates patches and performs create/save;
-- `agent.py` owns the Agent-owned settings, model cache, contexts and protected
-  resources boundary;
+- `agent.py` presents settings, cached models, contexts and protected paths
+  through the `AgentConfig` interface;
 - `checks.py` composes OpenLibr application checks and the independent Agent
   static checks from `version.py` (`VersionProbe`, `PathProbe`) and the Harness
   contract;
 - `library.py` owns the library view, path policy and lifecycle;
 - `paths.py` owns symlink, dedicated-directory and overlap rules.
 
-No module-level helper owns business behavior. Collaborators consume only the
-public Config/RunLog/KnowledgeLibrary entries and the registered Harness
-contract, so an adapter still joins without a LibView product branch. Adapter
-assembly or protected-root failures remain fail-closed for checks, path saves
-and library-path validation.
+The services use the public `Config`, `RunLog`, `KnowledgeLibrary` and Harness
+interfaces. Adapter assembly and protected-path errors fail the corresponding
+checks and block affected path saves.
 
 ## Install
 
@@ -59,9 +52,7 @@ If `--config` is omitted, the default `~/.config/openlibr/config.json` is
 monitored. If it does not exist, the API still starts and reports that the
 configuration is unavailable; it is not created.
 
-LibView uses the same Python environment as OpenLibr. It does not require its
-own virtual environment; package dependency direction and independent process
-lifetime do not imply a separate environment.
+LibView runs as a separate process in the same Python environment as OpenLibr.
 
 In production the same process serves the built frontend from
 `libview/frontend/dist` when present. A different directory can be supplied with
@@ -108,16 +99,13 @@ Configuration ownership is split into two directories and two services.
 `AgentConfig` is the single owner of `~/.agents/adapter/config.json` and its
 `models.json` cache entry (model list, discovery time, source harness, stale
 flag; no credentials), and it exposes the `contexts/` location. The Agent
-document contains only `provider_config` and `revision`; it does not store a
-harness, `schemaVersion`, paths, environment, exec, `config_file`, `executable`,
-`options`, `headers` or `api_key_env`. Provider entries contain `gateway`,
+document contains only `provider_config` and `revision`. Provider entries contain `gateway`,
 `api_key` and `models`; each model requires `name`, with optional `reasoning`,
 `context_window` and `max_tokens`. `AgentSettingsService` maps those public
 methods to HTTP, `ModelConfig` owns the cache state and
 `AgentConfig.refreshModels` performs discovery through `Harness.listModels()`;
 `OpenLibrAdminService` reads and writes only `~/.config/openlibr/config.json`
-business values: `harness`, `model`, `paths` and `logging`. There is no
-`AgentSettings`/`AgentProfile` facade.
+business values: `harness`, `model`, `paths` and `logging`.
 `PUT /api/admin/agent` and `PUT /api/admin/settings` use
 different patches and never write into each other's file; Agent saves first
 write `config.json` and then best-effort mark the model cache stale. Agent

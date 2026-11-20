@@ -5,7 +5,7 @@ OpenLibr 是一个本地优先的经验知识库管理器，由软件与内部�
 ## 主要能力
 
 - **记录经验**：保存事实经验及其条件、过程、结果与依据，也保存对事实关系和原因的解释。
-- **整理知识**：通过受控工作流完成事实标注、范围确认、标签重组和解释维护，而不是由自由对话直接写回知识库。
+- **整理知识**：工作流依次完成事实标注、范围确认、标签重组和解释维护，并将通过校验的修改写入知识库。
 - **检索知识**：按标签、关系和问题范围检索相关经验，并沿事实与关系回溯当前认识的形成过程。
 - **追溯版本**：知识以可读的 JSONL 文件保存，并由 Git 管理；可查询提交历史并回溯旧版本。
 - **扩展使用**：提供命令行入口、可选的 LibView 可视化界面，以及面向 OpenCode 与 Native harness 的 Agent 执行能力。
@@ -13,9 +13,9 @@ OpenLibr 是一个本地优先的经验知识库管理器，由软件与内部�
 ## 设计特点
 
 - **两类经验分离**：事实经验与派生经验分别保存。派生经验是事后解释，可以修订或删除，但不反向裁定事实应如何划分。
-- **标签网络组织**：标签与经验构成同一张图；标签具有稳定身份，经验通过标签关联被发现和组织，而不是依赖固定目录树。
+- **标签网络组织**：标签与经验构成同一张图。标签身份稳定，同一条经验可以从多个相关标签找到。
 - **流程受控**：知识整理由明确的状态、任务队列、提交协议和 checkpoint 推进；模型负责语义判断，程序负责阶段顺序、读取范围和实际写入。
-- **本地可读**：知识保存在 `tag.jsonl`、`fact.jsonl` 与 `deriv.jsonl`，可直接阅读、审计和版本化，不依赖专用数据库。
+- **本地可读**：`tag.jsonl`、`fact.jsonl` 与 `deriv.jsonl` 分别保存标签、事实和派生经验，可直接阅读并通过 Git 回溯。
 - **人机共用**：人类可以通过 CLI 或 LibView 使用，外部 Agent 可以通过 harness 接入同一套知识设施。
 
 工作流与数据设计从 [docs/DESIGN.md](docs/DESIGN.md) 开始阅读；上游执行包与工作流接入分别见 [docs/AGENT.md](docs/AGENT.md)、[docs/WORKFLOW.md](docs/WORKFLOW.md)。
@@ -28,7 +28,7 @@ OpenLibr 是一个本地优先的经验知识库管理器，由软件与内部�
 ./scripts/setup.sh
 ```
 
-安装管理器使用当前 Python 环境（要求 Python 3.11 及以上），不创建新的虚拟环境。默认同时管理 OpenLibr 与 LibView，并显示两者的安装状态。若两者均未安装，管理器会自动安装；若已有安装，则显示当前检出提交、最近一次成功安装的提交及其关系，并提供更新、重装、重装并删除配置、卸载和退出等操作。
+安装管理器使用当前 Python 环境（3.11 及以上），默认管理 OpenLibr 与 LibView。首次运行时安装两者；已有安装时显示当前检出与最近成功安装的提交，供选择更新、重装、重装并删除配置、卸载或退出。
 
 可通过 `--component` 选择范围：
 
@@ -42,7 +42,7 @@ LibView 安装时会同时安装 OpenLibr。卸载两者时先卸载 LibView；L
 
 ### 版本与操作
 
-安装管理器依据 Git 祖先关系判断当前检出相对已安装提交是更新、回退还是分叉；提交哈希不按数值或时间排序。更新操作只安装当前本地检出，不执行 fetch 或 pull。更新仅接受与已安装提交相同或为其后代的提交；回退、分叉以及来源不明的安装需要显式选择重装。
+安装管理器按 Git 祖先关系比较本地检出与已安装提交。更新使用当前本地检出，接受同一提交或其后代；回退、分叉或来源不明时请选择重装。
 
 存在标签时，当前提交与最近安装提交还会显示 `git describe --tags` 标签，例如 `v0.1.0` 或 `v0.1.0-3-gabcdef0`。标签仅用于辅助比较，不改变基于祖先关系的更新判断，也不改变安装回执格式。
 
@@ -94,7 +94,7 @@ openlibr add "记录该观察及其条件" /absolute/path/report.txt /absolute/p
 
 **应用安装与 Agent 就绪状态分别报告。** 确定性命令行操作不需要模型。Agent 工作流使用 OpenLibr 配置 `~/.config/openlibr/config.json` 中单一 `harness` 值所选定的执行实现，并要求已验证的 OpenCode 1.19.4、Linux 上的 bwrap，以及显式的 OpenLibr 默认 `model` 或可读的原生 OpenCode 配置，才能完成 sandbox 装配。
 
-OpenLibr 业务配置保存 `harness`、`model`、`paths` 与 `logging`；Agent 自有配置 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`。Agent 配置文档不保存 harness、`schemaVersion`、路径、环境、执行策略、`config_file`、`executable`、`options`、`headers` 或 `api_key_env`；harness 在 OpenLibr 配置中选择，并在加载时注入内存中的 `AgentConfig`。Provider 条目包含 `gateway`、`api_key` 与 `models`；每个模型必须提供 `name`，可选提供 `reasoning`、`context_window` 与 `max_tokens`。`models.json` 是模型发现缓存，记录模型列表、发现时间、失效标记和来源 harness，不保存凭据，也不属于运行配置。
+OpenLibr 业务配置保存 `harness`、`model`、`paths` 与 `logging`。加载时，应用将选中的 harness 传给 `AgentConfig`。Agent 的 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`。每个 provider 包含 `gateway`、`api_key` 与 `models`；模型的 `name` 必填，`reasoning`、`context_window`、`max_tokens` 可选。同目录的 `models.json` 缓存模型列表、发现时间、失效标记和来源 harness。
 
 OpenCode 可以使用原生 provider 与认证，也可以使用 Agent 的 provider 条目；经授权的原生配置、认证与插件必须能在 sandbox 内访问。另有一个可选的 `native` harness，用于 OpenAI 兼容的非流式接口；它要求显式模型、provider 名为 `native`、gateway URL 与工具授权，API key 从 Agent provider 条目读取，sandbox 模式还要求 bwrap。该实现仅使用进程内会话。旧版 `defaultHarness`、`harnesses`、环境与执行策略键会被明确拒绝，不执行迁移。LibView 的 Agent 页面只编辑 provider 与模型条目；harness 与默认模型选择位于 OpenLibr 设置页。工作流与应用集成见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，上游执行包模型见 [docs/AGENT.md](docs/AGENT.md)。
 

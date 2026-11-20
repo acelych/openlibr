@@ -64,9 +64,9 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 `{observedAt, status: "observed"|"idle"|"unavailable", label: string, liveness: Liveness, processes: [{pid, parentPid: number|null, name, status, startedAt: string|null}], connections: [{pid, process, local, remote, state}], interfaces: [{name, state, rxBytes, txBytes, rxRate: number|null, txRate: number|null}], issues: string[], note: string}`。
 
-连接只来自已确认 OpenLibr 进程及后代；网卡流量是宿主机计数。连接成功不是 HTTP/provider 成功。无权限、命名空间不可见要说明。接口未采足两次时速率 null。
+`connections` 记录已确认的 OpenLibr 进程及其子进程的 TCP 状态；`interfaces` 记录宿主机网卡计数。两次采样后计算速率，此前返回 `null`。权限或命名空间限制写入 `issues`。
 
-配置不存在时返回 idle 与空进程／连接／接口数组，不当作网络观测错误；前端显示等待配置的正常空状态。
+配置缺失时返回 `idle`，进程、连接和接口数组为空，前端显示等待配置。
 
 ## 管理写入口
 

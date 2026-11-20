@@ -15,7 +15,7 @@ KnowledgeGraph 持有：
 5. `tagsByName: Map<String, Tag>`：按唯一名称索引的标签查找表。
 6. `reservedIds: Set<String>`：已删除或历史上出现过的资源 id，不再用于新资源。
 
-经验持有标签关联集合，从它取得标签，不另建经验到标签的 Map。TagAssociation 是关系记录，不是第三类知识节点。经验中平台、对象、方法、条件和结果的共同语境保留在内容中，不把一条多元经验拆成若干无语境二元关系。
+经验通过 `TagAssociation` 引用标签。平台、对象、方法、条件和结果一同保存在经验内容中，保留每次观察的语境。
 
 ### 1.1 核心类图
 
@@ -142,13 +142,9 @@ classDiagram
 
 ### 1.2 容器、类型与所有权
 
-- List、Map 框是参数化容器类型，不是新的领域类型；键、值和元素直接标在类型中。
-- 图组合持有六个容器／索引实例：标签清单、经验清单、按 id 的邻接、统一资源索引、名称索引和预留 id 集合。容器生命周期不自动决定其中节点对象的删除规则。
-- 清单和 Map 聚合其引用的节点；同一经验可以被全量清单和多个标签索引共同引用，移除一处引用不删除经验。
-- `resources` 同时索引标签和经验，`tagsByName` 只按唯一名称索引标签；二者都不复制节点，也不改变全量清单的所有权。
-- `tagToExperiences` 的值清单与图的全量经验清单只是同为 `List<Experience>`，不是同一实例；不画邻接 Map 拥有全量清单的线。
-- Experience 聚合 TagAssociation；后者通过关联引用 Tag。relation 按内嵌枚举值建模为组合，组合的是该实例的属性值，不是枚举类型定义。
-- 实线空心三角表示经验子类泛化；虚线空心三角表示具体工厂实现接口。普通实线箭头表示可导航引用，虚线箭头表示使用依赖。
+图持有标签清单、经验清单、按 id 的邻接、资源索引、名称索引和预留 id 集合。`resources` 按 id 查找标签或经验，`tagsByName` 按唯一名称查找标签。`tagToExperiences` 为每个标签保存一份邻接清单，与全量清单引用同一批节点；移除一个索引项后，节点仍在图中。
+
+每个 Experience 持有一组 TagAssociation。每条关联引用 Tag，并保存自己的 relation 枚举值。图中 List 和 Map 标注元素及键值类型；实线空心三角表示子类继承，虚线空心三角表示接口实现，普通实线箭头表示可导航引用，虚线箭头表示使用依赖。
 
 UML2 对组合属性包含对象或值的说明见 [Property 文档](https://download.eclipse.org/modeling/mdt/uml2/javadoc/5.0.0/org/eclipse/uml2/uml/Property.html)。知识关系枚举与软件类图的关系是两个层面，不能因关联取 Primary 就改变软件对象所有权。
 
@@ -170,7 +166,7 @@ Experience 声明 id、title、cue、conclusion 和标签关联，两个子类�
 
 通用图可以持有两类经验；事实暂定标签、问题范围发现与标签重组活动暴露给管理员的读取结果仍只包含事实。读取范围由 DESIGN 活动图中的当前活动及进入条件决定，过滤由程序和接入工具落实，不给 Tag 增加可见性开关，不拆成两张知识图。
 
-标记、待查事实与已查记录是流程状态，不是知识实体成员。图的修改接口本身不发起质疑递归；时机和两类经验的更新顺序由 DESIGN 规定。
+controller 保存标记、待查队列和已查记录，按 [DESIGN](DESIGN.md) 的阶段顺序调用图接口。
 
 ### 1.5 容器与关联的构造示例
 
@@ -413,7 +409,7 @@ GraphExperienceBuilder 实现接口，持有目标 graph。工厂只决定生成
 
 ### 4.5 提交数据约束与规范位置
 
-提交答案使用 JSON 对象；CLI 输出不是 JSON，见 DESIGN 3.7。按当前实现，可执行的数据约束如下：
+提交答案使用 JSON 对象；CLI 按 DESIGN 3.7 使用 YAML、文本或 Markdown 输出。数据约束如下：
 
 - 事实记录：`facts` 必须同时包含 environment、background、process、results；environment 为 string[]，background／process 为 string，results 为 `[string, Reference[]]` 数组。
 - 依据：source 为非空 string，content 为 string，lines 可选且为 `[start, end]` 正整数。

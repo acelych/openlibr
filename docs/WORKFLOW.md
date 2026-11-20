@@ -8,7 +8,7 @@
 
 ## 1. 业务入口与责任
 
-调用方明确发起业务：提交文字与材料文件／目录、整理指定经验、按问题检索，或通过库 API 执行精确操作。程序根据显式业务入口决定是否调用 Agent，不将这一判断交给模型。调用方只需业务结果，不负责内部管理员的状态推进。
+调用方选择业务入口：提交文字与材料、整理指定经验、按问题检索，或通过库 API 执行精确操作。程序据此决定是否调用 Agent，控制面负责推进任务并返回结果。
 
 | 调用任务 | 调用前材料 | 判断与产出 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 | 检索 | 问题、条件、已尝试方法、参考文件／目录 | 摘要、依据与未覆盖范围 |
 | 精确操作 | 已知操作、目标与参数 | 程序执行实际结果，不追加语义判断 |
 
-一个业务状态由一个 Agent 调用承担，状态内部可包含多个阶段和工作项；不按每条经验启动会话。状态推进后，runner 通过工厂创建新的 Agent，同一实例不跨业务状态复用。chat 是通用调用与集成调试入口，不参与知识业务状态机。
+同一业务状态内的阶段和工作项共用一个 Agent；状态推进后，runner 通过工厂创建下一个 Agent。`chat` 用于通用调用与集成调试。
 
 ### 1.1 全局设施的使用边界
 
@@ -33,15 +33,15 @@ Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr�
 
 ### 1.2 模块责任与唯一业务基线
 
-| 层面 | 本模块负责 | 本模块不接管 |
-| --- | --- | --- |
-| 业务控制 | controller 持有活动、阶段、任务、队列、已查、范围、权限、回执和完成记录 | 不让模型或 CLI 自行推进，不将业务状态放入上游 Agent |
-| Agent 调用 | runner 按状态选择指导和材料，绑定 runner 调用身份、工具入口和运行约束 | 不拼装原生命令，不打开 exec 的沙箱，不实现模型循环 |
-| 运行中协作 | channel 将任务、查询和提交交 controller 即时处理 | 不将最后一次任务回执视作业务队列，不等 Agent 返回后才消费 |
-| 持久化与收尾 | 使用 storage 的公开知识接口和应用 checkpoint 设施；整轮成功后核验 Git | 不维护第二份 JSONL 解析，不扩大为跨文件原子事务 |
-| CLI 交互 | 薄客户端和唯一终端出口，由 CliApplication／WorkflowClient／WorkflowInvocation／ChatInvocation 承载 task／seek 等实际业务工具 | 不建立通用 Command 基类／框架、命令注册表、执行框架、QueryChain 执行对象、CLI 任务数据库或平行 schema |
+| 职责 | 行为 |
+| --- | --- |
+| 业务控制 | controller 持有活动、阶段、任务、队列、已查记录、范围、权限和回执，并据此确认完成。 |
+| Agent 调用 | runner 按状态选择指导和材料，绑定调用身份、工具入口与运行条件。 |
+| 运行中协作 | channel 将任务、查询和提交交给 controller，当场返回处理结果。 |
+| 持久化与收尾 | controller 通过 storage 的公开接口写入知识并发布 checkpoint；整轮成功后核验 Git。 |
+| CLI 交互 | CLI 客户端通过 `task`、`seek` 访问控制面，结果由统一终端出口呈现。 |
 
-更新／整理活动图与状态转换见 DESIGN 3.3、3.5，检索状态见 DESIGN 5；本文说明这些规则如何由模块协作落实，不另定一套流程。DESIGN 3.7 的字段和答案结构继续作为协议基线，本节类图只表达对象责任。
+更新与整理的状态转换见 DESIGN 3.3、3.5，检索见 DESIGN 5，任务和答案字段见 DESIGN 3.7。下图说明执行这些规则的对象如何协作。
 
 ### 1.3 控制面与上游 Agent 的类关系
 
@@ -151,7 +151,11 @@ controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供
 
 `environment` 是本次 workflow 的完整装配环境；两个入口省略时都在应用边界取进程环境，作为 `EnvConfig.env_vals` 的覆盖来源，不参与运行可见范围。
 
-`openlibr.pipeline` 只保留稳定公开入口并薄委托到 `openlibr.assembly` 的有界模块：composition root 只读取一次 OpenLibr `Config`，把 `harness`、工作区、library、state／logs／artifacts 和默认 model 等明确值传给协作者，只保留 composition root 读取的这一份 Config 及其快照；公开入口以 OpenLibr `harness` 经显式 `implementations` 映射（默认取 `Config.implementations`，即加载时校验 `harness` 的同一映射）选出 `impl`，调用 `AgentConfig.open` 读取只读 `adapter_home` 下的 `config.json`，`AgentConfig` 是唯一配置与缓存管家，创建／更新候选、`protectedPaths`、`contexts`／`products` 视图数据、模型缓存查询与刷新（`createFrom`／`updateFrom`／`protectedPaths`／`contexts`／`products`／`models`／`refreshModels`）都归它；`ModelConfig` 持有 `models.json` 缓存状态；`HarnessAssembler` 只把显式 override 应用到调用方 builder，并按 adapter 解析 OpenLibr 默认 model 选择，模型发现由 `Harness.listModels()` 负责并由 `AgentConfig.refreshModels` 写回；pipeline 与 `WorkflowAssembly` 从 `AgentConfig.open` 结果派生 builder，并显式恢复 Agent 的 workspace、paths、env_vals 与 mode；已存在的 `Agent` 用 `Agent.toBuilder()` 还原静态构建输入；`client` 的 `ClientResources` 声明解释器、库与包资源。workflow 侧由 `target` 的 `WorkflowTarget` 接收已解析的知识库、素材、工作区和任务目录，`protection` 的 `WorkflowPolicyAssembler` 只从本次素材、任务目录和显式客户端只读资源生成 `paths` 白名单与静态校验路径，不定义运行可见范围；`isolation` 的 `WorkflowIsolation` 只接收已解析业务路径并执行隔离断言，`workflow` 的 `WorkflowAssembly` 编排预检与 Agent 创建。workflow 装配把 `environment` 写入 `EnvConfig.env_vals`；adapter 的 `protectedPaths` 只用于 LibView／装配静态检查，当前 workflow 预检不调用它，也不构成运行隔离；`createWorkflowAgent`／`validateWorkflowResources` 的 `environment` 省略时在应用边界取进程环境；生产装配不调用 `Harness.prepare`，只读取已保存的 Agent 配置。已配置 adapter 的装配失败直接失败关闭。workflow 只把本次素材、任务目录和显式客户端资源放入 `paths`，不做 source→target 映射。模块级 `createAgent`／`createWorkflowAgent`／`listHarnessModels`／`validateWorkflowResources` 以及 `assembleHarnessConfig`／`clientPythonPath` 都是薄委托，不持有业务状态。Agent 配置缺失、文档无法解析或 Harness 静态校验失败时直接失败关闭，不从 OpenLibr Config 现场拼装 harness 安装设置；pipeline 不读取 `models.json`，Agent 构造由 Harness 实时发现模型，缓存损坏只影响 LibView 模型展示／选择与 Agent checks，refresh 可修复。LibView 侧以 `libview.admin.OpenLibrAdminService` 和 `AgentSettingsService` 为两个独立公开入口：OpenLibr 设置投影／编辑与库生命周期归前者；后者只做 HTTP 参数、错误映射与 DTO 投影，直接使用 `AgentConfig` 公开方法，模型缓存状态归 `ModelConfig`，模型发现由 `Harness.listModels()` 负责。`AgentSettingsService` 持有注入的实现映射并把它交给 `AgentConfig` 用例；`createFrom`／`updateFrom` 完成创建／更新候选与保存，`products`／`modelLabel`／`refreshModels` 接受同一映射，LibView 不另取全局产品表。`products` DTO 投影 adapter 声明的 `providerRequired`／`providerId`，前端只消费 DTO，不按产品名维护 Provider 规则。应用检查经 `/api/admin/checks` 归 `ChecksService`，Agent 检查经 `/api/admin/agent/checks` 归 `AgentChecksService`；两者复用同一 Harness 契约和公开 Config／RunLog／KnowledgeLibrary 入口，不引入产品分支或平行校验，也不请求模型。两个服务使用不同端点与 patch，不把 Agent 配置写回 OpenLibr。Agent 创建／更新保存前，LibView 应用边界读取 OpenLibr `Config` 的默认 model，用候选 harness 的 `parseModel` 解析并校验 provider 与候选 Provider 一致；不一致返回 422 且不写 Agent 配置。该校验以 `validateCandidate` 回调进入 `AgentConfig.createFrom`／`updateFrom`，AgentConfig 不依赖 OpenLibr Config。前端导航和设置页也拆成 Agent 区与 OpenLibr 区；Agent 区刷新并展示模型缓存失效状态和 Agent 静态检查，OpenLibr 区保存 `harness` 与默认 model 选择并显示应用检查，下拉选项来自 Agent 缓存。模型缓存损坏只影响 Agent 模型展示和选择，不阻止无关 OpenLibr 业务配置保存。workspace 由应用运行输入提供：standalone `createAgent` 使用调用方设置，workflow 始终使用自己的 `workspace`；LibView Agent 视图不显示运行期 workspace、paths、env_vals 或 mode。
+`openlibr.pipeline` 的公开入口委托 `openlibr.assembly` 装配 Agent。装配时读取一次 OpenLibr `Config`，通过 `implementations`（默认 `Config.implementations`）将 `harness` 映射为实现类。`AgentConfig.open(impl=...)` 打开 Agent 配置并固定 `adapter_home`；配置缺失、解析错误或产品校验失败时，装配终止并报告原因。
+
+`WorkflowAssembly` 从该配置派生 Builder。`HarnessAssembler` 应用显式覆盖项，使用所选 adapter 解析默认模型。`WorkflowTarget` 提供知识库、素材、工作区和任务目录；`ClientResources` 声明客户端解释器、库与包。`WorkflowPolicyAssembler` 汇总额外授权，`WorkflowIsolation` 核对路径后，Builder 写入本次工作区、白名单、环境变量和 sandbox 模式。独立 `createAgent` 使用调用方工作区，workflow 使用自己的工作区。
+
+Agent 构造时通过 Harness 实时发现模型；LibView 用 `models.json` 展示候选，缓存损坏时可显式刷新。管理端的配置所有权、静态检查和保存规则见 [LibView 设计第 11 节](../libview/DESIGN.md#11-配置与知识库管理已实现)。
 
 ```mermaid
 classDiagram

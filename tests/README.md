@@ -1,6 +1,6 @@
 # 测试分类与选择
 
-测试按验证边界分类，不以文件名或目录名推断。每个收集到的测试节点最终恰有一个
+测试按验证边界分类。每个测试节点恰有一个
 `unit`／`integration`／`e2e` 边界标记；`e2e` 还必须恰有一个
 `fake_model`／`real_model` 驱动标记。
 
@@ -26,9 +26,7 @@ pytest -m "e2e and fake_model"
 pytest -m "e2e and real_model"   # 当前没有 pytest 用例；真实实测单独记录
 ```
 
-默认的 `pytest` 会执行全部已收集用例，即 unit、integration 和
-fake_model 驱动的 e2e。`real_model` 当前为空，不能把 skip、替身或“没有失败”当作
-真实模型验收。真实模型完整 `add → ask` 闭环的证据与默认测试分开记录，见
+默认 `pytest` 执行 unit、integration 和替身驱动的 e2e。真实模型的 `add → ask` 验收见
 [两轮真实模型验收与中断恢复](../docs/research/real-model-acceptance-20261030.md)。
 
 只做收集检查时使用 `--collect-only`，例如：
@@ -66,7 +64,7 @@ pytest --collect-only -q -m "e2e and fake_model"
     HTTP 协作为 integration。
   - `tests/test_installation.py`：真实 Bash、隔离 HOME、Config 初始化和 shell 命令接入
     为 integration；pip 使用替身，不卸载测试机程序，也不作为模型工作流验收。
-- 不新增测试类框架，不按源码字符串猜测分类。`pyproject.toml` 注册五个标记并启用
+- `pyproject.toml` 注册五个标记并启用
   `--strict-markers`；`tests/conftest.py` 在收集时拒绝未分类、多边界、e2e 缺少
   驱动标签，以及非 e2e 携带驱动标签的节点。
 

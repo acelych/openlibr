@@ -1,3 +1,3 @@
-### Working directory
+### Workspace
 
-{{path}} (workspace is read-only; task metadata uses a separate private writable directory)
+{{path}} (workspace is read-write; task metadata uses a separate private writable directory)
