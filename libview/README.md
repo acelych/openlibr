@@ -45,7 +45,7 @@ libview
 libview --config /absolute/path/to/config.json --port 8765
 ```
 
-这里指定的是 **OpenLibr 配置文件**，状态、知识库、日志的位置从其中解析，不要求与源码放在一起。一个 LibView 服务监控一份配置；OpenLibr CLI 可在另一个终端照常运行。
+这里指定的是 **OpenLibr 配置文件**，状态、知识库、日志的位置读取自其中的路径值，不要求与源码放在一起。一个 LibView 服务监控一份配置；OpenLibr CLI 可在另一个终端照常运行。
 
 已安装的 `libview` 命令也可在其他目录调用，须让当前 Python 环境的命令目录位于 PATH。关系图布局由 Python 后端计算并缓存；Node.js 只在安装时构建前端，不参与运行时。前端默认定位到本仓库 `libview/frontend/dist`；移动构建产物或非 editable 安装时显式传 `--frontend-dist /path/to/dist`。`node_modules`、构建产物均不纳入源码。
 
@@ -77,11 +77,11 @@ npm --prefix libview/frontend run dev -- --host 127.0.0.1
 
 一张图包含三条路线：`add`／`merge` 的五状态更新流程、`ask` 的回溯检索、`chat` 的会话执行。图始终跟随所查看运行的真实位置，节点只表达位置，不作为详情按钮。当前工作在图下固定区域展示，记录区通过明确的下拉筛选切换状态范围。图没有节点选择侧栏，也不通过点击节点重排页面。
 
-没有运行时，地图仍然可见，起点高亮为“未运行”；不再用未知入口、未知位置和空卡片填充页面。加载或读取失败时保留参考地图并显示相应情况，不把观测失败说成未运行。未取得运行观测的业务节点只作路线参考，不显示虚构的执行状态或进入时间。
+没有运行时，地图仍然可见，起点高亮为“未运行”；页面只显示参考地图与“未运行”起点，不填充未知入口、未知位置或空卡片。加载或读取失败时保留参考地图并显示相应情况，不把观测失败说成未运行。未取得运行观测的业务节点只作路线参考，不显示虚构的执行状态或进入时间。
 
 停止、历史、活性未知、暂停或旧数据保持静态位置与最后确认耗时。实际 finalizing 定位到“收尾中”，只有 succeeded 才显示“已完成”；失败与取消留在原位置。ask 定位回溯检索、chat 定位会话执行，均不借用更新流程的位置或质疑计数。
 
-更新收尾的运行边界按实际 processingStage 显示“准备提交／提交中／确认版本”，失败时留在相应收尾位置。补提交重试直接显示提交和确认，不再停在初始化位置。状态行与运行记录显示同一真实阶段。
+更新收尾的运行边界按实际 processingStage 显示“准备提交／提交中／确认版本”，失败时留在相应收尾位置。补提交重试直接显示提交和确认阶段。状态行与运行记录显示同一真实阶段。
 
 运行已建立但尚未进入业务 activity 时，起点显示“启动中”或最后确认的“启动位置”；该阶段失败则保留起点并标明结果。chat 支持装配上下文、执行中、已收到结果三个实际动作。没有实际当前对象时不展示对象字段或对象耗时。
 
@@ -109,11 +109,11 @@ npm --prefix libview/frontend run dev -- --host 127.0.0.1
 
 设置导航分成两个独立页面，使用不同后端服务和不同配置文件：
 
-- **Agent 配置**（`#/agent`）：读写 Agent 自有 `~/.agents/adapter/config.json`，文档只有 `provider_config`（`gateway`、`api_key`、`models`）和 `revision`，不含 harness、`schemaVersion`、paths、environment、exec、config_file、executable 或 options；页面从顶层 Agent 视图（或 OpenLibr 设置）读取当前 harness。Provider 是否必填、是否固定 Provider ID 由 OpenLibr 所选 Harness 经 `products` DTO 声明，前端不按产品名分支；Provider 名、gateway 与 api_key 必填，model name 必填，reasoning／context_window／max_tokens 选填。展示 `models.json` 的模型列表、reasoning、发现时间和失效状态，说明模型来源只来自 Harness 发现、页面不能手工添加，reasoning 仅展示/执行参数，不参与默认 model 选择，context window 暂不提供，可显式刷新模型发现；Agent 页持续提供前往 OpenLibr 配置页选择默认模型的入口；高级配置展示 `contexts/` 目录位置。保存先写 Agent 配置文件，成功后再 best-effort 把模型缓存标记为失效；保存前若 OpenLibr 已有默认 model，则用 OpenLibr 所选 harness 解析该选择并校验 model provider 是已配置 provider 名之一，不一致返回 422 且不写 Agent 配置；配置写失败不改变缓存，缓存失效失败不回滚已发布配置，也不修改 OpenLibr 业务配置。首次 Agent 配置通过页面或 `POST /api/admin/agent` 显式创建：只提交 `provider_config`，Harness 由 OpenLibr 配置选择；后端先在文件系统之外校验候选配置并执行 `Harness.validate`、`protectedPaths(cfg, *, environment)`（环境由 LibView 显式传入），再以 0700 创建 Agent 目录并在配置锁内写入 `config.json`；未选择已注册 harness、所选 adapter 需要 Provider 却缺失、默认 model／Provider 不一致或保护根解析失败不会留下配置文件、目录或锁文件。模型缓存缺失、损坏或 stale 时 Agent 区失败关闭，显式刷新会重新发现并原子修复。配置锁被其他写入者占用时返回 409。读取端点不自动创建配置。
+- **Agent 配置**（`#/agent`）：读写 Agent 自有 `~/.agents/adapter/config.json`，文档只有 `provider_config`（`gateway`、`api_key`、`models`）和 `revision`，不含 harness、`schemaVersion`、paths、environment、exec、config_file、executable 或 options；页面从顶层 Agent 视图（或 OpenLibr 设置）读取当前 harness。Provider 是否必填、是否固定 Provider ID 由 OpenLibr 所选 Harness 经 `products` DTO 声明，前端不按产品名分支；Provider 名、gateway 与 api_key 必填，model name 必填，reasoning／context_window／max_tokens 选填。展示 `models.json` 的模型列表、reasoning、发现时间和失效状态，说明模型来源只来自 Harness 发现、页面不能手工添加，reasoning 仅展示/执行参数，不参与默认 model 选择，context window 暂不提供，可显式刷新模型发现；Agent 页持续提供前往 OpenLibr 配置页选择默认模型的入口；高级配置展示 `contexts/` 目录位置。保存先写 Agent 配置文件，成功后再 best-effort 把模型缓存标记为失效；保存前若 OpenLibr 已有默认 model，则用 OpenLibr 所选 harness 解析该选择并校验 model provider 是已配置 provider 名之一，不一致返回 422 且不写 Agent 配置；配置写失败不改变缓存，缓存失效失败不回滚已发布配置，也不修改 OpenLibr 业务配置。首次 Agent 配置通过页面或 `POST /api/admin/agent` 显式创建：只提交 `provider_config`，Harness 由 OpenLibr 配置选择；后端先在文件系统之外校验候选配置并执行 `Harness.validate`、`protectedPaths(cfg, *, environment)`（环境由 LibView 显式传入），再以 0700 创建 Agent 目录并在配置锁内写入 `config.json`；未选择已注册 harness、所选 adapter 需要 Provider 却缺失、默认 model／Provider 不一致或 adapter 静态资源声明解析失败不会留下配置文件、目录或锁文件。模型缓存缺失、损坏或 stale 时 Agent 区失败关闭，显式刷新会重新发现并原子修复。配置锁被其他写入者占用时返回 409。读取端点不自动创建配置。
 - **OpenLibr 配置**（`#/settings`）：读写 `~/.config/openlibr/config.json`，编辑 `harness`、业务 `paths`、`logging` 和默认 `model`；管理知识库初始化和重置。harness 下拉选项来自 Agent adapter 的 `products`，Agent 页展示的 harness 同样来自顶层 Agent 视图／OpenLibr 设置；模型下拉选项只来自 Agent 模型发现缓存，每个条目同时返回 `selector` 和展示 `label`，选择结果只保存 Harness `modelSelector()` 给出的 `selector`（默认 provider/name）到 OpenLibr 业务配置。只有补丁实际改变默认 `model` 时，后端才再次校验 Agent 配置与新鲜缓存；Agent 配置存在 ProviderConfig 时，model provider 必须是其中一个已配置 provider 名（Native 由 Agent 配置固定为 `native`，OpenCode 未配置 Provider 时使用原生配置语义），未出现在缓存中的 provider/name 或 provider/model 不一致返回 422，不会保存；只修改 `harness`、`logging` 或 `paths` 的保存不读取模型缓存，但 `harness` 必须是已注册 adapter。Agent 配置缺失、模型缓存 stale 或损坏时，页面提示前往 Agent 配置区刷新，不伪造模型选项；损坏缓存不阻止无关业务配置保存。
 - **脱敏与安全**：OpenLibr `SettingsView.values` 只投影 `harness`、`model`、`paths`、`logging`，对名称含 token、secret、password、credential、api/access/private key、authorization 的字段返回 null 并在 `redactedFields` 标明；Agent 文档只有 `provider_config` 与 `revision`，其 `api_key` 是可直接编辑的 Provider 字段。两个页面的保存都只提交用户改动字段，外部 revision 变化返回 409 并保留本地草稿。
 - **写入状态分区**：`settings.writable`／`blockedReason` 只表示 OpenLibr 配置文件可写性，仍受运行锁和未处理 checkpoint 限制；`library.writable`／`blockedReason` 只表示知识库操作可用性。坏库、外来条目或未配置库路径不会阻止模型、业务路径或无关应用设置的保存；知识库初始化／重置仍按库自身条件严格校验。Agent 配置保存另有自己的 `agent.writable`／`blockedReason`，不与 OpenLibr 可写性共用。
-- **静态检查**：OpenLibr 区经 `/api/admin/checks` 完整显示服务端返回的 Python、Git、配置／知识库／state／日志／临时／产物路径检查，不再只过滤 `path.*`；Agent 区经独立的 `/api/admin/agent/checks` 显示 Agent 配置、harness 安装资源、受保护根和模型缓存检查。两者互不重复返回对方内容，也不调用模型或把 TCP 连接当作模型成功。
+- **静态检查**：OpenLibr 区经 `/api/admin/checks` 完整显示服务端返回的 Python、Git、配置／知识库／state／日志／临时／产物路径检查；Agent 区经独立的 `/api/admin/agent/checks` 显示 Agent 配置、harness 安装资源、adapter 静态资源声明和模型缓存检查；这些声明只用于静态检查，不构成运行隔离。两者互不重复返回对方内容，也不调用模型或把 TCP 连接当作模型成功。
 - **知识库**：展示实际路径、事实／派生／标签计数、Git 和 checkpoint 状态。`library.exists` 以知识文件或库自身 Git 历史为准；仅有锁文件的空目录仍按未初始化展示并允许显式初始化。未配置库路径时初始化／重置保持禁用。初始化不创建空 Git 提交。危险重置会展示目标完整路径并说明会删除三份 JSONL 和知识库 Git 历史；必须逐字输入该完整路径后按钮才可用，旧库不归档。
 - 运行中、存在未处理 checkpoint、配置不可写或检测到外部 revision 冲突时，管理写入保持阻止或由后端返回 409；库自身不可操作只阻止库操作，不阻止配置保存。危险操作不自动重试。保存或库操作成功后刷新监控、图、运行和历史缓存；保存新的库路径后监控来源切换到该库。
 

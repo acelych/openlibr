@@ -44,7 +44,7 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 ## POST /api/layout
 
-请求 `{tags: [{id, title}], groups: [{tagIds: string[], count: number}]}`，返回 `{positions: [[id, {x, y}], ...]}`。`tags` 是当前展示的标签 id 与标题；`groups` 是超边聚合，`tagIds` 为该超边完整成员 tag id 且非空、组内唯一、必须引用已知 tag，`count` 为累计经验数且为正整数。后端只按 tag 及其聚合超边计算布局，按请求 JSON 的内容哈希缓存结果；标题进入缓存签名，改名会使同一 tag 的旧坐标失效。同一输入在同一服务上返回相同坐标，浏览器不再自行运行 FA2。tag 上限 2000、group 上限 20000，单组 tag 数上限 2000、单组 count 上限 1000000；不按 count 展开经验。格式或引用错误 400、过大 413、运行时缺失 503、计算失败或超时 500／504。该 POST 只做计算，不修改知识库。
+请求 `{tags: [{id, title}], groups: [{tagIds: string[], count: number}]}`，返回 `{positions: [[id, {x, y}], ...]}`。`tags` 是当前展示的标签 id 与标题；`groups` 是超边聚合，`tagIds` 为该超边完整成员 tag id 且非空、组内唯一、必须引用已知 tag，`count` 为累计经验数且为正整数。后端只按 tag 及其聚合超边计算布局，按请求 JSON 的内容哈希缓存结果；标题进入缓存签名，改名会使同一 tag 的旧坐标失效。同一输入在同一服务上返回相同坐标，浏览器只渲染后端返回的坐标。tag 上限 2000、group 上限 20000，单组 tag 数上限 2000、单组 count 上限 1000000；不按 count 展开经验。格式或引用错误 400、过大 413、运行时缺失 503、计算失败或超时 500／504。该 POST 只做计算，不修改知识库。
 
 超边展示节点的 id 为 `hyperedge:` 加上按 Unicode 码点升序排列的各 tag id，每项编码为 `码点数:tagId`。长度计数不使用 UTF-16 码元数；例如 `😀` 的长度为 1。前后端使用相同排序与计数规则，ASCII id 的既有编码保持不变；该展示标识不改写知识库资源 id。
 
@@ -70,7 +70,7 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 ## 管理写入口
 
-管理实现归属分为两个独立面：`OpenLibrAdminService` 负责 OpenLibr 业务配置、检查和知识库生命周期；`AgentSettingsService` 只做 HTTP 参数、错误映射与 DTO 投影，Agent 自有配置、模型缓存、上下文、revision 和校验归 `AgentConfig`，模型缓存状态归 `ModelConfig`，模型发现由 `Harness.listModels()` 负责。两者使用不同端点与不同 patch，不共享混合 settings patch，也不把 Agent 配置写回 OpenLibr `config.json`。`libview.admin` 包内由 `ConfigurationState` 读取绑定配置并失效 monitor 缓存，`SettingsProjector`／`Redaction` 生成 OpenLibr 设置视图，`ConfigurationEditor` 校验并保存 OpenLibr patch，`AgentSettingsService` 直接使用 `AgentConfig` 公开方法读写 Agent 自有 `config.json`／`models.json`、列出 `contexts/` 并消费 Harness 契约，`ChecksService`／`VersionProbe`／`PathProbe` 生成静态检查，`LibraryInspector`／`LibraryPathPolicy`／`LibraryLifecycle` 负责库视图、路径保护和生命周期，`PathSafety` 统一路径规则。`agent.py` 不另设应用聚合 facade；`AgentSettingsService` 持有的实现映射是创建／更新、`products`、`modelLabel` 和模型刷新的唯一来源。Agent checks 返回已验证的静态 AgentConfig 供配置与安装资源检查，不创建 Agent，也不新增协议；模型缓存缺失、损坏或 stale 时失败关闭。这些协作者只消费公开 Config／RunLog／KnowledgeLibrary 入口和 Agent 配置，不按产品名分支；两个服务只编排公开方法。Agent 创建／更新在应用边界额外读取 OpenLibr `Config` 的默认 model，用候选 harness 的 `parseModel` 校验其 provider 是已配置 provider 名之一；该校验以 `validateCandidate` 回调进入 `AgentConfig` 用例，不引入 AgentConfig 对 OpenLibr 的依赖，也不写回 OpenLibr 配置。Agent 配置损坏、adapter 装配或保护根解析失败时，Agent 保存、相关路径保存和库路径校验失败关闭；配置缺失只影响需要 Agent 配置的操作，不阻止仅使用 OpenLibr 自身资源的库路径保存。
+管理实现归属分为两个独立面：`OpenLibrAdminService` 负责 OpenLibr 业务配置、检查和知识库生命周期；`AgentSettingsService` 只做 HTTP 参数、错误映射与 DTO 投影，Agent 自有配置、模型缓存、上下文、revision 和校验归 `AgentConfig`，模型缓存状态归 `ModelConfig`，模型发现由 `Harness.listModels()` 负责。两者使用不同端点与不同 patch，不共享混合 settings patch，也不把 Agent 配置写回 OpenLibr `config.json`。`libview.admin` 包内由 `ConfigurationState` 读取绑定配置并失效 monitor 缓存，`SettingsProjector`／`Redaction` 生成 OpenLibr 设置视图，`ConfigurationEditor` 校验并保存 OpenLibr patch，`AgentSettingsService` 直接使用 `AgentConfig` 公开方法读写 Agent 自有 `config.json`／`models.json`、列出 `contexts/` 并消费 Harness 契约，`ChecksService`／`VersionProbe`／`PathProbe` 生成静态检查，`LibraryInspector`／`LibraryPathPolicy`／`LibraryLifecycle` 负责库视图、路径保护和生命周期，`PathSafety` 统一路径规则。`agent.py` 不另设应用聚合 facade；`AgentSettingsService` 持有的实现映射是创建／更新、`products`、`modelLabel` 和模型刷新的唯一来源。Agent checks 返回已验证的静态 AgentConfig 供配置与安装资源检查，不创建 Agent，也不新增协议；模型缓存缺失、损坏或 stale 时失败关闭。这些协作者只消费公开 Config／RunLog／KnowledgeLibrary 入口和 Agent 配置，不按产品名分支；两个服务只编排公开方法。Agent 创建／更新在应用边界额外读取 OpenLibr `Config` 的默认 model，用候选 harness 的 `parseModel` 校验其 provider 是已配置 provider 名之一；该校验以 `validateCandidate` 回调进入 `AgentConfig` 用例，不引入 AgentConfig 对 OpenLibr 的依赖，也不写回 OpenLibr 配置。Agent 配置损坏、adapter 装配或 adapter 静态资源声明解析失败时，Agent 保存、相关路径保存和库路径校验失败关闭；配置缺失只影响需要 Agent 配置的操作，不阻止仅使用 OpenLibr 自身资源的库路径保存。
 
 所有管理写请求必须使用 `Content-Type: application/json`，body 为 JSON 对象；非 JSON 返回 415，非法 JSON 返回 400。浏览器写入必须同源：跨源 `Origin`，或 `Sec-Fetch-Site` 不是 `same-origin`／`none`，返回 403。服务绑定一个配置，浏览器不能通过请求替换该配置路径。管理写入与 CLI 共用配置、运行状态和库锁；遇运行锁、保留 checkpoint 或无法安全读取的状态返回 409。外部改写导致 `revision` 不符也返回 409。错误正文不包含用户提交值、原生配置或认证材料。
 
@@ -88,11 +88,11 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 body `{revision: string, patch: object}`，返回重新读取的 `SettingsView`。`revision` 必须绑定服务实际解析的那一份原始配置字节。只允许更新 OpenLibr 业务 `harness`、`model`、`paths.*` 和 `logging`；`harness` 必须是已注册的 adapter 产品名。旧的 `defaultHarness`／`harnesses`／`environment`／`executionEnvironment` 以及 adapter 专属路径提交返回 400。patch 与现有配置深度合并，未提交字段保留。只有补丁实际改变 `model`（候选值与当前值不同）时才加载并统一校验 Agent `config.json`（`AgentConfigBuilder.build()`／`Harness.validate`），再经所选 harness impl 的 `parseModel` 解析，并要求提交值等于 Agent 自有 `models.json` 新鲜缓存中同 provider/name 条目的 `modelSelector()`；display label 不被保存。Agent 配置存在 ProviderConfig 时，解析出的 model provider 必须是其中一个已配置 provider 名；Native 的 provider id 由 Agent 配置静态校验固定为 `native`，OpenCode 未配置 Provider 时按原生配置语义处理。Agent 配置缺失或无效、provider/model 不一致、模型缓存缺失／stale／损坏、缓存属于其他 harness 或 model 不在缓存中时返回 422，不静默保存。未修改 `model` 的 `harness`／`logging`／`paths` 保存不读取模型缓存，缓存 stale 或损坏不阻断这些无关保存。请求 `revision` 与当前绑定不一致时直接 409，不会用旧内容生成新 revision 的表单。保存后配置影响后续 CLI／Agent 调用，不改变已运行进程的环境；Agent 配置与模型缓存由独立的后端入口管理。
 
-仅当 patch 触及 `paths.library` 时才校验库路径的互斥与路径变更；未配置库（`paths.library=null`）时仍允许保存 `model`、`logging` 等通用设置且不创建库。显式把已有库改为 null 返回 422。修复库路径只要求新目标安全且新旧路径不重叠，不要求旧库是专用目录或非 symlink，也不修改、清理或访问旧库原件；但修改 `paths.library` 原文时即使别名解析到同一库，也按新目标重新校验 symlink／专用目录。库初始化／重置等库操作仍严格要求已配置且安全的库。
+仅当 patch 触及 `paths.library` 时才校验库路径的互斥与路径变更；未配置库（`paths.library=null`）时仍允许保存 `model`、`logging` 等通用设置且不创建库。显式把已有库改为 null 返回 422。修复库路径只要求新目标安全且新旧路径不重叠，不要求旧库是专用目录或非 symlink，也不修改、清理或访问旧库原件；但修改 `paths.library` 原文时即使别名指向同一库，也按新目标重新校验 symlink／专用目录。库初始化／重置等库操作仍严格要求已配置且安全的库。
 
 配置归属：Agent `~/.agents/adapter/config.json` 只保存 `provider_config`（`gateway`、`api_key`、`models`）与 `revision`，`models.json` 保存模型发现缓存（含来源 harness），`contexts/` 保存上下文；OpenLibr `~/.config/openlibr/config.json` 保存 `harness`、`model`、业务 `paths` 与 `logging`。Agent 文档不保存 harness、`schemaVersion`、workspace、paths、env_vals、mode、config_file、executable、options、headers 或 api_key_env，harness 由 OpenLibr 配置选中并在加载时注入。`agent`／`promptMode`／`permissions` 是底层 adapter 接线与权限，属于显式调用或产品运行输入，不写回 OpenLibr。PUT `/api/admin/settings` 只接受 OpenLibr 业务字段；Agent 配置改动走独立 `PUT /api/admin/agent`。前端导航按同一所有权分为 Agent 区与 OpenLibr 区。
 
-库或配置路径变化时拒绝 symlink（包括已存在目录的 symlink 祖先）、非专用目录、与旧库重叠，以及与配置、state、logs、临时／产物目录和各 adapter `protectedPaths(cfg, *, environment)` 声明的 config／database／auth 资源的路径重叠；`environment` 是本次应用装配时的完整运行环境，不是 Agent 文档字段，任一已配置 adapter 无法装配时保存失败关闭。配置路径不能落在库内，库也不能落在配置路径内。保存成功后 monitor 立即切换到新配置和新库，并清除所有旧 snapshot、图、HEAD 和历史缓存；旧 snapshot id 返回 409，不能继续取用旧库正文。
+库或配置路径变化时拒绝 symlink（包括已存在目录的 symlink 祖先）、非专用目录、与旧库重叠，以及与配置、state、logs、临时／产物目录和各 adapter `protectedPaths(cfg, *, environment)` 静态声明的 config／database／auth 资源的路径重叠；这些声明只用于静态检查，不构成运行隔离；`environment` 是本次应用装配时的完整装配环境，不是 Agent 文档字段，任一已配置 adapter 无法装配时保存失败关闭。配置路径不能落在库内，库也不能落在配置路径内。保存成功后 monitor 立即切换到新配置和新库，并清除所有旧 snapshot、图、HEAD 和历史缓存；旧 snapshot id 返回 409，不能继续取用旧库正文。
 
 ### POST /api/admin/config
 
@@ -112,7 +112,7 @@ body `{revision: null}`；仅当配置不存在时按 `Config.defaults()` 显式
 
 ### POST /api/admin/agent
 
-body 只允许可选的 `{provider_config?}`，返回创建后的 Agent 视图。仅当 Agent `config.json` 不存在时创建；已存在返回 409，不覆盖外部文件。harness 不在请求中，来自 OpenLibr `config.json` 的 `harness`；所选 adapter 若声明 `providerRequired`，缺少 Provider 会失败，Native 还要求 provider 名为 `native`。创建候选、AgentConfig 文档解码、`AgentConfigBuilder.build()`／`Harness.validate`、`protectedPaths(cfg, *, environment)`、可选的 OpenLibr 默认 model 与候选 Provider 一致性校验，以及 `saveTo(expectedRevision=None)` 全部由 `AgentConfig.createFrom`（跨配置校验经 `validateCandidate` 注入）承担；LibView 显式传入应用装配环境，adapter 不回退到宿主进程环境；未选择已注册 harness、缺少 Provider、受保护路径解析失败、默认 model 与 Provider 不一致等无效输入返回 422 且不留下 `config.json`。锁被另一写入者占用时返回 409，与 OpenLibr PUT 一致。创建成功与 `PUT /api/admin/agent` 一样把 `models.json` 标记为 stale，需显式刷新模型缓存。
+body 只允许可选的 `{provider_config?}`，返回创建后的 Agent 视图。仅当 Agent `config.json` 不存在时创建；已存在返回 409，不覆盖外部文件。harness 不在请求中，来自 OpenLibr `config.json` 的 `harness`；所选 adapter 若声明 `providerRequired`，缺少 Provider 会失败，Native 还要求 provider 名为 `native`。创建候选、AgentConfig JSON 内部读取、`AgentConfigBuilder.build()`／`Harness.validate`、`protectedPaths(cfg, *, environment)`、可选的 OpenLibr 默认 model 与候选 Provider 一致性校验，以及 `saveTo(expectedRevision=None)` 全部由 `AgentConfig.createFrom`（跨配置校验经 `validateCandidate` 注入）承担；LibView 显式传入应用装配环境，adapter 不回退到宿主进程环境；未选择已注册 harness、缺少 Provider、adapter 静态资源声明解析失败、默认 model 与 Provider 不一致等无效输入返回 422 且不留下 `config.json`。锁被另一写入者占用时返回 409，与 OpenLibr PUT 一致。创建成功与 `PUT /api/admin/agent` 一样把 `models.json` 标记为 stale，需显式刷新模型缓存。
 
 ### PUT /api/admin/agent
 
@@ -120,7 +120,7 @@ body `{revision: string, patch: object}`，返回重新读取的 Agent 视图。
 
 ### GET /api/admin/agent/checks
 
-`{checks: [{name, status, detail}]}`，与 `GET /api/admin/checks` 同形但只返回 Agent 自有静态检查：Agent 配置是否存在／可解析、所选 Harness 的 `validate(cfg)`、`protectedPaths(cfg, *, environment)`、`prerequisitePaths(cfg)` 声明的安装资源以及模型缓存。实现映射来自 `AgentSettingsService` 注入的实现映射，自定义 adapter 不需要出现在全局产品表中。检查不创建或启动 Agent，不发送模型请求；模型缓存缺失或 stale 返回 missing／unavailable，不静默回退旧缓存。`protectedPaths(cfg, *, environment)` 解析失败返回 unavailable，与保存、库路径保护共用同一保护根契约；ready 时 detail 明确说明未做模型请求。检查不读取或记录凭据内容。
+`{checks: [{name, status, detail}]}`，与 `GET /api/admin/checks` 同形但只返回 Agent 自有静态检查：Agent 配置是否存在／可解析、所选 Harness 的 `validate(cfg)`、`protectedPaths(cfg, *, environment)`、`prerequisitePaths(cfg)` 声明的安装资源以及模型缓存。实现映射来自 `AgentSettingsService` 注入的实现映射，自定义 adapter 不需要出现在全局产品表中。检查不创建或启动 Agent，不发送模型请求；模型缓存缺失或 stale 返回 missing／unavailable，不静默回退旧缓存。`protectedPaths(cfg, *, environment)` 解析失败返回 unavailable，与保存、库路径检查共用同一 adapter 静态声明契约；这些声明不参与运行隔离；ready 时 detail 明确说明未做模型请求。检查不读取或记录凭据内容。
 
 ### POST /api/admin/library/initialize
 

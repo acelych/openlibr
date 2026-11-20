@@ -13,7 +13,7 @@
 
 文献证据在 [research/](research/)，背景材料在 [others/](others/README.md)。本文区分已确认规则与待定实现，各设施的当前实现范围按相应章节注明。合并前检查点为 `eaa756f`，旧文档去向见本文末尾。
 
-通用执行由 AgentConfig、调用方持有的 AgentContext、Agent 持有的 Harness 与逐次 exec 作用域协作，接口见 AGENT。Agent 是同步执行对象，模型在构造时从已有配置项选定并固定，构造需要 Harness 打开和模型发现；失败、取消或 unsupported 都保留 AgentContext 的真实历史，`AgentResult.turns` 只表示本次运行新增且运行结束后仍保留的轮数。Agent/Harness 执行层不持有运行 invocationId；workflow 的 `OPENLIBR_INVOCATION_ID` 是提交协议身份。**实现状态：AgentConfig、AgentContext、Agent、Harness 公共接口与业务 controller、提交通道、checkpoint 均已实现。**
+通用执行由 AgentConfig、调用方持有的 AgentContext、Agent 持有的 Harness 与逐次 exec 作用域协作，接口见 AGENT。AgentContext 是调用方持有的独立内存对象，与 Agent 是依赖关系而非组合或从属；`Agent.close` 只释放 Agent 自己的运行资源，不删除、不失效 AgentContext 或其保存文件。Agent 是同步执行对象，模型在构造时从已有配置项选定并固定，构造需要 Harness 打开和模型发现；失败、取消或 unsupported 都保留 AgentContext 的真实历史，`AgentResult.turns` 只表示本次运行新增且运行结束后仍保留的轮数。Agent/Harness 执行层不持有运行 invocationId；workflow 的 `OPENLIBR_INVOCATION_ID` 是提交协议身份。**实现状态：AgentConfig、AgentContext、Agent、Harness 公共接口与业务 controller、提交通道、checkpoint 均已实现。**
 
 ## 1. 已确认的设计原则
 
@@ -719,6 +719,7 @@ HTTP 请求线程中的致命 I/O、内存或 checkpoint 故障会触发本次�
 - 对外最终交付是条目、组织后的上下文或综合回答，以及是否提供 Skill 等导出；Skill 不作为当前两类经验之外的新数据类型。
 - harness 原生指令载体、文件与工具范围、提交关联本次调用的具体方式。
 - 固定事实录入错误的更正协议、历史追溯粒度；不把它混入日常可编辑补丁。
+路径规则已确认，不列入待定：`Config` 的路径读取入口只有 `Config.getPath`，它只做 `Path(value)`。默认配置中的相对值保持相对 Path 语义，不按配置目录拼接。公共路径入口只接受 `str | Path`，用 `isinstance(value, (str, Path))` 校验后转为 Path；不 `expanduser`、不 `resolve`、不 `abspath`、不做 base 拼接，也不判断相对／绝对。路径形态由调用方负责；相对 Path 由操作系统／Path 按 cwd 语义处理。只有显式 `ensureDirectory` 才创建目录。实现与接口说明见 8.1。
 
 ## 8. 全局配置、资源与运行记录
 
@@ -739,14 +740,14 @@ Config.load 不启动 harness，也不创建全部资源目录。已有文件先
 | 私有 `_configFile`、`_values` | Path、dict |
 | configFile、configDirectory、model | Path、Path、Optional[str] |
 | load(configFile) | Config，类方法 |
-| getPath(name)、resolvePath(value)、ensureDirectory(name) | Optional Path、Path、Path |
+| getPath(name)、ensureDirectory(name) | Optional Path、Path |
 | toDict() | dict，返回独立副本 |
 | getLoggingSettings() | dict，返回日志设置的独立副本 |
 | revision(configFile) | Optional[str]，静态方法；返回原始文件字节的 sha256，缺失为 None |
 | lockFile(configFile) | 上下文管理器；在 `.<config 文件名>.lock` 上非阻塞独占，竞争抛 ConfigBusyError |
 | update(patch)、save(*, expectedRevision=未传) | void；save 始终在该锁内 0600 原子替换 |
 
-load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。路径解析统一展开 `~`，相对资源路径以配置文件所在目录为基准，不随进程 cwd 改变。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。Agent 调用不设总运行时长或状态墙钟 deadline。旧版 `defaultHarness`／`harnesses`／`environment`／`executionEnvironment` 以及 adapter 专属 `paths.opencodeConfig`／`opencodeDatabase`／`opencodeAlwaysOn` 不再由 OpenLibr 配置保存；加载 OpenLibr `config.json` 时明确拒绝，不静默忽略、不保留双写，也不提供兼容别名。所选产品名只保存在单值 `harness`；workspace、paths、env_vals 与 mode 由应用运行输入提供。拒绝时保留原文件原样；调用方按提示迁移后重新保存。
+load 是类方法；getPath 可返回 None，表示资源交由调用方或原生默认配置决定。`Config` 的路径读取入口只有 `getPath(name)`，它只把配置值转换为 `Path(value)`，不按配置目录拼接，也不展开 `~`、不 `resolve`、不 `abspath`。默认配置中的相对值保持相对 Path 语义，由操作系统／Path 按 cwd 处理。所有公共路径入口接受 `str | Path`，用 `isinstance(value, (str, Path))` 校验并转为 Path 后使用；不 `expanduser`、不 `resolve`、不 `abspath`、不做 base 拼接，也不判断相对／绝对。路径形态由调用方负责。只有显式 ensureDirectory 才创建相应资源目录。配置值的导出和查询返回独立副本，update 先合并校验再应用，对象键递归合并、列表和标量整体替换；这不改变 DATA 中经验内容补丁的逐键替换契约。Agent 调用不设总运行时长或状态墙钟 deadline。OpenLibr 配置只保存 `harness`、`model`、`paths` 与 `logging`；加载 `config.json` 遇到 `defaultHarness`／`harnesses`／`environment`／`executionEnvironment` 以及 adapter 专属 `paths.opencodeConfig`／`opencodeDatabase`／`opencodeAlwaysOn` 时明确拒绝，不静默忽略、不保留双写，也不提供兼容别名。所选产品名只保存在单值 `harness`；workspace、paths、env_vals 与 mode 由应用运行输入提供。拒绝时保留原文件原样；调用方按提示迁移后重新保存。
 
 配置保存的并发协议是“锁内比较后替换”，不是让读改写变成事务：`revision(configFile)` 只读原始文件字节并计算 sha256（不存在返回 None），`lockFile(configFile)` 使用与配置文件同目录的 `.<config 文件名>.lock` 取得非阻塞独占锁，竞争立即失败。每次正常 `save()` 都在该锁内执行；调用方若传入 `expectedRevision`，进入锁时先计算一次当前 revision，并在临时文件完整写完、发布前再次计算，与请求值不符时抛明确的 ValueError、保留外部原文并清理临时文件。传 None 表示要求文件仍不存在，此时以现有 createOnly 的 `os.link` 语义发布，竞争出现的文件不会被覆盖而是报冲突。两次检查把外部手工编辑的窗口收窄到最终 replace 之前的极短区间，但该协议仍不宣称原子 compare-and-swap，也不声称对抗绕过该锁的外部写者或提供跨文件事务。Config.load 的首次创建原语保持不变，仍不覆盖并发创建的文件。
 
@@ -758,7 +759,7 @@ load 是类方法；getPath 可返回 None，表示资源交由调用方或原�
   "model": null,
   "paths": {
     "library": "library",
-    "workDirectory": null,
+    "workspace": null,
     "alwaysOn": null,
     "temporary": "tmp",
     "artifacts": "artifacts",
@@ -769,24 +770,24 @@ load 是类方法；getPath 可返回 None，表示资源交由调用方或原�
 }
 ```
 
-paths 支持额外的命名资源路径，值为非空路径字符串或 null；library 是知识库根位置，默认值 `library` 按配置目录解析为 `~/.config/openlibr/library`，alwaysOn 是可选的默认 UTF-8 上下文源文件，temporary 是运行临时根，artifacts 是显式产物导出根。workDirectory 为 null 时，由本次显式项目目录或进程当前目录提供。默认只创建 OpenLibr `config.json`，不立即创建 library、Agent 目录、sessions 或上下文文件。知识库的 Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`；配置、日志、认证、会话和 checkpoint 不在该仓库内，也不自动提交 OpenLibr 源码仓库。
+paths 支持额外的命名资源路径，值为非空路径字符串或 null；library 是知识库根位置，alwaysOn 是可选的默认 UTF-8 上下文源文件，temporary 是运行临时根，artifacts 是显式产物导出根。路径值按调用方提供的形态使用；相对值保持相对 Path，由操作系统／Path 按 cwd 处理，不自动展开 `~`、不 `resolve`、不 `abspath`，也不按配置目录拼接。`paths.workspace` 是应用侧项目目录输入，装配时写入 `EnvConfig.workspace`；运行工作目录只来自 `EnvConfig.workspace`，不由进程当前目录回填。`paths.temporary` 与 `paths.artifacts` 保留为应用资源，不是 Agent 配置。默认只创建 OpenLibr `config.json`，不立即创建 library、Agent 目录、sessions 或上下文文件。知识库的 Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`；配置、日志、认证、会话和 checkpoint 不在该仓库内，也不自动提交 OpenLibr 源码仓库。
 
-Agent 自有 `~/.agents/adapter/config.json` 不含 `schemaVersion`，只保存 `provider_config` 与 `revision`；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入，不写入该文档。`provider_config` 是按 provider 名索引的映射，条目只含 `gateway`、`api_key` 与 `models`，不保存 `headers` 或 `api_key_env`。workspace、paths、env_vals 与 mode 是应用运行输入，不写入该文档。模型发现缓存由同目录 `models.json` 保存，包含模型列表、发现时间、stale 标记和来源 harness，不含凭据；上下文由 `contexts/` 保存。`AgentConfig` 通过 `adapterDirectory` 解析默认 `~/.agents/adapter`，可用显式 root 或 `OPENLIBR_AGENT_DIR` 覆盖；该目录不由 OpenLibr `configDirectory` 推导或覆盖。`AgentConfig.save`／`AgentConfig.saveTo` 接受 `expectedRevision`：`None` 只在文件缺失时创建，整数要求已发布 revision 匹配，冲突不覆盖；不带该参数的 save 才是显式覆盖。`AgentConfig` 自身负责配置文档↔值；同目录 `models.json` 的缓存状态（`specs`、发现时间、`stale`、来源 harness）、文档↔值与原子替换归同级 `ModelConfig`。模型缓存只服务 LibView，pipeline 与 Agent 构造不读取。Agent 构造实时发现并验证模型，缓存损坏只影响 LibView 模型展示／选择与 Agent checks，显式 refresh 原子修复。`model` 是 OpenLibr 保存的默认模型选择，可为 null；pipeline 在构造 Agent 时把它经 adapter 的 `parseModel` 写入 builder，Agent 层不保存该选择。
+Agent 自有 `~/.agents/adapter/config.json` 不含 `schemaVersion`，只保存 `provider_config` 与 `revision`；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入，不写入该文档。`provider_config` 是按 provider 名索引的映射，条目只含 `gateway`、`api_key` 与 `models`，不保存 `headers` 或 `api_key_env`。workspace、paths、env_vals 与 mode 是应用运行输入，不写入该文档。模型发现缓存由同目录 `models.json` 保存，包含模型列表、发现时间、stale 标记和来源 harness，不含凭据；上下文由 `contexts/` 保存。`AgentConfig` 的 `adapter_home` 默认 `~/.agents/adapter`，在 open／load 初始化时固定为只读；没有构造参数、builder 入口或 setter，`saveTo`、`refreshModels`、`toBuilder` 与 contexts 都不能改写它。该目录不由 OpenLibr `configDirectory` 推导或覆盖。`AgentConfig.save`／`AgentConfig.saveTo` 接受 `expectedRevision`：`None` 只在文件缺失时创建，整数要求已发布 revision 匹配，冲突不覆盖；不带该参数的 save 才是显式覆盖。JSON 读写只作为 load／saveTo 内部实现；同目录 `models.json` 的缓存状态（`specs`、发现时间、`stale`、来源 harness）与原子替换归同级 `ModelConfig`。模型缓存只服务 LibView，pipeline 与 Agent 构造不读取。Agent 构造实时发现并验证模型，缓存损坏只影响 LibView 模型展示／选择与 Agent checks，显式 refresh 原子修复。`model` 是 OpenLibr 保存的默认模型选择，可为 null；pipeline 在构造 Agent 时把它经 adapter 的 `parseModel` 写入 builder，Agent 层不保存该选择。
 
 Agent 环境来自 `EnvConfig.env_vals`，再与本次 run environment 合并，不修改宿主 os.environ。隔离语义由 `EnvConfig.mode`、`workspace` 与 `paths` 承载，ExecutionEnvironment／RunEnvironment 位于 `openlibr/agent/exec/`，每次运行由 Harness 基类打开和回收资源；`openlibr.agent` 下的执行依赖为 agent → harness → exec，通用配置与上下文位于三者依赖的 utils。sandbox 的临时工作区、临时 HOME／TMP 与回收由 exec 内部处理，不进入应用配置；`workspace` 为空时创建临时工作区，产物通过 `Agent.copyWorkspace(destination)` 导出。应用装配、模型选择与 workflow 覆盖见 WORKFLOW 第 2 节。
 
-执行隔离采用白名单：`EnvConfig.workspace` 是核心工作目录，`EnvConfig.paths` 列出 sandbox 可访问的宿主目录及是否可写；不提供 protected roots 黑名单。workflow 装配只把本次素材、任务目录和显式声明的客户端资源放入 `paths`，不挂载整个仓库；知识库根、OpenLibr config、state、日志和 Agent 自有目录不进入白名单。原生执行明确需要的 session／config 文件由产品 requirements 在其精确声明路径上授权读取；授权范围仅限该路径，配置、日志或会话目录不得整体挂载。workflow 只接受 sandbox 模式；host 模式在装配前直接拒绝。
+执行隔离采用白名单：`EnvConfig.workspace` 是核心工作目录，`EnvConfig.paths` 列出 sandbox 可访问的宿主目录及是否可写。workflow 装配只把本次素材、任务目录和显式声明的客户端资源放入 `paths`，不挂载整个仓库；知识库根、OpenLibr config、state、日志和 Agent 自有目录不进入白名单。原生执行明确需要的 session／config 文件必须由应用先加入 `EnvConfig.workspace` 或 `EnvConfig.paths` 白名单；sandbox 校验白名单，host 不执行白名单校验并由 harness 负责。配置、日志或会话目录不得整体挂载。workflow 只接受 sandbox 模式；host 模式在装配前直接拒绝。
 
 #### 8.1.1 Agent 执行系统配置与 OpenLibr 应用配置
 
-Agent 配置与 OpenLibr 业务配置使用不同目录和不同所有者。Agent 配置位于 `~/.agents/adapter/config.json`，保存 `provider_config`（provider 名、gateway、api_key、models）与 `revision`，不保存 harness、workspace、paths、env_vals 或 mode；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入。同目录 `models.json` 保存模型发现缓存，`contexts/` 保存上下文；OpenLibr 配置位于 `~/.config/openlibr/config.json`，保存 `harness`、业务路径、logging 和默认 model 选择。首次 Agent 配置通过公开 `AgentConfigBuilder` 配合 `AgentConfig.saveTo(expectedRevision=None)` 显式创建；后续更新传已发布整数 revision（LibView HTTP 投影为其十进制文本），冲突不覆盖。`AgentConfig.saveTo` 不带 `expectedRevision` 时保留已发布 revision，带 `expectedRevision` 时校验并递增。pipeline 不读取 `models.json`，Agent 构造实时发现模型，缓存损坏只影响 LibView 模型展示／选择与 checks。pipeline 从 OpenLibr Config 读取 `harness` 与默认 model，打开 AgentConfig 后写入实现、默认 model 和工作区，不再现场拼 harness 安装设置；`AgentConfigBuilder.validate()`／`build()` 与基类 `Harness.validate(cfg)` 仍是唯一静态校验入口。`openlibr.pipeline` 只保留薄公开入口，内部按所有权委托给 `openlibr.assembly`：composition root 只读取一次 OpenLibr `Config` 并把工作区、资源路径、library 和默认 model 等明确值传给协作者，不再构造第二份 Config 或公共快照包装；公开入口以 OpenLibr `harness` 在显式 `implementations` 映射中选出的 `impl`、显式 `agentDirectory` 调用 `AgentConfig.open` 读取 `AgentConfig`；创建／更新用例（`createFrom`／`updateFrom` 及其候选 `withSections`）、`protectedPaths`、`contexts`／`products` 视图数据与模型缓存查询／刷新（`models`／`refreshModels`）归 `AgentConfig`，`HarnessAssembler` 只把显式 override 应用到调用方 builder，模型发现由 `Harness.listModels()` 负责并由 `AgentConfig.refreshModels` 写回（目录与文件持久化、revision、impl 映射归 `AgentConfig`，缓存状态与 `models.json` 编解码归 `ModelConfig`），pipeline 与 `WorkflowAssembly` 从 `AgentConfig.toBuilder()` 派生并显式恢复 workspace、paths、env_vals 与 mode；已有 Agent 用保留 runtime 的 `Agent.toBuilder()`，`client` 声明客户端资源；不存在 `AgentSettings`／`AgentProfile` 平行 facade；workflow 保护由 `target`／`protection`／`isolation`／`workflow` 中的 `WorkflowTarget`、`ProtectedResources`、`WorkflowPolicyAssembler`、`WorkflowIsolation` 与 `WorkflowAssembly` 分工。`WorkflowAssembly` 为一次 workflow 调用持有唯一已读取 Config 的明确值和 Agent 配置；Agent 配置缺失或 adapter 装配失败直接失败关闭，不裁剪受保护资源。sandbox 只按 `paths` 白名单投影，不做 source→target 映射。模块级公开入口只做薄委托，不承载业务流程或平行装配。workspace 由应用运行输入提供；standalone Agent 使用调用方设置，workflow 始终使用自己的 workspace。
+Agent 配置与 OpenLibr 业务配置使用不同目录和不同所有者。Agent 配置位于 `~/.agents/adapter/config.json`，保存 `provider_config`（provider 名、gateway、api_key、models）与 `revision`，不保存 harness、workspace、paths、env_vals 或 mode；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入。同目录 `models.json` 保存模型发现缓存，`contexts/` 保存上下文；OpenLibr 配置位于 `~/.config/openlibr/config.json`，保存 `harness`、业务路径、logging 和默认 model 选择。首次 Agent 配置通过公开 `AgentConfigBuilder` 配合 `AgentConfig.saveTo(expectedRevision=None)` 显式创建；后续更新传已发布整数 revision（LibView HTTP 投影为其十进制文本），冲突不覆盖。`AgentConfig.saveTo` 不带 `expectedRevision` 时保留已发布 revision，带 `expectedRevision` 时校验并递增。pipeline 不读取 `models.json`，Agent 构造实时发现模型，缓存损坏只影响 LibView 模型展示／选择与 checks。pipeline 从 OpenLibr Config 读取 `harness` 与默认 model，打开 AgentConfig 后写入实现、默认 model 和工作区，并只使用已保存的 Agent 配置；`AgentConfigBuilder.validate()`／`build()` 与基类 `Harness.validate(cfg)` 仍是唯一静态校验入口。`openlibr.pipeline` 只保留薄公开入口，内部按所有权委托给 `openlibr.assembly`：composition root 只读取一次 OpenLibr `Config` 并把工作区、资源路径、library 和默认 model 等明确值传给协作者，只保留这一份 Config 及其快照；公开入口以 OpenLibr `harness` 在显式 `implementations` 映射中选出的 `impl` 调用 `AgentConfig.open` 读取 `AgentConfig`；`adapter_home` 在 open／load 内固定为只读，创建／更新用例（`createFrom`／`updateFrom` 及其候选 `withSections`）、`protectedPaths`、`contexts`／`products` 视图数据与模型缓存查询／刷新（`models`／`refreshModels`）归 `AgentConfig`，`protectedPaths` 只是 adapter 静态资源声明，不参与运行隔离，`HarnessAssembler` 只把显式 override 应用到调用方 builder，模型发现由 `Harness.listModels()` 负责并由 `AgentConfig.refreshModels` 写回（目录与文件持久化、revision、impl 映射归 `AgentConfig`，缓存状态与 `models.json` 读写归 `ModelConfig`），pipeline 与 `WorkflowAssembly` 从 `AgentConfig.toBuilder()` 派生并显式恢复 workspace、paths、env_vals 与 mode；已有 Agent 用保留 runtime 的 `Agent.toBuilder()`，`client` 声明客户端资源；workflow 装配由 `target`／`protection`／`isolation`／`workflow` 中的 `WorkflowTarget`、`WorkflowPolicyAssembler`、`WorkflowIsolation` 与 `WorkflowAssembly` 分工。`WorkflowPolicyAssembler` 只从本次素材、任务目录和显式客户端只读资源生成 `paths` 白名单及静态校验路径，不定义运行可见范围。`WorkflowAssembly` 为一次 workflow 调用持有唯一已读取 Config 的明确值和 Agent 配置；Agent 配置缺失或 adapter 装配失败直接失败关闭，不裁剪显式资源声明。sandbox 只按 `EnvConfig.workspace` 与 `paths` 白名单投影，不做 source→target 映射；`library`、`config`、`state`、`logs` 不加入 `paths`，因此运行时不可见。模块级公开入口只做薄委托，不承载业务流程或平行装配。workspace 由应用运行输入提供；standalone Agent 使用调用方设置，workflow 始终使用自己的 workspace。
 
 | 分区 | 配置项 | 所有者与使用者 |
 | --- | --- | --- |
 | Agent 区 | `~/.agents/adapter/config.json`、`models.json`、`contexts/`：provider_config、revision、模型发现缓存、上下文 | 由 `AgentConfig`、模型发现装配、Agent 和 Harness 使用；harness 由 OpenLibr 配置选中并在加载时注入，不写入 Agent 文档；LibView `AgentSettingsService` 只做 HTTP／DTO 适配，OpenLibr 只读取并以默认 model 覆盖构造期选择，不把 Agent 配置写回 OpenLibr Config |
 | OpenLibr 区 | `harness`、`model`、`logging`，以及知识库、state、日志、临时／产物等业务设施路径（`paths.*`） | 由 RunLog、KnowledgeLibrary、workflow 和 LibView 管理界面使用；harness 选择在此保存并经 `HarnessProducts` 校验，不因通用 Agent 调用自动创建资源 |
 
-`paths.library` 属于 OpenLibr 知识设施，Agent 执行系统不依赖该资源。通用 createAgent 与 AgentContext 可用于非知识管理的开发任务，此时 library 可以为 None 或不可读；这类调用不加载知识库、不创建 controller、不启动 workflow，也不获得业务读写权限。需要业务保护的 workflow 使用 createWorkflowAgent，由它把本次素材、任务目录和显式客户端资源放入 EnvConfig.paths 白名单，并使用 sandbox 限制。接口及归属见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。createAgent 返回上游 Agent；Config 读取、AgentConfig 转换和业务保护由应用完成。接入映射见 AGENT 2.5 和 WORKFLOW 2.4。
+`paths.library` 属于 OpenLibr 知识设施，Agent 执行系统不依赖该资源。通用 createAgent 与 AgentContext 可用于非知识管理的开发任务，此时 library 可以为 None 或不可读；这类调用不加载知识库、不创建 controller、不启动 workflow，也不获得业务读写权限。需要业务隔离的 workflow 使用 createWorkflowAgent，由它把本次素材、任务目录和显式客户端资源放入 EnvConfig.paths 白名单，并使用 sandbox 限制。接口及归属见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。createAgent 返回上游 Agent；Config 读取、AgentConfig 转换和资源声明由应用完成。接入映射见 AGENT 2.5 和 WORKFLOW 2.4。
 
 adapter 仓库由 cfg.save/saveContext 显式保存。产品会话 id 与上下文 revision 定位通用对话及其文件版本；业务队列与阶段权限由 state.json 恢复，知识库 Git 只管理三份知识 JSONL。adapter 的默认位置、格式与并发保护见 AGENT 第 7 节。
 
@@ -805,7 +806,7 @@ LibView 的 Agent 区读取 Agent 配置、模型缓存与上下文，OpenLibr �
 
 ### 8.2 日志文件与 Config 的关系
 
-运行记录的资源路径由 Config 管理，默认在用户配置目录下保存 `logs/<timestamp>.log`，同时维护 `state.json`。日志包含时间戳、等级、归属和内容，并记录程序状态转换；`state.json` 同时保存观测快照和完整 workflow checkpoint。
+运行记录的资源路径由 Config 管理。默认配置中的 `logs` 与 `state.json` 保持相对 Path 语义；当 cwd 为用户配置目录时，它们表现为 `logs/<timestamp>.log` 与 `state.json`。日志包含时间戳、等级、归属和内容，并记录程序状态转换；`state.json` 同时保存观测快照和完整 workflow checkpoint。
 
 日志相关配置如下，完整默认配置见 8.1。logging.level 接受 DEBUG、INFO、WARNING、ERROR、CRITICAL；加载旧配置时在内存补充默认值，保存前不改写原文件。
 
@@ -821,7 +822,7 @@ LibView 的 Agent 区读取 Agent 配置、模型缓存与上下文，OpenLibr �
 }
 ```
 
-默认目录关系：
+cwd 为用户配置目录时的相对路径布局：
 
 ```text
 ~/.config/openlibr/
@@ -831,7 +832,7 @@ LibView 的 Agent 区读取 Agent 配置、模型缓存与上下文，OpenLibr �
   state.json                         # 观测快照 + workflow checkpoint；成功提交后清理
 ```
 
-- 所有路径通过 Config 解析；使用 `--config /somewhere/config.json` 时，相对 logs／state 跟随该配置目录，不跟随 cwd。state 是文件路径，不能传给 ensureDirectory 当目录创建。
+- `Config.getPath` 只做 `Path(value)`；相对 logs／state 保持相对 Path，由操作系统／Path 按 cwd 处理，不因 `--config /somewhere/config.json` 改按配置目录拼接。state 是文件路径，不能传给 ensureDirectory 当目录创建。
 - Config.load 仍只加载／创建配置。开始顶层运行时才建立日志目录与状态；知识库、原生会话和临时 HOME 保持各自的生命周期。
 - 一次顶层运行分配一个 runId、一份日志；同一轮业务运行中的多次 invocationId 共用它。日志文件名采用 UTC、微秒精度的启动时间，排他创建；时间戳冲突时重新取值，不能覆盖旧日志。
 - 日志持久保留，首版不自动清理或按大小轮转。文件采用 UTF-8；日志及状态文件创建权限为 0600。
@@ -932,7 +933,7 @@ DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成
 - scopeIteration 是本次成功消费的质疑判断数，等于 checkedFactCount，不是遍历轮次。pendingFactCount 只计仍在队列中的待查项，不含 CLI 已返回给 Agent 的当前项；checkedFactCount 在该项经校验且成功消费后增加，不等整个 Agent 会话结束，仅收到格式合法的提交仍不足以增加计数。任务消费由 CLI 请求路径实时写入日志。
 - progress 只记录适用入口的统计；不保存完整标签、队列、材料或 payload。检索／chat 没有事实队列时使用空对象，不把活动编号换算成完成百分比。
 - revision 每发布一个新快照递增；lastEventSeq 指向描述这份快照的日志记录。普通日志可以继续增加 seq，而不改 revision；updatedAt 是状态最后变更时间，不是心跳，长调用中不更新不等于卡死。
-- logFile 默认相对 Config.configDirectory 表达；配置到目录外时使用绝对路径。reason 是可空的受控原因码及简短说明，结束或失败时说明原因；不包含原始材料。
+- logFile 保存日志路径；默认值 `logs/<timestamp>.log` 保持相对 Path，由操作系统／Path 按 cwd 处理，不相对 Config.configDirectory 重写；配置到目录外时使用调用方提供的绝对路径。reason 是可空的受控原因码及简短说明，结束或失败时说明原因；不包含原始材料。
 - checkpoint 是本轮恢复所需字段，不是新的 schema 类。`key` 标识同一请求；`request`、`materialManifest`、`libraryRoot`、`baseVersion` 和两份知识快照用于确认恢复对象、材料内容与知识版本；`controller` 保存 activity、action、当前任务、队列、已查、标记及理由、阶段权限、scope、回执、`reservedResourceIds` 和完成标记。`reservedResourceIds` 是完整非 live 预留集合，含历史已记录 id 和本轮尚未提交的删除。`pending` 是提交前后的 journal；`finalize` 保存待提交的最终快照、基线及 `prepareFinalize` 固定的 `reservedResourceIds`，为重试提供确定性的提交消息组成；`commit` 记录已验证的 Git 版本。知识快照保存最近确认持久化的三份原始 JSONL 文本（含 CRLF／空白）；`pending.desiredKnowledge` 只替换图表示真正变化的文件，无语义更新不重写文件。
 - `state.json` 顶层保存 `checkpointDigest`，进入运行时按同一 JSON 序列化重算；缺 digest、digest 不符、文件截断或顶层不是对象都严格报错并保留现场。它不是业务字段，只用于检测 checkpoint 断损或外部编辑。
 - `finalizeIteration` 对可选的 `finalize.reservedResourceIds` 做严格字符串数组校验，并以 compact sorted JSON 写入提交消息的 `OpenLibr-Reserved-Resource-Ids:` trailer；该 trailer 使删除后从未进入 JSONL 的 id 也能在后续 reload 时重新预留。只有存在 JSONL 净变化的成功轮次才提交一次；无净变化不提交，未提交-only id 只靠 live graph／checkpoint，checkpoint 清理后不能声称仍持久。
@@ -983,7 +984,7 @@ RunLog.open(config, operation, *, checkpointKey=None) 创建上下文管理器�
 
 `KnowledgeLibrary.compareContents(before, after, *, visible=None) -> list[dict]` 用 `parseContents` 构建两个独立只读图，并复用 `history` 使用的 `_changesBetween` 变更定义；返回与历史同形的 `kind=experience/tag`、`change=created/updated/deleted` 记录，标签记录带 `name`，`visible` 过滤隐藏派生。它是纯函数，不读写文件、不生成 id，也不改变当前 graph 或历史状态。
 
-`RunLog.maintenance(config)` 是与 `RunLog.open` 共用同一 `.<state 文件名>.lock` 的管理互斥上下文：它非阻塞取得真实运行锁，锁内读取状态快照并在发现任何保留 checkpoint（含损坏、不可读或 digest 不符）时拒绝，不创建 runId、日志或 state.json，也不发布状态或写日志；锁文件的创建及状态父目录是可允许的互斥设施。退出只释放锁。管理操作不得改用只读活性采样代替该互斥。实际调用次序为：配置 GET 稳定读取原始字节并绑定 sourceRevision；配置 PUT 匹配 binding／请求 revision、构造并验证候选 Config，再进入 `RunLog.maintenance`，最后调用 `Config.save(expectedRevision=revision)`，由 save 自行取得配置锁并两次复核，调用方不再嵌套 `Config.lockFile`；库操作仍在外层 `Config.lockFile` 内重新读取并匹配 revision，再进入 maintenance 调用库方法。
+`RunLog.maintenance(config)` 是与 `RunLog.open` 共用同一 `.<state 文件名>.lock` 的管理互斥上下文：它非阻塞取得真实运行锁，锁内读取状态快照并在发现任何保留 checkpoint（含损坏、不可读或 digest 不符）时拒绝，不创建 runId、日志或 state.json，也不发布状态或写日志；锁文件的创建及状态父目录是可允许的互斥设施。退出只释放锁。管理操作不得改用只读活性采样代替该互斥。实际调用次序为：配置 GET 稳定读取原始字节并绑定 sourceRevision；配置 PUT 匹配 binding／请求 revision、构造并验证候选 Config，再进入 `RunLog.maintenance`，最后调用 `Config.save(expectedRevision=revision)`，配置锁只由 save 自行取得并两次复核；库操作仍在外层 `Config.lockFile` 内重新读取并匹配 revision，再进入 maintenance 调用库方法。
 
 `KnowledgeLibrary.initialize(root)` 只接受不存在或仅含 `.openlibr.lock` 的空目录，建立三份空 JSONL，不初始化 Git、不创建空提交，已有任何知识文件或 `.git` 时拒绝；`reset(root)` 在保留同一 `.openlibr.lock` inode 和库根目录的前提下删除旧三份 JSONL 与库自身 `.git`，再建立新的空库，不归档、不保留历史或身份预留。两者都返回 `{path, status, counts:{facts,derived,tags}, git:false}`，其中状态为 `initialized` 或 `reset`；都通过公开 `KnowledgeLibrary.lockRoot(root)` 取得库锁，实例 `lock()` 复用该实现。管理入口先做专用目录白名单校验（除三份 JSONL、`.git`、`.openlibr.lock` 外不得有其他顶层资源），拒绝危险根路径、符号链接祖先或知识文件、外部 gitdir／common-dir／linked worktree 登记及跟踪非知识文件的仓库；核心承担库范围基本校验，配置、日志、state 和会话的资源重叠由后端结合 Config 继续检查。重置不依赖严格 JSONL 解析，因此损坏库仍可安全重置；删除后初始化失败必须报告实际剩余现场，不伪装回滚成功。这些是库级生命周期操作，不是把初始化／reset 变成普通知识 CRUD。
 

@@ -4,6 +4,14 @@ Opt-in end-to-end tests for `openlibr.agent`. This directory is intentionally
 outside `pyproject.toml`'s `testpaths = ["tests"]` and is never part of the
 default test run.
 
+`AgentContext` is a caller-owned memory object with no `base`; it is not owned by
+an Agent, and only `saveContext` writes adapter `contexts/`. The live tests read
+or copy `AgentResult.artifacts` before any `Agent.close`, because those files are
+Agent-private temporary copies that expire at close. `Agent.close` is idempotent,
+is refused while a run is active, and releases only Agent-owned run workspace,
+artifact temporary files and execution handles; it does not delete the context,
+`config.json`, `contexts/`, knowledge files, logs or model cache.
+
 ## Live OpenCode tests
 
 `agent_live/` contains two live tests that drive the real `openlibr.agent`
@@ -17,7 +25,7 @@ require `bwrap`, but still needs the host's native OpenCode configuration/auth.
 
 ### Zero-configuration host (`test_agent_opencode_zero_config.py`)
 
-Builds `AgentConfigBuilder().paths.workspace(project)` and binds the OpenCode
+Builds `AgentConfigBuilder().env.workspace(project)` and binds the OpenCode
 implementation explicitly with `builder.harness(OpenCodeHarness)`. The test
 explicitly calls `Harness.prepare` before constructing `Agent`; prepare is a
 downstream product-configuration step, not an Agent construction path, and its
@@ -26,8 +34,8 @@ downstream product-configuration step, not an Agent construction path, and its
 read or bind `auth.json`/`session.json`. Product
 `default` is not applied automatically. Host authentication and sessions remain
 native to OpenCode, while sandbox runs still need explicit credential bindings.
-The independent builder otherwise defaults to `mode="host", inherit_home=True`,
-so OpenCode resolves its native config/model/auth/session from the host
+The independent builder otherwise defaults to `EnvConfig.mode="host"`, so
+OpenCode resolves its native config/model/auth/session from the host
 `HOME`/XDG directories. This test leaves model selection to OpenCode: the
 builder configures no model, `agent.model()` stays `None`, and there is no
 post-construction model entry, so OpenCode chooses from its native
