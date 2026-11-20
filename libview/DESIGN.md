@@ -334,7 +334,7 @@ classDiagram
     }
     class EnvConfig {
         <<runtime input>>
-        +workspace : Optional~Path~
+        +workspace : Path
         +paths : List~Tuple~
         +env_vals : Mapping~String,String~
         +mode : String
