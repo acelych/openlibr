@@ -114,7 +114,116 @@ def has_behavior(node: ast.ClassDef) -> bool:
     return bool(class_methods(node))
 
 
-def assigned_field_names(method: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def enclosing_function(
+    node: ast.AST, parents: dict[ast.AST, ast.AST],
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    current = parents.get(node)
+    while current is not None:
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return current
+        current = parents.get(current)
+    return None
+
+
+def class_dict_entry(value: ast.AST) -> str | None:
+    if (
+        isinstance(value, ast.Subscript)
+        and isinstance(value.value, ast.Attribute)
+        and isinstance(value.value.value, ast.Name)
+        and value.value.value.id == "cls"
+        and value.value.attr == "__dict__"
+        and isinstance(value.slice, ast.Constant)
+        and isinstance(value.slice.value, str)
+    ):
+        return value.slice.value
+    return None
+
+
+def scoped_nodes(scope: ast.AST):
+    for child in ast.iter_child_nodes(scope):
+        yield child
+        if isinstance(
+            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        yield from scoped_nodes(child)
+
+
+def local_binding(
+    scope: ast.FunctionDef | ast.AsyncFunctionDef, name: str,
+) -> ast.AST | None:
+    for statement in scoped_nodes(scope):
+        if not isinstance(statement, ast.Assign):
+            continue
+        for target in statement.targets:
+            if isinstance(target, ast.Name) and target.id == name:
+                return statement.value
+    return None
+
+
+def wrapped_original_name(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    scope: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str | None:
+    for decorator in function.decorator_list:
+        if not isinstance(decorator, ast.Call) or not decorator.args:
+            continue
+        target = decorator.func
+        if not (
+            (isinstance(target, ast.Name) and target.id == "wraps")
+            or (isinstance(target, ast.Attribute) and target.attr == "wraps")
+        ):
+            continue
+        argument = decorator.args[0]
+        if isinstance(argument, ast.Name):
+            argument = local_binding(scope, argument.id)
+        return class_dict_entry(argument) if argument is not None else None
+    return None
+
+
+def is_declared_method_replacement(
+    node: ast.AST, target: ast.AST, parents: dict[ast.AST, ast.AST],
+) -> bool:
+    """Recognize ``cls.name = name`` replacing a class-declared method.
+
+    Only the class-definition lifecycle may wrap an existing same-named
+    method via ``@wraps(cls.__dict__["name"])``. Ordinary class attributes or
+    injected fake methods remain fields and are still reported.
+    """
+    if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+        return False
+    if node.targets[0] is not target:
+        return False
+    if not (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "cls"
+    ):
+        return False
+    name = target.attr
+    if not (isinstance(node.value, ast.Name) and node.value.id == name):
+        return False
+    scope = enclosing_function(node, parents)
+    if scope is None or scope.name != "__init_subclass__":
+        return False
+    replacement = next(
+        (
+            child
+            for child in scoped_nodes(scope)
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and child.name == name
+        ),
+        None,
+    )
+    if replacement is None:
+        return False
+    return wrapped_original_name(replacement, scope) == name
+
+
+def assigned_field_names(
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+    parents: dict[ast.AST, ast.AST],
+) -> set[str]:
     names: set[str] = set()
     for child in ast.walk(method):
         if isinstance(child, ast.Assign):
@@ -124,11 +233,15 @@ def assigned_field_names(method: ast.FunctionDef | ast.AsyncFunctionDef) -> set[
         else:
             continue
         for target in targets:
+            if is_declared_method_replacement(child, target, parents):
+                continue
             names.update(field_targets(target))
     return names
 
 
-def temporary_fields(node: ast.ClassDef) -> set[str]:
+def temporary_fields(
+    node: ast.ClassDef, parents: dict[ast.AST, ast.AST],
+) -> set[str]:
     methods = class_methods(node)
     established = {
         child.target.id
@@ -137,13 +250,13 @@ def temporary_fields(node: ast.ClassDef) -> set[str]:
     }
     for method in methods:
         if method.name in INITIALIZING_METHODS:
-            established.update(assigned_field_names(method))
+            established.update(assigned_field_names(method, parents))
 
     violations: set[str] = set()
     for method in methods:
         if method.name in INITIALIZING_METHODS:
             continue
-        for name in assigned_field_names(method):
+        for name in assigned_field_names(method, parents):
             if name not in established:
                 violations.add(name)
     return violations
@@ -171,7 +284,7 @@ def collect_violations(
                     violations.add(
                         (file_name, enclosing_scope(node, parents), "bare-dataclass", node.name)
                     )
-                for name in temporary_fields(node):
+                for name in temporary_fields(node, parents):
                     violations.add((file_name, node.name, "temp-field", name))
                 continue
 
@@ -200,6 +313,8 @@ def collect_violations(
             if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
+                    if is_declared_method_replacement(node, target, parents):
+                        continue
                     for name in field_targets(target):
                         if not is_dunder(name) and not FIELD_NAME.match(name):
                             violations.add(
@@ -292,3 +407,46 @@ def test_fixture_scan_is_deterministic(tmp_path: Path) -> None:
         "        self.pending = True\n"
     )
     assert scan_fixture(tmp_path, source) == scan_fixture(tmp_path, source)
+
+
+def test_wraps_declared_method_replacement_is_not_a_field(tmp_path: Path) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "from functools import wraps\n\n"
+        "class Base:\n"
+        "    def __init_subclass__(cls, **kwargs):\n"
+        "        super().__init_subclass__(**kwargs)\n"
+        "        if 'listModels' in cls.__dict__:\n"
+        "            original = cls.__dict__['listModels']\n\n"
+        "            @wraps(original)\n"
+        "            def listModels(self, *args, **kwargs):\n"
+        "                return original(self, *args, **kwargs)\n\n"
+        "            cls.listModels = listModels\n",
+    )
+    assert violations == set()
+
+
+def test_wraps_rule_still_reports_ordinary_camel_case_attributes(
+    tmp_path: Path,
+) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "class Worker:\n"
+        "    def setUp(self):\n"
+        "        self.pendingWork = True\n",
+    )
+    assert ("src/package/module.py", "Worker", "field-name", "pendingWork") in violations
+    assert ("src/package/module.py", "Worker", "temp-field", "pendingWork") in violations
+
+
+def test_wraps_rule_still_reports_an_injected_method(tmp_path: Path) -> None:
+    violations = scan_fixture(
+        tmp_path,
+        "class Base:\n"
+        "    def __init_subclass__(cls, **kwargs):\n"
+        "        def listModels(self):\n"
+        "            return []\n"
+        "        cls.listModels = listModels\n",
+    )
+    assert ("src/package/module.py", "Base", "field-name", "listModels") in violations
+    assert ("src/package/module.py", "Base", "temp-field", "listModels") in violations

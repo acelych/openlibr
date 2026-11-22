@@ -115,6 +115,13 @@ def calls(fixture):
     return [] if not log.exists() else [json.loads(line) for line in log.read_text().splitlines()]
 
 
+def fake_version_tool(tools, name, version):
+    tool = tools / name
+    tool.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n")
+    tool.chmod(0o755)
+    return tool
+
+
 def test_check_only_does_not_initialize_or_change_shell(installation):
     _, home = installation[:2]
     before = (home / ".bashrc").read_bytes()
@@ -125,6 +132,36 @@ def test_check_only_does_not_initialize_or_change_shell(installation):
     assert not (home / ".config").exists()
     assert not (home / ".local").exists()
     assert (home / ".bashrc").read_bytes() == before
+
+
+@pytest.mark.parametrize("version", ["1.19.4", "1.19.5", "1.19.10"])
+def test_check_accepts_opencode_at_or_above_minimum(installation, version):
+    fake_version_tool(installation[3], "opencode", version)
+    result = invoke(installation, "install.sh", "--check")
+    assert result.returncode == 0, result.stderr
+    assert f"opencode: {version}" in result.stdout
+    assert "Agent not ready: opencode" not in result.stdout
+
+
+def test_check_reports_opencode_older_than_minimum(installation):
+    fake_version_tool(installation[3], "opencode", "1.19.3")
+    result = invoke(installation, "install.sh", "--check")
+    assert result.returncode == 0, result.stderr
+    assert "opencode version 1.19.3 is too old (requires >= 1.19.4)" in result.stdout
+
+
+@pytest.mark.parametrize("version", ["1.19.5-beta.1", "development", ""])
+def test_check_reports_unstable_or_invalid_opencode_version(installation, version):
+    fake_version_tool(installation[3], "opencode", version)
+    result = invoke(installation, "install.sh", "--check")
+    assert result.returncode == 0, result.stderr
+    assert f"opencode returned an unrecognized version: '{version}'" in result.stdout
+
+
+def test_check_reports_missing_opencode(installation):
+    result = invoke(installation, "install.sh", "--check")
+    assert result.returncode == 0, result.stderr
+    assert "opencode not found" in result.stdout
 
 
 def test_install_initializes_config_and_new_shell_finds_command(installation):

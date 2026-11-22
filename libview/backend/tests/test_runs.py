@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 
 import pytest
+
+from openlibr.config import Config
 
 from libview.runs import ConfigBinding, RunReader, loadConfig
 from .conftest import makeLog, writeConfig
@@ -464,3 +467,19 @@ def test_run_finished_failed_closing_phases_are_distinct(tmp_path):
         )
         work = reader.events(index, 10, workOnly=True)
         assert work[0]["message"] == expected
+
+
+def test_relative_paths_keep_their_spelling_for_display_and_log_reads(tmp_path):
+    values = Config.defaults()
+    values["paths"].update({
+        "library": "library",
+        "logs": "logs",
+        "state": str(tmp_path / "state.json"),
+    })
+    config = Config(tmp_path / "config.json", values)
+    binding = ConfigBinding(config.configFile, config, None, ("test",))
+
+    assert binding.source()["library"] == "library"
+    assert binding.libraryPath == Path("library")
+    assert binding.resolvedLibraryPath == (Path.cwd() / "library").resolve()
+    assert binding.resolveLogFile("logs/run.log") == Path("logs/run.log")

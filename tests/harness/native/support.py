@@ -4,28 +4,12 @@ import json
 from pathlib import Path
 from threading import Event, Lock, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
 
 from openlibr.agent import Agent
-from openlibr.agent import AgentConfig, AgentConfigBuilder, HarnessConfig
-from openlibr.agent.exec import EnvironmentPolicy
+from openlibr.agent import AgentConfig, AgentConfigBuilder
 from openlibr.agent.harness.native import NativeHarness
-from openlibr.agent.harness.native.tools import NativeTools
 from openlibr.agent.utils import ModelEntry, ModelSpec, ProviderConfig, ProviderEntry
-
-
-def hostPolicy(
-    tmp_path, *, persist_sessions=True, network=True, workspace_access="read-write",
-    read_only_paths=(),
-):
-    return EnvironmentPolicy(
-        mode="host",
-        temp_root=tmp_path / "tmp",
-        artifact_directory=tmp_path / "artifacts",
-        persist_sessions=persist_sessions,
-        network=network,
-        workspace_access=workspace_access,
-        read_only_paths=tuple(read_only_paths),
-    )
 
 
 def nativeProvider(url, api_key="test-key", model="test/model"):
@@ -34,9 +18,33 @@ def nativeProvider(url, api_key="test-key", model="test/model"):
     })
 
 
+def providerDocument(provider):
+    return {
+        name: {
+            "gateway": entry.gateway,
+            "api_key": entry.api_key,
+            "models": [
+                {
+                    key: value
+                    for key, value in (
+                        ("name", model.name),
+                        ("reasoning", model.reasoning),
+                        ("context_window", model.context_window),
+                        ("max_tokens", model.max_tokens),
+                    )
+                    if value is not None
+                }
+                for model in entry.models
+            ],
+        }
+        for name, entry in provider.providers.items()
+    }
+
+
 def nativeBuilder(
-    tmp_path, *, policy=None, workspace=None, environment=None,
-    provider=None, defaults=True,
+    tmp_path, *, workspace=None, environment=None,
+    provider=None, defaults=True, mode="host", paths=(),
+    options=None,
 ):
     work = Path(workspace or tmp_path / "work")
     work.mkdir(parents=True, exist_ok=True)
@@ -50,29 +58,39 @@ def nativeBuilder(
             })
             if defaults else ProviderConfig()
         )
-    builder = AgentConfigBuilder(
-        AgentConfig(HarnessConfig(NativeHarness), provider),
-    )
-    builder.paths.workspace(work)
-    builder.paths.adapter(tmp_path / "adapter")
-    builder.exec.policy(policy or hostPolicy(tmp_path))
+    builder = AgentConfigBuilder()
+    if len(provider):
+        loaded = AgentConfig.createFrom(
+            tmp_path / f"agent-{uuid4().hex}",
+            {"provider_config": providerDocument(provider)},
+            impl=NativeHarness,
+        )
+        builder = AgentConfigBuilder(loaded)
+    builder.env.workspace(work)
+    builder.env.mode(mode)
+    builder.env.paths(tuple(paths))
     builder.harness(NativeHarness)
+    if options:
+        builder.harness.options(options)
     if environment:
-        builder.environment.update(environment)
+        builder.env.env_vals.update(environment)
     return builder
 
 
 def nativeConfig(
-    tmp_path, *, model="test/model", policy=None, workspace=None,
-    environment=None, provider=None, defaults=True,
+    tmp_path, *, model="test/model", workspace=None,
+    environment=None, provider=None, defaults=True, mode="host", paths=(),
+    options=None,
 ):
     builder = nativeBuilder(
         tmp_path,
-        policy=policy,
         workspace=workspace,
         environment=environment,
         provider=provider,
         defaults=defaults,
+        mode=mode,
+        paths=paths,
+        options=options,
     )
     if model is not None:
         builder.model(
@@ -82,28 +100,21 @@ def nativeConfig(
     return builder.build()
 
 
-def applyNativeOptions(
-    harness, *, allowedTools=None, requestTimeout=None,
-):
+def nativeHarness(tmp_path, *, allowedTools=None, requestTimeout=None, **options):
+    harnessOptions = {}
     if allowedTools is not None:
-        tools = tuple(allowedTools)
-        harness._allowed_tools = tools
-        harness._tool_definitions = NativeTools.definitions(tools)
+        harnessOptions["allowedTools"] = list(allowedTools)
     if requestTimeout is not None:
-        harness._request_timeout = float(requestTimeout)
-    return harness
-
-
-def nativeHarness(
-    tmp_path, *, allowedTools=None, requestTimeout=None, **options,
-):
+        harnessOptions["requestTimeout"] = requestTimeout
     builder = nativeBuilder(
         tmp_path,
-        policy=options.pop("policy", None),
         workspace=options.pop("workspace", None),
         environment=options.pop("environment", None),
         provider=options.pop("provider", None),
         defaults=options.pop("defaults", True),
+        mode=options.pop("mode", "host"),
+        paths=options.pop("paths", ()),
+        options={**harnessOptions, **options.pop("options", {})},
     )
     model = options.pop("model", "test/model")
     if model is not None:
@@ -113,39 +124,35 @@ def nativeHarness(
         )
     if options:
         raise TypeError(f"Unexpected native options: {sorted(options)}")
-    harness = NativeHarness(builder.build(), builder.runtime())
-    return applyNativeOptions(
-        harness,
-        allowedTools=allowedTools,
-        requestTimeout=requestTimeout,
-    )
+    return NativeHarness(builder.build())
 
 
 def nativeAgent(
-    tmp_path, *, model="test/model", policy=None, workspace=None,
-    environment=None, provider=None, defaults=True,
-    allowedTools=None, requestTimeout=None,
+    tmp_path, *, model="test/model", workspace=None,
+    environment=None, provider=None, defaults=True, mode="host", paths=(),
+    allowedTools=None, requestTimeout=None, options=None,
 ):
+    merged = dict(options or {})
+    if allowedTools is not None:
+        merged["allowedTools"] = list(allowedTools)
+    if requestTimeout is not None:
+        merged["requestTimeout"] = requestTimeout
     builder = nativeBuilder(
         tmp_path,
-        policy=policy,
         workspace=workspace,
         environment=environment,
         provider=provider,
         defaults=defaults,
+        mode=mode,
+        paths=paths,
+        options=merged,
     )
     if model is not None:
         builder.model(
             model if isinstance(model, ModelSpec)
             else ModelSpec("native", model)
         )
-    agent = Agent(builder)
-    applyNativeOptions(
-        agent._harness,
-        allowedTools=allowedTools,
-        requestTimeout=requestTimeout,
-    )
-    return agent
+    return Agent(builder)
 
 
 def invoke(harness, context, message, **options):

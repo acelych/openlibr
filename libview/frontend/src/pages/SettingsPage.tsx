@@ -78,7 +78,7 @@ function isMissingPath(value: JsonValue | undefined): boolean {
 
 const pathFields = [
   { key: 'library', label: '知识库路径', hint: '保存后监控来源切换到该知识库' },
-  { key: 'workDirectory', label: '工作目录', hint: 'Agent 任务工作区；留空使用默认值' },
+  { key: 'workspace', label: '项目工作区', hint: '应用运行输入；留空由 Agent 分配临时工作区' },
   { key: 'alwaysOn', label: '常驻提示词文件', hint: '留空表示不使用文件' },
   { key: 'temporary', label: '临时目录', hint: '相对路径按配置文件目录解析' },
   { key: 'artifacts', label: '产物目录', hint: '相对路径按配置文件目录解析' },

@@ -12,6 +12,7 @@ Run explicitly with::
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -42,10 +43,7 @@ from support import (  # noqa: E402
 from openlibr.agent import (  # noqa: E402
     Agent,
     AgentConfigBuilder,
-    EnvironmentPolicy,
-    HarnessConfig,
     ModelSpec,
-    PathBinding,
 )
 from openlibr.agent.harness.entry import OpenCodeHarness  # noqa: E402
 
@@ -114,17 +112,17 @@ def _sessionRow(database: Path, sessionId: str):
 
 
 @pytest.fixture
-def liveCredentials() -> Iterator[tuple[dict[str, Path], dict[str, Path]]]:
+def liveCredentials() -> Iterator[tuple[dict[str, Path], dict[str, Path], Path]]:
     resources = preflight()
     with tempfile.TemporaryDirectory(
         prefix="openlibr-live-credentials-",
     ) as directory:
-        staged = stageCredentials(resources, Path(directory))
-        yield resources, staged
+        staged, dataHome = stageCredentials(resources, Path(directory))
+        yield resources, staged, dataHome
 
 
-def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
-    resources, staged = liveCredentials
+def test_agent_opencode_live_project_repair(tmp_path, liveCredentials, monkeypatch):
+    resources, staged, dataHome = liveCredentials
     assertCleanImport(REPO)
     provider, modelId = MODEL.split("/", 1)
     modelId = modelId.split("#", 1)[0]
@@ -139,6 +137,10 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
     initial = _writeProject(project)
     config = _writeConfig(root, MODEL, resources["plugin"])
     database = root / "state" / "opencode.db"
+    database.parent.mkdir(parents=True)
+    home = root / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
 
     initialRun = subprocess.run(
         [sys.executable, "-I", "-m", "pytest", "-q", "--tb=short"],
@@ -154,52 +156,40 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
     )
     initialTree = treeDigest(project)
 
-    policy = EnvironmentPolicy(
-        mode="sandbox",
-        backend_executable="bwrap",
-        temp_root=root / "runs",
-        artifact_directory=root / "artifacts",
-        workspace_access="read-write",
-        read_only_paths=(
-            resources["plugin"],
-            resources["nodeModules"],
-            resources["package"],
-            resources["lock"],
-            *pythonResources(),
-        ),
-        bindings=(
-            PathBinding(
-                staged["auth"],
-                "${HOME}/.local/share/opencode/auth.json",
-                writable=False,
-            ),
-            PathBinding(
-                staged["session"],
-                "${HOME}/.local/share/opencode/session.json",
-                writable=False,
-            ),
-        ),
-        inherit_environment=(
+    readOnlyPaths = (
+        (resources["plugin"], False),
+        (resources["nodeModules"], False),
+        (resources["package"], False),
+        (resources["lock"], False),
+        (config, False),
+        (dataHome, False),
+        *((resource, False) for resource in pythonResources()),
+    )
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key in {
             "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-        ),
-    )
+        }
+    }
+    environment.update({
+        "XDG_DATA_HOME": str(dataHome),
+        "OPENCODE_CONFIG": str(config),
+        "OPENCODE_DB": str(database),
+    })
     builder = (
         AgentConfigBuilder()
-        .paths.workspace(project)
-        .paths.adapter(root / "adapter")
-        .harness(HarnessConfig(OpenCodeHarness, {
-            "database": str(database),
-            "promptMode": "append",
-            "agent": "build",
-            "permissions": "allow",
-        }, config_file=config))
-        .exec.policy(policy)
-        .model(ModelSpec(provider, modelId))
+        .env.workspace(project)
+        .env.mode("sandbox")
+        .env.paths((*readOnlyPaths, (database.parent, True)))
     )
+    builder.env.env_vals.update(environment)
+    builder.harness(OpenCodeHarness)
+    builder.model(ModelSpec(provider, modelId))
     agent = Agent(builder)
     assert agent.model() == ModelSpec(provider, modelId)
-    context = agent.newContext(project)
+    context = agent.newContext()
 
     nonce = f"LIVE-TOKEN-{uuid.uuid4().hex}"
     result1, events1 = runRound(
@@ -244,12 +234,6 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
     assert result2.complete is True
     assertLastAssistant(context.toDocument(), result2.text, "round 2")
     assertPytestToolEvidence(events2, "1 passed", "round 2")
-    artifacts = result2.artifacts
-    assert "database" in artifacts, f"round 2 artifacts={artifacts!r}"
-    databaseArtifact = Path(artifacts["database"])
-    assert databaseArtifact.is_file() and not databaseArtifact.is_symlink(), (
-        f"round 2 database artifact is not a regular file: {databaseArtifact}"
-    )
     assert sha256(project / "test_calc.py") == initial["test_calc.py"], (
         f"round 2 modified test_calc.py; project={project}"
     )
@@ -355,3 +339,5 @@ def test_agent_opencode_live_project_repair(tmp_path, liveCredentials):
         assert not (project / name).exists(), (
             f"OpenLibr artifact {name!r} appeared inside the workspace"
         )
+
+    agent.close()

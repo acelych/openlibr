@@ -12,10 +12,7 @@ import pytest
 import yaml
 
 from openlibr import Config
-from openlibr.agent import (
-    AgentConfig, AgentContext, AgentResult, AgentRuntime,
-    HarnessConfig, PathConfig,
-)
+from openlibr.agent import AgentConfig, AgentContext, AgentResult
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.cli.main import main
 
@@ -27,23 +24,19 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)
+def runFromTemporaryDirectory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
     monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
 
 
 def writeAgentConfig(tmp_path):
-    directory = AgentConfig.adapterDirectory()
-    AgentConfig(HarnessConfig(OpenCodeHarness)).saveTo(directory)
+    directory = Path(os.environ[AgentConfig.ENVIRONMENT])
+    AgentConfig.createFrom(directory, {}, impl=OpenCodeHarness)
     return directory
-
-
-def runtimeForPolicy(policy, workspace=None, environment=None):
-    """Build the AgentRuntime an ExecutionEnvironment needs around a policy."""
-    base = Path(policy.temp_root).parent
-    work = Path(workspace) if workspace is not None else base
-    return AgentRuntime(
-        PathConfig(work, base / "adapter"), environment or {}, policy,
-    )
 
 
 class CliDrivingAgent:
@@ -70,7 +63,7 @@ class CliDrivingAgent:
         self.shared["factualId"] = value
 
     def newContext(self):
-        return AgentContext(f"cli-context-{self.calls}", self.base)
+        return AgentContext(f"cli-context-{self.calls}")
 
     def _begin(self, context, message):
         environment = context.environment()
@@ -140,7 +133,7 @@ class CliDrivingAgent:
 
 def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}})
+    config.update({"paths": {"library": str(tmp_path / "library")}})
     config.save()
     writeAgentConfig(tmp_path)
     return config
@@ -180,16 +173,18 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
     (materialDirectory / "trace.log").write_text("trace", encoding="utf-8")
     paths = [str(materialFile), str(materialDirectory)]
     policies = []
+    modes = []
     agents = []
     shared = {"factualId": None}
 
     def build(builder, *args, **kwargs):
-        policies.append(builder.exec.policy())
+        modes.append(builder.env.mode())
+        policies.append(builder.env.paths())
         created = CliDrivingAgent(tmp_path / "work", shared=shared)
         agents.append(created)
         return created
 
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", build)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", build)
 
     assert main(["--config", str(config.configFile), "add", "raw material", *paths]) == 0
     added = yaml.safe_load(capsys.readouterr().out)
@@ -231,12 +226,12 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
     assert _gitStatus(library) == ""
     assert all((library / name).read_bytes() == content for name, content in before.items())
     assert len(policies) == len(agents)
-    for policy in policies:
-        assert materialFile in policy.read_only_paths
-        assert materialDirectory in policy.read_only_paths
-        assert tmp_path not in policy.read_only_paths
-        assert materialFile not in policy.writable_paths
-        assert materialDirectory not in policy.writable_paths
+    assert set(modes) == {"sandbox"}
+    for entries in policies:
+        declared = dict(entries)
+        assert declared[materialFile] is False
+        assert declared[materialDirectory] is False
+        assert tmp_path not in declared
     for created in agents:
         for startup in created.messages:
             assert str(materialFile) in startup and str(materialDirectory) in startup
@@ -248,9 +243,7 @@ def test_add_then_ask_through_main_and_loopback_cli(tmp_path, monkeypatch, capsy
 @pytest.mark.fake_model
 def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, capsys):
     from openlibr.core import RelationType, Tag, TagAssociation
-    from openlibr.agent import (
-        EnvironmentRequirements, EnvironmentUnavailable, ExecutionEnvironment,
-    )
+    from openlibr.agent import EnvironmentUnavailable, ExecutionEnvironment
     from openlibr.agent import ProcessRunner
     from openlibr.storage.library import KnowledgeLibrary
 
@@ -267,26 +260,22 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
 
     class SandboxCliAgent:
         def newContext(self):
-            return AgentContext("sandbox-cli", captured["work"])
+            return AgentContext("sandbox-cli")
 
         def run(self, context, message):
             environment = context.environment()
-            invocationId = environment["OPENLIBR_INVOCATION_ID"]
-            config = runtimeForPolicy(captured["policy"], workspace=captured["work"])
             try:
-                manager = ExecutionEnvironment(config, EnvironmentRequirements(
-                    workDirectory=captured["work"], executable=sys.executable,
-                ))
+                manager = ExecutionEnvironment(captured["cfg"])
             except EnvironmentUnavailable as error:
                 pytest.skip(str(error))
-            process = ProcessRunner()
+            process = ProcessRunner(manager)
 
-            with manager.open() as scope:
+            with manager:
                 def cli(*args):
                     execution = process.run(
                         [sys.executable, "-m", "openlibr", *args],
-                        cwd=scope.work_directory, environment=scope.environment(environment),
-                        input="", timeout=30, runEnvironment=scope,
+                        environment=environment,
+                        input="", timeout=30,
                     )
                     assert execution.status == "exited" and execution.returncode == 0, (
                         args, execution.error, execution.stderr, execution.stdout,
@@ -311,7 +300,7 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                     f"pathlib.Path({str(ROOT / '.agents')!r}).exists(),"
                     f"pathlib.Path({str(library.root)!r}).exists())"
                 )
-                assert cli_code(process, scope, code) == "False False False"
+                assert cli_code(process, environment, code) == "False False False"
                 answer = {
                     "abstract": "The fact applies under its recorded condition.",
                     "reference": [{"id": "factual-1", "title": "T", "cue": "C"}],
@@ -321,10 +310,13 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
                 assert receipt["状态"] == "当前状态工作完成。"
             return AgentResult("succeeded")
 
-    def cli_code(process, scope, code):
+        def close(self):
+            return None
+
+    def cli_code(process, environment, code):
         execution = process.run(
-            [sys.executable, "-c", code], cwd=scope.work_directory,
-            environment=scope.environment(), input="", timeout=30, runEnvironment=scope,
+            [sys.executable, "-c", code],
+            environment=environment, input="", timeout=30,
         )
         assert execution.status == "exited" and execution.returncode == 0, (
             execution.error, execution.stderr, execution.stdout,
@@ -332,11 +324,11 @@ def test_real_sandbox_cli_completes_ask_over_loopback(tmp_path, monkeypatch, cap
         return execution.stdout.strip()
 
     def fakeCreateAgent(builder, *args, **kwargs):
-        captured["policy"] = builder.exec.policy()
-        captured["work"] = builder.paths.workspace()
+        captured["cfg"] = builder.build()
+        captured["work"] = builder.env.workspace()
         return SandboxCliAgent()
 
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", fakeCreateAgent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", fakeCreateAgent)
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 0
     answer = yaml.safe_load(capsys.readouterr().out)
     assert answer == {
@@ -352,7 +344,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
 ):
     config = configured(tmp_path)
     failing = CliDrivingAgent(tmp_path / "work", failAtFirstCompletion=True)
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: failing)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
     state = json.loads(config.getPath("state").read_text())
@@ -362,7 +354,7 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     assert checkpoint["controller"]["stateEndConfirmed"] is False
 
     retry = CliDrivingAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: retry)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: retry)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
     capsys.readouterr()
     assert retry.calls >= 1
@@ -382,7 +374,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
 ):
     config = configured(tmp_path)
     failing = CliDrivingAgent(tmp_path / "work", failAtFirstCompletion=True)
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: failing)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: failing)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
     capsys.readouterr()
     state = config.getPath("state")
@@ -391,7 +383,7 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
     def must_not_build(*args, **kwargs):
         raise AssertionError("conflicting request must not start an Agent")
 
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", must_not_build)
     assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 1
     assert "unfinished workflow checkpoint" in capsys.readouterr().err
     assert state.read_bytes() == before

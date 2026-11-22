@@ -1,4 +1,6 @@
-"""Agent configuration values, provider documents and runtime separation."""
+"""Agent configuration values, provider documents and environment separation."""
+
+import json
 
 import pytest
 
@@ -6,8 +8,6 @@ from openlibr.agent import (
     AgentConfig,
     AgentConfigBuilder,
     AgentConfigRequestError,
-    AgentRuntime,
-    EnvironmentPolicy,
     Harness,
     HarnessConfig,
     ModelEntry,
@@ -20,6 +20,24 @@ from openlibr.agent.harness.entry import OpenCodeHarness
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def isolatedAdapterHome(tmp_path, monkeypatch):
+    directory = tmp_path / "agent"
+    monkeypatch.setattr(AgentConfig, "DEFAULT_ADAPTER", directory)
+    monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
+    return directory
+
+
+class ConfigHarness(Harness):
+    name = "config-test"
+
+    def listModels(self):
+        return []
+
+    def execute(self) -> None:
+        return None
+
+
 def providerConfig(*, name="vendor", model="model"):
     return ProviderConfig({
         name: ProviderEntry(
@@ -30,13 +48,30 @@ def providerConfig(*, name="vendor", model="model"):
     })
 
 
-def test_document_has_only_provider_config_and_revision():
-    config = AgentConfig(
-        HarnessConfig(OpenCodeHarness), providerConfig(), 3,
+def test_document_has_only_provider_config_and_revision(isolatedAdapterHome):
+    config = AgentConfig.createFrom(
+        isolatedAdapterHome,
+        {
+            "provider_config": {
+                "vendor": {
+                    "gateway": "https://example.test/v1",
+                    "api_key": "secret",
+                    "models": [{
+                        "name": "model",
+                        "reasoning": "high",
+                        "context_window": 128000,
+                        "max_tokens": 8192,
+                    }],
+                },
+            },
+        },
+        impl=OpenCodeHarness,
     )
 
-    document = config.toDocument()
+    target = config.configPath()
 
+    assert target == isolatedAdapterHome / "config.json"
+    document = json.loads(target.read_text(encoding="utf-8"))
     assert set(document) == {"provider_config", "revision"}
     assert document["provider_config"]["vendor"] == {
         "gateway": "https://example.test/v1",
@@ -48,14 +83,30 @@ def test_document_has_only_provider_config_and_revision():
             "max_tokens": 8192,
         }],
     }
-    assert document["revision"] == 3
+    assert document["revision"] == 1
 
 
 def test_document_round_trip_preserves_provider_values():
-    config = AgentConfig(HarnessConfig(OpenCodeHarness), providerConfig())
-    reloaded = AgentConfig.fromDocument(
-        config.toDocument(), impl=OpenCodeHarness,
+    AgentConfig.createFrom(
+        AgentConfig.adapterDirectory(),
+        {
+            "provider_config": {
+                "vendor": {
+                    "gateway": "https://example.test/v1",
+                    "api_key": "secret",
+                    "models": [{
+                        "name": "model",
+                        "reasoning": "high",
+                        "context_window": 128000,
+                        "max_tokens": 8192,
+                    }],
+                },
+            },
+        },
+        impl=OpenCodeHarness,
     )
+
+    reloaded = AgentConfig.loadFrom(impl=OpenCodeHarness)
 
     assert reloaded.harness.impl is OpenCodeHarness
     entry = reloaded.provider_config.require("vendor")
@@ -64,15 +115,19 @@ def test_document_round_trip_preserves_provider_values():
     assert entry.models == (ModelEntry("model", "high", 128000, 8192),)
 
 
-def test_legacy_and_runtime_keys_are_rejected_by_the_document():
-    base = AgentConfig(HarnessConfig(OpenCodeHarness), ProviderConfig()).toDocument()
-    for key in ("harness", "schemaVersion", "paths", "environment", "exec"):
+def test_legacy_and_runtime_keys_are_rejected_by_the_document(isolatedAdapterHome):
+    base = {
+        "provider_config": {},
+        "revision": 0,
+    }
+    for key in ("harness", "schemaVersion", "paths", "environment", "exec", "env"):
         document = dict(base)
         document[key] = {}
+        path = isolatedAdapterHome / f"{key}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document), encoding="utf-8")
         with pytest.raises(ValueError, match="Unknown configuration keys"):
-            AgentConfig.fromDocument(
-                document, impl=OpenCodeHarness,
-            )
+            AgentConfig.load(path, impl=OpenCodeHarness)
 
 
 def test_provider_and_model_validation():
@@ -99,23 +154,41 @@ def test_provider_map_key_is_the_provider_name():
     assert config.get("cannbot").gateway == "https://example.test/v1"
 
 
-def test_builder_loads_provider_configuration_from_the_agent_directory(tmp_path):
-    directory = tmp_path / "agent"
-    AgentConfig(
-        HarnessConfig(OpenCodeHarness), providerConfig(), 4,
-    ).saveTo(directory)
-    builder = AgentConfigBuilder().harness(OpenCodeHarness)
-    builder.paths.adapter(directory)
+def test_builder_loads_provider_configuration_from_the_agent_directory():
+    AgentConfig.createFrom(
+        AgentConfig.adapterDirectory(),
+        {
+            "provider_config": {
+                "vendor": {
+                    "gateway": "https://example.test/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "model"}],
+                },
+            },
+        },
+        impl=OpenCodeHarness,
+    )
 
-    built = builder.build()
+    built = AgentConfig.loadFrom(impl=OpenCodeHarness).toBuilder().build()
 
     assert built.provider_config.require("vendor").api_key == "secret"
     assert built.revision == 0
+    assert built.adapter_home == AgentConfig.adapterDirectory()
 
 
 def test_builder_copies_an_explicit_provider_configuration():
-    source = AgentConfig(
-        HarnessConfig(OpenCodeHarness), providerConfig(), 2,
+    source = AgentConfig.createFrom(
+        AgentConfig.adapterDirectory(),
+        {
+            "provider_config": {
+                "vendor": {
+                    "gateway": "https://example.test/v1",
+                    "api_key": "secret",
+                    "models": [{"name": "model"}],
+                },
+            },
+        },
+        impl=OpenCodeHarness,
     )
 
     copied = AgentConfigBuilder(source)
@@ -123,41 +196,107 @@ def test_builder_copies_an_explicit_provider_configuration():
     assert copied.build().provider_config == source.provider_config
 
 
-def test_runtime_values_are_not_part_of_agent_config(tmp_path):
+def test_environment_is_owned_by_agent_config_but_not_persisted(
+    isolatedAdapterHome, tmp_path,
+):
     builder = AgentConfigBuilder().harness(OpenCodeHarness)
-    builder.paths.workspace(tmp_path / "work")
-    builder.paths.adapter(tmp_path / "adapter")
-    builder.environment.set("KEY", "value")
-    builder.exec.policy(EnvironmentPolicy(mode="sandbox"))
+    builder.env.workspace(tmp_path / "work")
+    builder.env.paths(((tmp_path / "extra", True),))
+    builder.env.mode("sandbox")
+    builder.env.env_vals.set("KEY", "value")
 
     config = builder.build()
-    runtime = builder.runtime()
 
-    assert isinstance(runtime, AgentRuntime)
-    assert runtime.paths.workspace == (tmp_path / "work").resolve()
-    assert runtime.environment == {"KEY": "value"}
-    assert runtime.exec.mode == "sandbox"
+    assert config.env.requested_workspace == tmp_path / "work"
+    assert config.env.paths == ((tmp_path / "extra", True),)
+    assert config.env.env_vals == {"KEY": "value"}
+    assert config.env.mode == "sandbox"
     assert not hasattr(config, "paths")
-    assert not hasattr(config, "environment")
     assert not hasattr(config, "exec")
-    assert "paths" not in config.toDocument()
+    target = config.saveTo(expectedRevision=None)
+    document = json.loads(target.read_text(encoding="utf-8"))
+    assert set(document) == {"provider_config", "revision"}
 
 
-def test_harness_config_only_keeps_impl():
-    group = HarnessConfig(OpenCodeHarness)
+def test_environment_defaults_to_an_allocated_workspace_and_closes(tmp_path):
+    config = AgentConfigBuilder().harness(ConfigHarness).build()
+
+    assert config.env.requested_workspace is None
+    workspace = config.env.workspace
+    assert workspace.is_dir()
+    assert config.env.owns_workspace is True
+
+    config._releaseResources()
+    config._releaseResources()
+
+    assert not workspace.exists()
+    assert not hasattr(config, "close")
+
+
+def test_builder_seeds_explicit_workspace_and_keeps_auto_unspecified():
+    explicit = AgentConfigBuilder().harness(ConfigHarness)
+    explicit.env.workspace("/project")
+    assert explicit.build().env.requested_workspace == explicit.env.workspace()
+
+    automatic = AgentConfigBuilder().harness(ConfigHarness).build()
+    seeded = automatic.toBuilder()
+    assert seeded.env.workspace() is None
+    assert seeded.build().env.requested_workspace is None
+
+
+def test_harness_config_keeps_impl_and_free_json_options():
+    group = HarnessConfig(
+        OpenCodeHarness,
+        {"requestTimeout": 5, "allowedTools": ["bash"], "nested": {"on": True}},
+    )
 
     assert group.impl is OpenCodeHarness
-    for name in (
-        "provider", "executable", "config_file", "environment", "options",
-    ):
+    assert group.options["requestTimeout"] == 5
+    assert group.options["allowedTools"] == ("bash",)
+    assert group.options["nested"]["on"] is True
+    for name in ("provider", "executable", "config_file", "environment"):
         assert not hasattr(group, name)
 
 
-def test_document_rejects_duplicate_json_keys(tmp_path):
-    path = tmp_path / "config.json"
+def test_harness_options_reject_non_json_values():
+    for value in (
+        {"requestTimeout": object()},
+        {"requestTimeout": float("nan")},
+        {1: "value"},
+        [],
+    ):
+        with pytest.raises(ValueError):
+            HarnessConfig(ConfigHarness, value)
+
+
+class OptionsHarness(ConfigHarness):
+    name = "options-test"
+
+    @classmethod
+    def _validateOptions(cls, options):
+        unknown = set(options) - {"requestTimeout"}
+        if unknown:
+            raise ValueError(f"Unsupported options: {sorted(unknown)}")
+
+
+def test_builder_options_read_write_and_freeze_at_build():
+    builder = AgentConfigBuilder().harness(OptionsHarness)
+    builder.harness.options({"requestTimeout": 5})
+
+    config = builder.build()
+
+    assert builder.harness.options() == {"requestTimeout": 5}
+    assert config.harness.options["requestTimeout"] == 5
+    builder.harness.options({"requestTimeout": 9})
+    assert config.harness.options["requestTimeout"] == 5
+    assert builder.build().harness.options["requestTimeout"] == 9
+
+
+def test_document_rejects_duplicate_json_keys(isolatedAdapterHome):
+    path = isolatedAdapterHome / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        '{"harness":{"impl":"opencode"},'
-        '"provider_config":{"vendor":{"gateway":"https://example.test/v1",'
+        '{"provider_config":{"vendor":{"gateway":"https://example.test/v1",'
         '"api_key":"one"},"vendor":{"gateway":"https://example.test/v1",'
         '"api_key":"two"}},"revision":0}',
         encoding="utf-8",
@@ -177,7 +316,7 @@ def test_provider_configuration_is_not_mutated_through_the_snapshot():
 
 
 def test_with_sections_updates_provider_configuration_only():
-    config = AgentConfig(HarnessConfig(OpenCodeHarness), ProviderConfig())
+    config = AgentConfigBuilder().harness(OpenCodeHarness).build()
 
     candidate = config.withSections({
         "provider_config": {
@@ -194,6 +333,22 @@ def test_with_sections_updates_provider_configuration_only():
     )
     with pytest.raises(AgentConfigRequestError, match="Unsupported"):
         config.withSections({"paths": {"workspace": "/tmp"}})
+
+
+def test_validate_only_checks_and_build_returns_the_checked_config():
+    calls = []
+
+    class ValidatingBuilder(AgentConfigBuilder):
+        def validate(self, config=None):
+            super().validate(config)
+            calls.append(config)
+
+    builder = ValidatingBuilder().harness(ConfigHarness)
+    assert builder.validate() is None
+    built = builder.build()
+
+    assert len(calls) == 2
+    assert calls[-1] is built
 
 
 class PrepareEchoHarness(Harness):
@@ -231,13 +386,13 @@ def test_prepare_copies_values_without_reconstructing_a_builder_subclass():
         def __init__(self, *, environment):
             super().__init__()
             self.harness(PrepareEchoHarness)
-            self.environment.set("SETUP", environment)
+            self.env.env_vals.set("SETUP", environment)
 
     builder = CustomBuilder(environment="keep this setup")
     prepared = Harness.prepare(builder)
     assert prepared.harness.impl is PrepareEchoHarness
     assert builder.build().harness.impl is PrepareEchoHarness
-    assert builder.environment() == {"SETUP": "keep this setup"}
+    assert builder.env.env_vals() == {"SETUP": "keep this setup"}
 
 
 def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
@@ -246,14 +401,11 @@ def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
     workspace.mkdir()
     builder = (
         AgentConfig.builder()
-        .paths.workspace(workspace)
-        .paths.adapter(tmp_path / "adapter")
-        .exec.mode("host")
-        .exec.temp_root(tmp_path / "runs")
-        .exec.artifact_directory(tmp_path / "artifacts")
+        .env.workspace(workspace)
+        .env.mode("host")
         .harness(PrepareHarness)
     )
-    builder.environment.update({"ROOT": "1"})
+    builder.env.env_vals.update({"ROOT": "1"})
     settings = {"setting": True}
 
     config = Harness.prepare(
@@ -272,4 +424,73 @@ def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
             settings,
         ),
     ]
-    assert builder.environment() == {"ROOT": "1"}
+    assert builder.env.env_vals() == {"ROOT": "1"}
+
+
+def test_harness_call_with_a_whole_config_copies_options():
+    config = HarnessConfig(OptionsHarness, {"requestTimeout": 5})
+
+    built = AgentConfigBuilder().harness(config).build()
+
+    assert built.harness.impl is OptionsHarness
+    assert built.harness.options["requestTimeout"] == 5
+
+    source = AgentConfigBuilder().harness(OptionsHarness)
+    source.harness.options({"requestTimeout": 7})
+    copied = AgentConfigBuilder().harness(source).build()
+    assert copied.harness.options["requestTimeout"] == 7
+
+
+def test_options_signature_is_read_write_only():
+    builder = AgentConfigBuilder().harness(OptionsHarness)
+    builder.harness.options({"requestTimeout": 5})
+
+    assert builder.harness.options() == {"requestTimeout": 5}
+    builder.harness.options({"requestTimeout": 6})
+    assert builder.harness.options() == {"requestTimeout": 6}
+
+
+def test_environment_release_surfaces_failure_and_keeps_ownership(monkeypatch):
+    from openlibr.agent.utils import config as configModule
+    from openlibr.agent import EnvConfig
+
+    env = EnvConfig()
+    workspace = env.workspace
+
+    def refuse(path):
+        raise OSError("cannot remove workspace")
+
+    monkeypatch.setattr(configModule.shutil, "rmtree", refuse)
+    with pytest.raises(OSError, match="cannot remove workspace"):
+        env._releaseResources()
+    assert env.owns_workspace is True
+
+    monkeypatch.undo()
+    env._releaseResources()
+    assert not workspace.exists()
+
+
+def test_env_copy_copies_static_expectations_not_the_live_workspace(tmp_path):
+    import copy
+    from openlibr.agent import EnvConfig
+
+    source = EnvConfig(env_vals={"A": "1"})
+    liveWorkspace = source.workspace
+
+    shallow = copy.copy(source)
+    deep = copy.deepcopy(source)
+
+    assert shallow.env_vals == {"A": "1"}
+    assert deep.env_vals == {"A": "1"}
+    assert shallow.owns_workspace is False
+    assert deep.owns_workspace is False
+    assert shallow.requested_workspace is None
+    assert deep.requested_workspace is None
+
+    shallowWorkspace = shallow.workspace
+    assert shallowWorkspace != liveWorkspace
+    shallow._releaseResources()
+    assert not shallowWorkspace.exists()
+    assert liveWorkspace.exists()
+    source._releaseResources()
+    assert not liveWorkspace.exists()

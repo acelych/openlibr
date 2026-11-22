@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import assertCleanImport, preflight  # noqa: E402
 
-from openlibr.agent import Agent, AgentConfigBuilder, Harness  # noqa: E402
+from openlibr.agent import Agent, AgentConfigBuilder  # noqa: E402
 from openlibr.agent.harness.entry import OpenCodeHarness  # noqa: E402
 
 
@@ -36,15 +36,16 @@ def test_agent_opencode_zero_config(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
 
-    builder = AgentConfigBuilder().paths.workspace(project)
+    builder = AgentConfigBuilder().env.workspace(project)
     builder.harness(OpenCodeHarness)
-    prepared = Harness.prepare(builder)
-    agent = Agent(prepared.toBuilder())
-    context = agent.newContext(project)
+    agent = Agent(builder)
+    try:
+        context = agent.newContext()
+        result = agent.run(context, "Reply with exactly PONG and nothing else.")
 
-    result = agent.run(context, "Reply with exactly PONG and nothing else.")
-
-    assert result.status == "succeeded", result.error
-    assert "PONG" in result.text
-    assert context.productSessionID is not None
-    assert context.productSessionID.startswith("ses_")
+        assert result.status == "succeeded", result.error
+        assert "PONG" in result.text
+        assert context.productSessionID is not None
+        assert context.productSessionID.startswith("ses_")
+    finally:
+        agent.close()

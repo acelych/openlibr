@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from openlibr.agent import AgentConfig, Harness
+from openlibr.agent import AgentConfig
 
 from ..monitor import ApiError
 from .binding import ConfigurationState
@@ -66,18 +66,14 @@ class ChecksService:
 class AgentChecksService:
     """Assemble the Agent-owned static checks without starting an Agent."""
 
-    def __init__(
-        self, agent: "AgentSettingsService",
-        versions: VersionProbe | None = None,
-    ) -> None:
+    def __init__(self, agent: "AgentSettingsService") -> None:
         self._agent = agent
-        self._versions = versions if versions is not None else VersionProbe()
 
     def view(self) -> dict:
         checks: list[Check] = []
         agentConfig = None
         try:
-            agentConfig = self._agent.load()
+            agentConfig = self._agent.load(validate=False)
         except ApiError as error:
             if error.status_code == 404:
                 checks.append(Check(
@@ -92,58 +88,53 @@ class AgentChecksService:
                     f"{MessageSanitizer.sanitize(error)}",
                 ))
         else:
-            checks.extend(self._agentChecks(agentConfig))
-        checks.append(self._modelCacheCheck())
+            validated, agentChecks = self._agentChecks(agentConfig)
+            checks.extend(agentChecks)
+            agentConfig = validated
+        checks.append(self._modelCacheCheck(agentConfig))
         return {"checks": [check.asDict() for check in checks]}
 
-    def _agentChecks(self, config: AgentConfig) -> list[Check]:
+    def _agentChecks(
+        self, config: AgentConfig,
+    ) -> tuple[AgentConfig | None, list[Check]]:
         group = config.harness
         if group is None or group.impl is None:
-            return [Check(
+            return None, [Check(
                 "agent.harness", "missing",
                 "The Agent configuration does not select a harness",
             )]
         name = group.impl.name
         label = f"agent.{name}"
         try:
-            Harness.validate(config)
+            config = self._agent.withEnvironment(config)
         except Exception as error:
-            return [Check(
+            return None, [Check(
                 label, "unavailable",
                 f"Invalid Agent settings: {MessageSanitizer.sanitize(error)}",
             )]
         checks: list[Check] = []
         try:
-            self._agent.protectedPaths(config)
-        except Exception as error:
-            checks.append(Check(
-                f"{label}.protectedPaths", "unavailable",
-                "Agent protected paths failed: "
-                f"{MessageSanitizer.sanitize(error)}",
-            ))
-            return checks
-        try:
-            prerequisites = group.impl.prerequisitePaths(group)
+            prerequisites = group.impl.prerequisitePaths(config)
         except Exception as error:
             checks.append(Check(
                 label, "unavailable", MessageSanitizer.sanitize(error),
             ))
-            return checks
+            return config, checks
         for resource, path in prerequisites:
             if not path.is_file():
                 checks.append(Check(
                     label, "unavailable",
                     f"The {resource} resource is missing",
                 ))
-                return checks
+                return config, checks
         checks.append(Check(
             label, "ready",
             f"{name} settings and installed resources are valid; "
             "no model request was made",
         ))
-        return checks
+        return config, checks
 
-    def _modelCacheCheck(self) -> Check:
+    def _modelCacheCheck(self, config: AgentConfig | None) -> Check:
         try:
             snapshot = self._agent.cachedModels()
         except Exception as error:
@@ -157,11 +148,11 @@ class AgentChecksService:
                 "agent.models", "missing",
                 "The Agent model cache has not been discovered yet",
             )
-        if snapshot.stale:
-            return Check(
-                "agent.models", "unavailable",
-                "The Agent model cache is stale; refresh it before selecting a model",
-            )
+        problem = self._agent.modelCacheProblem(
+            snapshot, config, requireSelectedModel=True,
+        )
+        if problem is not None:
+            return Check("agent.models", "unavailable", problem)
         return Check(
             "agent.models", "ready",
             f"{len(snapshot.specs)} cached model(s), discovered "

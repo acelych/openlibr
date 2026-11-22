@@ -853,7 +853,7 @@ class PromptDrivingAgent:
         self.shared["factualId"] = value
 
     def newContext(self):
-        return AgentContext("context", self.base)
+        return AgentContext("context")
 
     def run(self, context, message):
         environment = context.environment()

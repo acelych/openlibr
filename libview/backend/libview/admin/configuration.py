@@ -186,13 +186,11 @@ class ConfigurationEditor:
                 422, f"Invalid model: {MessageSanitizer.sanitize(error)}",
             ) from None
         try:
-            snapshot = self._agent.requireFreshModels()
+            snapshot = self._agent.requireFreshModels(config)
         except ApiError as error:
             raise ApiError(
                 422,
-                "Invalid model: the Agent model cache is missing or stale; "
-                "refresh it in the Agent configuration area and select a "
-                f"discovered model ({MessageSanitizer.sanitize(error.message)})",
+                f"Invalid model: {error.message}",
             ) from None
         except (FileNotFoundError, ValueError) as error:
             raise ApiError(
@@ -208,13 +206,6 @@ class ConfigurationEditor:
                 f"{MessageSanitizer.sanitize(error)}",
             ) from None
         harness = group.impl.name
-        if snapshot.harness is not None and snapshot.harness != harness:
-            raise ApiError(
-                422,
-                "Invalid model: the Agent model cache was discovered for "
-                f"{snapshot.harness!r}, not {harness!r}; refresh it in the "
-                "Agent configuration area",
-            )
         matches = [
             entry for entry in snapshot.specs
             if entry.provider == model.provider and entry.name == model.name

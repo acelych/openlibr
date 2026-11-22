@@ -15,21 +15,14 @@ export interface AdminDiffEntry {
 const fieldLabels: Record<string, string> = {
   model: '默认 model',
   'paths.library': '知识库路径',
-  'paths.workDirectory': '工作目录',
   'paths.alwaysOn': '常驻提示词文件',
   'paths.temporary': '临时目录',
   'paths.artifacts': '产物目录',
   'paths.logs': '日志目录',
   'paths.state': '状态文件',
-  'paths.workspace': 'Agent 工作区',
+  'paths.workspace': '项目工作区',
   'logging.level': '日志等级',
   'harness.impl': 'Harness 实现',
-  'exec.mode': '执行模式',
-  'exec.backend_executable': '沙箱后端程序',
-  'exec.workspace_access': '工作区访问权限',
-  'exec.network': '允许沙箱网络访问',
-  'exec.persist_sessions': '保留会话数据',
-  'exec.retain_on_failure': '失败时保留环境',
 };
 
 function pathSegments(path: AdminPath): readonly string[] {
@@ -187,12 +180,6 @@ export function flattenDiff(
     }
   }
   return entries;
-}
-
-export function isEnvironmentField(path: AdminPath): boolean {
-  const segments = pathSegments(path);
-  return segments[0] === 'environment'
-    || (segments[0] === 'harness' && segments[1] === 'environment');
 }
 
 export function isRedactedField(

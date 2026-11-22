@@ -7,18 +7,27 @@ import os
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from openlibr.config import Config
 from openlibr.logging import RunLog
 from openlibr.storage.library import KnowledgeLibrary
 
 
+@pytest.fixture(autouse=True)
+def isolatedWorkingDirectory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
 def writeConfig(tmp_path: Path, library: Path, *, state: str = "state.json", logs: str = "logs") -> Config:
     path = tmp_path / "config.json"
     values = Config.defaults()
+    statePath = Path(state)
+    logsPath = Path(logs)
     values["paths"].update({
         "library": str(library),
-        "state": state,
-        "logs": logs,
+        "state": str(statePath if statePath.is_absolute() else tmp_path / statePath),
+        "logs": str(logsPath if logsPath.is_absolute() else tmp_path / logsPath),
     })
     config = Config(path, values)
     config.save()
@@ -70,10 +79,16 @@ def makeCheckpoint(
     tmp_path: Path, config: Config, knowledge: dict[str, str], base: dict[str, str] | None,
     *, pending=None, schemaVersion: int = 1, libraryRoot: str | None = None,
 ) -> dict:
+    if libraryRoot is None:
+        configuredLibrary = config.getPath("library")
+        libraryRoot = (
+            None if configuredLibrary is None
+            else str(Path(configuredLibrary).expanduser().resolve())
+        )
     checkpoint = {
         "schemaVersion": schemaVersion,
         "key": "libview-test",
-        "libraryRoot": str(config.getPath("library")) if libraryRoot is None else libraryRoot,
+        "libraryRoot": libraryRoot,
         "request": {"operation": "add", "text": None, "materials": [], "mergeIds": [], "question": None},
         "materialManifest": [],
         "baseVersion": None,

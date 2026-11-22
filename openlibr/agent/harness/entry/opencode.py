@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+import re
+import shutil
+import subprocess
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
 from ..base import Harness
-from ...exec.environment import EnvironmentRequirements
-from ...utils.config import ModelSpec
+from ...utils.config import AgentConfig, ModelSpec
 
 if TYPE_CHECKING:
     from ...utils.configbuilder import AgentConfigBuilder
@@ -26,19 +29,160 @@ class OpenCodeHarness(Harness):
     contextStages = ("beforeRequest",)
     features = (
         "alwaysOn", "sessionResume", "nativeTools", "cancellation",
-        "streaming", "scopedEnvironment",
+        "streaming", "scopedEnvironment", "loopback",
     )
+    _OPTION_KEYS = frozenset({"agent", "promptMode", "permissions"})
+    _PERMISSION_VALUES = frozenset({"allow", "deny", "ask"})
+    _PROMPT_MODES = frozenset({"append", "replace"})
+    _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+    _VERSION_TIMEOUT = 10.0
+    _STATIC_VERSION_TIMEOUT = 5.0
+
+    @classmethod
+    def _validateOptions(cls, options: object) -> None:
+        if options is None:
+            return
+        if not isinstance(options, Mapping):
+            raise ValueError("OpenCode harness options must be a JSON object")
+        unknown = sorted(set(options) - cls._OPTION_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Unsupported OpenCode harness options: {unknown}"
+            )
+        if "agent" in options:
+            agent = options["agent"]
+            if not isinstance(agent, str) or not agent.strip():
+                raise ValueError(
+                    "OpenCode agent must be a nonempty native agent name"
+                )
+        if "promptMode" in options:
+            mode = options["promptMode"]
+            if not isinstance(mode, str) or mode not in cls._PROMPT_MODES:
+                raise ValueError(
+                    "OpenCode promptMode must be append or replace"
+                )
+        if "permissions" in options:
+            cls._validatePermissions(options["permissions"])
+
+    @classmethod
+    def _validatePermissions(cls, value: object, *, path: str = "permissions") -> None:
+        if isinstance(value, str):
+            if value not in cls._PERMISSION_VALUES:
+                raise ValueError(
+                    f"OpenCode {path} must be allow, deny or ask"
+                )
+            return
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                if not isinstance(key, str) or not key:
+                    raise ValueError(
+                        f"OpenCode {path} keys must be nonempty strings"
+                    )
+                cls._validatePermissions(item, path=f"{path}.{key}")
+            return
+        raise ValueError(
+            f"OpenCode {path} must be allow, deny, ask or a native object"
+        )
+
+    @staticmethod
+    def _plain(value: object) -> object:
+        if isinstance(value, Mapping):
+            return {key: OpenCodeHarness._plain(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [OpenCodeHarness._plain(item) for item in value]
+        return value
+
+    def _configuredEnvironment(self) -> dict[str, str]:
+        """Return the configured values used for native configuration reads."""
+        values = {} if self._cfg.env.mode == "sandbox" else dict(os.environ)
+        values.update(self._cfg.env.env_vals)
+        return values
+
     @classmethod
     def _validateFixedConfig(cls, cfg) -> None:
         providers = cfg.provider_config.providers
         model = cfg.model()
-        if model is None or not providers:
-            return
-        if model.provider not in providers:
+        if model is not None and providers and model.provider not in providers:
             raise ValueError(
                 "Configured provider does not match the model provider: "
                 f"expected one of {sorted(providers)}, found {model.provider}"
             )
+        cls._validateInstalledVersion(cfg)
+
+    @classmethod
+    def _versionNumber(cls, value: str) -> tuple[int, int, int] | None:
+        match = cls._VERSION.fullmatch(value.strip())
+        if match is None:
+            return None
+        return tuple(int(part) for part in match.groups())
+
+    @classmethod
+    def _requireSupportedVersion(cls, output: str) -> None:
+        detected = cls._versionNumber(output)
+        if detected is None:
+            raise ValueError(
+                "The OpenCode CLI version could not be determined as a "
+                "stable numeric version"
+            )
+        minimum = cls._versionNumber(cls.supportedVersion or "")
+        if minimum is None:
+            raise ValueError(
+                "The OpenCode supported version is not a numeric version"
+            )
+        if detected < minimum:
+            found = ".".join(str(part) for part in detected)
+            raise ValueError(
+                f"Only OpenCode {cls.supportedVersion} or newer is supported; "
+                f"detected {found}"
+            )
+
+    @classmethod
+    def _resolveCli(cls, cfg: AgentConfig) -> Path | None:
+        configured = cfg.env.env_vals.get("PATH")
+        found = (
+            shutil.which("opencode", path=configured)
+            if configured is not None else shutil.which("opencode")
+        )
+        return None if found is None else Path(found)
+
+    @classmethod
+    def _validateInstalledVersion(cls, cfg: AgentConfig) -> None:
+        if cfg.env.mode != "host":
+            # Host-side probing must not stand in for the sandboxed product.
+            # Discovery and execution verify the CLI inside their exec scope.
+            return
+        executable = cls._resolveCli(cfg)
+        if executable is None:
+            # A missing CLI is reported by prerequisitePaths at the static
+            # management boundary and fails the run-time version probe.
+            return
+        environment = dict(os.environ)
+        environment.update(cfg.env.env_vals)
+        try:
+            process = subprocess.run(
+                [str(executable), "--version"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=cls._STATIC_VERSION_TIMEOUT,
+                env=environment,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(
+                "OpenCode version probe timed out after 5 seconds"
+            ) from error
+        except OSError as error:
+            raise ValueError(
+                "OpenCode version probe failed: "
+                f"{type(error).__name__}"
+            ) from error
+        if process.returncode != 0:
+            raise ValueError(
+                "OpenCode version probe exited with status "
+                f"{process.returncode}"
+            )
+        cls._requireSupportedVersion(process.stdout or process.stderr)
 
     @classmethod
     def parseModel(cls, value: object) -> ModelSpec:
@@ -51,58 +195,29 @@ class OpenCodeHarness(Harness):
         return None
 
     @classmethod
-    def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
-        paths: list[Path] = []
-        values = dict(os.environ if environment is None else environment)
-        configFile = values.get("OPENCODE_CONFIG")
-        if configFile:
-            paths.append(Path(configFile).expanduser().resolve())
-        configHome = Path(
-            values.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        ).expanduser().resolve()
-        dataHome = Path(
-            values.get("XDG_DATA_HOME")
-            or Path.home() / ".local" / "share"
-        ).expanduser().resolve()
-        for base in (configHome, dataHome):
-            root = base / "opencode"
-            paths.extend((root, root / "auth.json"))
-        unique: list[Path] = []
-        for path in paths:
-            if path not in unique:
-                unique.append(path)
-        return tuple(unique)
+    def prerequisitePaths(
+        cls, cfg: AgentConfig,
+    ) -> tuple[tuple[str, Path], ...]:
+        executable = cls._resolveCli(cfg)
+        return ((
+            "CLI executable",
+            executable if executable is not None else Path("opencode"),
+        ),)
 
-    def __init__(self, config, runtime) -> None:
-        values = runtime.environment
-        configFile = values.get("OPENCODE_CONFIG")
+    def __init__(self, config) -> None:
+        configFile = config.env.env_vals.get("OPENCODE_CONFIG")
         self._config_file = (
             None if not configFile
             else Path(configFile).expanduser().resolve()
         )
-        self._executable = "opencode"
-        self._permissions = None
-        self._agent = "build"
-        self._prompt_mode = "append"
-        super().__init__(config, runtime)
-
-    def requirements(self) -> EnvironmentRequirements:
-        values = self._environment()
-        state: dict[str, Path] = {}
-        database = values.get("OPENCODE_DB")
-        if database and database != ":memory:":
-            state["database"] = Path(database).expanduser().resolve()
-        return EnvironmentRequirements(
-            workDirectory=self._runtime.paths.workspace,
-            executable="opencode",
-            readOnlyPaths=(self._config_file,) if self._config_file is not None else (),
-            statePaths=state,
-            environment=values,
-        )
+        options = dict(config.harness.options or {})
+        self._agent = options.get("agent", "build")
+        self._prompt_mode = options.get("promptMode", "append")
+        self._permissions = self._plain(options.get("permissions"))
+        super().__init__(config)
 
     def listModels(self) -> list[ModelSpec]:
-        with self.modelEnvironment() as scope:
-            return self._listModels(scope)
+        return self._listModels()
 
     def _applyProviderConfig(
         self, overlay: dict, environment: dict, model: ModelSpec | None,
@@ -111,9 +226,11 @@ class OpenCodeHarness(Harness):
         if not providers:
             return
         if model is None:
-            raise ValueError(
-                "OpenCode provider configuration requires a model with provider/name"
-            )
+            # Discovery without a selected default still exposes every
+            # configured provider so the cache can offer their models.
+            for provider, entry in providers.items():
+                self._applyProviderEntry(overlay, provider, entry)
+            return
         provider = model.provider
         entry = self._cfg.provider_config.get(provider)
         if entry is None:
@@ -121,6 +238,10 @@ class OpenCodeHarness(Harness):
                 "Configured provider does not match the model provider: "
                 f"expected one of {sorted(providers)}, found {provider}"
             )
+        self._applyProviderEntry(overlay, provider, entry)
+
+    @staticmethod
+    def _applyProviderEntry(overlay: dict, provider: str, entry) -> None:
         configured = overlay.get("provider")
         if configured is None:
             configured = {}
@@ -146,29 +267,62 @@ class OpenCodeHarness(Harness):
         providerOptions["baseURL"] = entry.gateway
         providerOptions["apiKey"] = entry.api_key
 
-    def _listModels(self, scope) -> list[ModelSpec]:
-        environment = scope.environment(self._environment())
-        environment["PWD"] = str(scope.work_directory)
-        if self._config_file is not None:
-            environment["OPENCODE_CONFIG"] = str(self._config_file)
+    def _runVersionProbe(self, environment, *, cancellation=None):
+        return self.runner.run(
+            ["opencode", "--version"],
+            environment=environment,
+            input="",
+            timeout=self._VERSION_TIMEOUT,
+            cancellation=cancellation,
+        )
+
+    @classmethod
+    def _requireVersionProbe(cls, process) -> None:
+        if process.status == "timed_out":
+            raise RuntimeError(
+                "OpenCode version probe timed out after "
+                f"{int(cls._VERSION_TIMEOUT)} seconds"
+            )
+        if process.status == "failed":
+            raise RuntimeError(
+                process.error or "OpenCode version probe failed"
+            )
+        if process.status != "exited":
+            raise RuntimeError(
+                "OpenCode version probe ended with status: "
+                f"{process.status}"
+            )
+        if process.returncode != 0:
+            raise RuntimeError(
+                "OpenCode version probe exited with code "
+                f"{process.returncode}"
+            )
+        try:
+            cls._requireSupportedVersion(process.stdout or process.stderr)
+        except ValueError as error:
+            raise RuntimeError(str(error)) from error
+
+    def _listModels(self) -> list[ModelSpec]:
+        configured = self._configuredEnvironment()
         model = self._cfg.model()
-        if self._cfg.provider_config.providers and model is not None:
+        overrides: dict[str, str] = {}
+        if self._cfg.provider_config.providers:
             overlay = json.loads(
-                environment.get("OPENCODE_CONFIG_CONTENT") or "{}"
+                configured.get("OPENCODE_CONFIG_CONTENT") or "{}"
             )
             if not isinstance(overlay, dict):
                 raise ValueError(
                     "OPENCODE_CONFIG_CONTENT must be a native config object"
                 )
-            self._applyProviderConfig(overlay, environment, model)
-            environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
+            self._applyProviderConfig(overlay, configured, model)
+            overrides["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
+        version = self._runVersionProbe(overrides or None)
+        self._requireVersionProbe(version)
         process = self.runner.run(
-            [self._executable, "models"],
-            cwd=scope.work_directory,
-            environment=environment,
+            ["opencode", "models"],
+            environment=overrides or None,
             input="",
             timeout=10,
-            runEnvironment=scope,
         )
         if process.status == "timed_out":
             raise RuntimeError(
@@ -216,15 +370,14 @@ class OpenCodeHarness(Harness):
 
     def execute(self) -> None:
         context = self.context
-        scope = self.runEnvironment
-        workspace = self._runtime.paths.workspace
+        workspace = self._cfg.env.workspace
         model = self._cfg.model()
         if self._cfg.provider_config.providers and model is None:
             raise ValueError(
                 "OpenCode provider configuration requires a model with provider/name"
             )
         if (
-            self._runtime.exec.mode == "sandbox" and model is None
+            self._cfg.env.mode == "sandbox" and model is None
             and self._config_file is None
         ):
             raise ValueError(
@@ -234,15 +387,10 @@ class OpenCodeHarness(Harness):
         modelId = (
             None if model is None else f"{model.provider}/{model.name}"
         )
-        database = scope.statePath("database")
-        environment = scope.environment(
-            self._environment(), self.runInputs,
-        )
-        environment["PWD"] = str(workspace)
-        if self._config_file is not None:
-            environment["OPENCODE_CONFIG"] = str(self._config_file)
-        if database is not None:
-            environment["OPENCODE_DB"] = str(database)
+        environment = self._configuredEnvironment()
+        database = environment.get("OPENCODE_DB")
+        if database == ":memory:":
+            database = None
         overlay = json.loads(environment.get("OPENCODE_CONFIG_CONTENT") or "{}")
         if not isinstance(overlay, dict):
             raise ValueError(
@@ -251,10 +399,7 @@ class OpenCodeHarness(Harness):
         self._applyProviderConfig(overlay, environment, model)
         serialized = self.serializer.serialize(context)
         if self._prompt_mode == "append":
-            alwaysOn = scope.statePath("alwaysOn") or scope.contextPath(
-                "AGENTS.md",
-            )
-            alwaysOn = alwaysOn.expanduser().resolve()
+            alwaysOn = self._contextPath("AGENTS.md").expanduser().resolve()
             self._writeText(alwaysOn, serialized.always_on_text)
             instructions = overlay.get("instructions", [])
             if not isinstance(instructions, list) or any(
@@ -278,8 +423,8 @@ class OpenCodeHarness(Harness):
             agent.update({"mode": "primary", "system": serialized.always_on_text})
         if self._permissions is not None:
             overlay["permission"] = self._permissions
-        environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay)
-        command = [self._executable, "run", "--format", "json"]
+        overrides = {"OPENCODE_CONFIG_CONTENT": json.dumps(overlay)}
+        command = ["opencode", "run", "--format", "json"]
         if self._prompt_mode == "replace":
             command.extend(["--agent", self._agent])
         command.extend(["--dir", str(workspace)])
@@ -289,39 +434,16 @@ class OpenCodeHarness(Harness):
                 command.extend(["--variant", model.reasoning])
         session = context.productSessionID
         if session is not None:
-            if not self._runtime.exec.persist_sessions:
-                raise ValueError(
-                    "OpenCode session recovery is disabled for this invocation"
-                )
             if not session.startswith("ses_"):
                 raise ValueError("Invalid native session id")
             command.extend(["--session", session])
-        version = self.runner.run(
-            [self._executable, "--version"],
-            cwd=workspace,
-            environment=environment,
-            input="",
-            timeout=10,
-            cancellation=self.cancellationRequested,
-            runEnvironment=scope,
+        version = self._runVersionProbe(
+            overrides, cancellation=self.cancellationRequested,
         )
-        if (
-            version.status != "exited"
-            or version.returncode != 0
-        ):
-            if version.status == "cancelled":
-                self.cancel()
-                return
-            self.fail(
-                "OpenCode version probe timed out after 10 seconds"
-                if version.status == "timed_out"
-                else version.error or "OpenCode version probe failed"
-            )
+        if version.status == "cancelled":
+            self.cancel()
             return
-        if version.stdout.strip() != self.supportedVersion:
-            raise ValueError(
-                f"Only the verified OpenCode {self.supportedVersion} CLI is supported"
-            )
+        self._requireVersionProbe(version)
         event_count, event_error = 0, None
         text: list[str] = []
 
@@ -342,15 +464,15 @@ class OpenCodeHarness(Harness):
 
         process = self.runner.run(
             command,
-            cwd=workspace,
-            environment=environment,
+            environment=overrides,
             input=serialized.message,
             cancellation=self.cancellationRequested,
             onLine=receive,
-            runEnvironment=scope,
         )
         result = "\n".join(text)
-        artifacts = {"database": database} if database is not None else {}
+        artifacts = (
+            {"database": Path(database)} if database is not None else {}
+        )
         if process.status == "cancelled":
             if result:
                 context.appendAssistant(result)

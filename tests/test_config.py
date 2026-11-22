@@ -33,7 +33,7 @@ def test_existing_json_is_not_overwritten_or_automatically_rewritten(tmp_path):
     original = '{"paths": {"library": "my-library"}}\n'
     path.write_text(original)
     config = Config.load(path)
-    assert config.getPath("library") == tmp_path / "my-library"
+    assert config.getPath("library") == Path("my-library")
     assert config.model is None
     assert path.read_text() == original
 
@@ -95,6 +95,15 @@ def test_agent_owned_resource_paths_are_rejected_with_a_migration_pointer(
     assert config.toDict() == before
 
 
+def test_legacy_work_directory_is_rejected_with_a_migration_pointer(tmp_path):
+    path = tmp_path / "config.json"
+    original = json.dumps({"paths": {"library": "library", "workDirectory": "work"}})
+    path.write_text(original)
+    with pytest.raises(ValueError, match="Agent-owned resource paths"):
+        Config.load(path)
+    assert path.read_text() == original
+
+
 @pytest.mark.parametrize("content", ["not JSON", "[]", '{"environment": []}', '{"unknown": 1}', '{"number": NaN}'])
 def test_invalid_existing_config_is_reported_without_replacement(tmp_path, content):
     path = tmp_path / "config.json"
@@ -104,14 +113,15 @@ def test_invalid_existing_config_is_reported_without_replacement(tmp_path, conte
     assert path.read_text() == content
 
 
-def test_paths_resolve_from_config_directory_not_cwd(monkeypatch, tmp_path):
+def test_paths_keep_their_configured_form_without_expansion(monkeypatch, tmp_path):
     config = Config.load(tmp_path / "settings" / "config.json")
     monkeypatch.chdir(tmp_path)
-    config.update({"paths": {"custom": "../resources", "home": "~/resource", "unused": None}})
-    assert config.getPath("custom") == tmp_path / "resources"
-    assert config.getPath("home") == Path.home() / "resource"
+    config.update({"paths": {"custom": "resources", "home": "~/resource", "unused": None}})
+    assert config.getPath("custom") == Path("resources")
+    assert config.getPath("home") == Path("~/resource")
     assert config.getPath("unused") is None
     assert config.ensureDirectory("custom").is_dir()
+    assert config.ensureDirectory("custom") == Path("resources")
     with pytest.raises(KeyError):
         config.getPath("typo")
     with pytest.raises(ValueError, match="not configured"):
@@ -167,7 +177,7 @@ def test_initialization_race_preserves_file_created_by_another_writer(tmp_path, 
         return link(source, destination)
 
     monkeypatch.setattr(os, "link", another_writer)
-    assert Config.load(path).getPath("library") == tmp_path / "other-writer"
+    assert Config.load(path).getPath("library") == Path("other-writer")
     assert list(tmp_path.iterdir()) == [path]
 
 
@@ -185,8 +195,8 @@ def test_legacy_config_gains_logging_defaults_without_rewrite(tmp_path):
     original = '{"paths":{"library":"library"}}'
     path.write_text(original)
     config = Config.load(path)
-    assert config.getPath("logs") == tmp_path / "logs"
-    assert config.getPath("state") == tmp_path / "state.json"
+    assert config.getPath("logs") == Path("logs")
+    assert config.getPath("state") == Path("state.json")
     settings = config.getLoggingSettings()
     settings["level"] = "DEBUG"
     assert config.getLoggingSettings() == {"level": "INFO"}
@@ -222,7 +232,7 @@ def test_save_with_expected_revision_is_compare_and_swap(tmp_path):
     assert revision is not None
     config.update({"paths": {"library": "next"}})
     config.save(expectedRevision=revision)
-    assert Config.load(config.configFile).getPath("library") == tmp_path / "next"
+    assert Config.load(config.configFile).getPath("library") == Path("next")
 
     stale = Config.revision(config.configFile)
     config.update({"paths": {"library": "stale"}})

@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 import math
 import os
-from pathlib import Path
 from queue import Queue, Empty
 import signal
 import subprocess
@@ -11,7 +10,7 @@ from threading import Thread
 from time import monotonic
 from typing import Callable, Mapping
 
-from .environment import RunEnvironment
+from .environment import ExecutionEnvironment
 
 
 @dataclass(frozen=True)
@@ -36,11 +35,25 @@ class ProcessExecution:
 
 
 class ProcessRunner:
+    """Run processes inside one ExecutionEnvironment scope.
+
+    The runner projects the configured workspace, environment overrides and
+    sandbox bindings itself, so adapters never assemble ``cwd`` or a complete
+    environment. A command issued outside an open run scope gets its own
+    private scope for the lifetime of that command, which keeps bounded
+    discovery calls independent from a session run.
+    """
+
+    def __init__(self, execution: ExecutionEnvironment) -> None:
+        self._execution = execution
+
     def run(
-        self, command: list[str], *, cwd: Path, environment: Mapping[str, str],
-        input: str, timeout: float | None = None, cancellation: Callable[[], bool] | None = None,
+        self, command: list[str], *, input: str,
+        timeout: float | None = None,
+        cancellation: Callable[[], bool] | None = None,
         onLine: Callable[[str], None] | None = None,
-        runEnvironment: RunEnvironment | None = None, encodingErrors: str = "strict",
+        environment: Mapping[str, str] | None = None,
+        encodingErrors: str = "strict",
     ) -> ProcessExecution:
         if timeout is not None and (
             isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -57,11 +70,33 @@ class ProcessRunner:
             raise ValueError("input must be UTF-8 encodable") from error
         if cancellation is not None and cancellation():
             return ProcessExecution("cancelled", None)
+        if environment is not None and not isinstance(environment, Mapping):
+            raise TypeError("environment overrides must be a mapping")
+        if not self._execution._active:
+            with self._execution:
+                return self._run(
+                    command, input, timeout, cancellation, onLine,
+                    environment, encodingErrors,
+                )
+        return self._run(
+            command, input, timeout, cancellation, onLine,
+            environment, encodingErrors,
+        )
+
+    def _run(
+        self, command: list[str], input: str,
+        timeout: float | None,
+        cancellation: Callable[[], bool] | None,
+        onLine: Callable[[str], None] | None,
+        environment: Mapping[str, str] | None,
+        encodingErrors: str,
+    ) -> ProcessExecution:
         try:
-            if runEnvironment is not None:
-                command, cwd, environment = runEnvironment.launch(command, cwd, environment)
+            values = self._execution.environment(environment)
+            command = self._execution._command(list(command))
             process = subprocess.Popen(
-                command, cwd=cwd, env=dict(environment), stdin=subprocess.PIPE,
+                command, cwd=self._execution.env.workspace, env=values,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors=encodingErrors,
                 start_new_session=True,

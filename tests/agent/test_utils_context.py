@@ -27,7 +27,7 @@ def entriesOf(context: AgentContext) -> list[dict]:
 def test_always_on_replace_and_append(tmp_path):
     system = tmp_path / "system.md"
     system.write_text("system body", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
 
     assert context.setAlwaysOn(system) is context
     context.setAlwaysOnText("literal guidance", mode="append")
@@ -61,9 +61,9 @@ def test_always_on_replace_and_append(tmp_path):
 def test_string_sources_are_paths_and_text_methods_are_literal(tmp_path):
     path = tmp_path / "system.md"
     path.write_text("file body", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
 
-    context.setAlwaysOn("system.md")
+    context.setAlwaysOn(path)
     fileEntry = context._body.entries()[0]
     assert isinstance(fileEntry.content, ResourceRef)
     assert context._resources.materialize(fileEntry.content.id) == "file body"
@@ -86,7 +86,7 @@ def test_string_sources_are_paths_and_text_methods_are_literal(tmp_path):
 
 
 def test_inject_each_turn_is_kept_separate(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     assert context.injectEachTurnText("always before each turn") is context
 
     document = context.toDocument()
@@ -99,7 +99,7 @@ def test_inject_each_turn_is_kept_separate(tmp_path):
 
 
 def test_append_user_assistant_and_tool_results_share_turns(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
 
     first = context.appendUser("one")
     firstAssistant = context.appendAssistant("answer one")
@@ -120,7 +120,7 @@ def test_append_user_assistant_and_tool_results_share_turns(tmp_path):
 
 
 def test_entry_ids_stay_stable_through_edits(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     first = context.appendUser("first")
     second = context.appendUser("second")
 
@@ -145,7 +145,7 @@ def test_entry_ids_stay_stable_through_edits(tmp_path):
 
 
 def test_retain_turns_and_drop_older_user_messages(tmp_path):
-    retained = AgentContext("retain", tmp_path)
+    retained = AgentContext("retain")
     first = retained.appendUser("first")
     retained.appendAssistant("first answer")
     second = retained.appendUser("second")
@@ -165,7 +165,7 @@ def test_retain_turns_and_drop_older_user_messages(tmp_path):
         "kind": "last", "n": 1,
     }
 
-    dropped = AgentContext("drop", tmp_path)
+    dropped = AgentContext("drop")
     first = dropped.appendUser("first")
     dropped.appendAssistant("first answer")
     second = dropped.appendUser("second")
@@ -190,7 +190,7 @@ def test_retain_turns_and_drop_older_user_messages(tmp_path):
 
 
 def test_validate_keeps_entries_whose_user_message_was_dropped(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     first = context.appendUser("first")
     context.appendAssistant("first answer")
     second = context.appendUser("second")
@@ -212,8 +212,8 @@ def test_validate_keeps_entries_whose_user_message_was_dropped(tmp_path):
 
 
 def test_validate_rejects_a_resource_from_another_context(tmp_path):
-    current = AgentContext("current", tmp_path)
-    other = AgentContext("other", tmp_path)
+    current = AgentContext("current")
+    other = AgentContext("other")
     path = tmp_path / "data.txt"
     path.write_text("data", encoding="utf-8")
     foreign = other.insertFile(path)
@@ -308,7 +308,7 @@ def test_context_document_round_trip_keeps_resource_objects(tmp_path):
     system = tmp_path / "system.md"
     system.write_text("system guidance", encoding="utf-8")
     context = AgentContext(
-        "context", tmp_path, revision=3, productSessionID="native-session",
+        "context", revision=3, productSessionID="native-session",
     )
     context.setAlwaysOn(system)
     systemEntry = context._body.entries()[0]
@@ -322,8 +322,8 @@ def test_context_document_round_trip_keeps_resource_objects(tmp_path):
     document = context.toDocument()
     restored = AgentContext.fromDocument(document)
 
+    assert "base" not in document
     assert restored.id == "context"
-    assert restored.base == tmp_path.resolve()
     assert restored.revision == 3
     assert restored.productSessionID == "native-session"
     assert restored.get(user.id).content == "do the work"
@@ -333,12 +333,14 @@ def test_context_document_round_trip_keeps_resource_objects(tmp_path):
     assert restored.toDocument()["resources"] == document["resources"]
     restored.validate()
 
-    overridden = AgentContext.fromDocument(document, base=tmp_path / "other")
-    assert overridden.base == (tmp_path / "other").resolve()
+    legacy = dict(document)
+    legacy["base"] = str(tmp_path)
+    with pytest.raises(ValueError, match="base"):
+        AgentContext.fromDocument(legacy)
 
 
 def test_validate_requires_complete_tool_call_pairing(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     context.appendUser("run")
     context.appendAssistant("", [ToolCall("call-1", "run_command", "{}")])
 
@@ -463,7 +465,7 @@ def test_entry_rejects_unknown_sections_and_roles(tmp_path):
 
 
 def test_serializer_rejects_unsupported_entries_before_provider(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     entry = context.appendUser("text")
     entry._role = "developer"
 
@@ -474,8 +476,8 @@ def test_serializer_rejects_unsupported_entries_before_provider(tmp_path):
 def test_serializer_renders_reference_as_location_without_body(tmp_path):
     path = tmp_path / "source.md"
     path.write_text("secret body", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
-    context.setAlwaysOn(Path("source.md"), loadMode="reference")
+    context = AgentContext("context")
+    context.setAlwaysOn(path, loadMode="reference")
 
     serialized = ContextSerializer().serialize(context)
 
@@ -486,14 +488,14 @@ def test_serializer_renders_reference_as_location_without_body(tmp_path):
 def test_serializer_slices_excerpts_and_rejects_out_of_range(tmp_path):
     path = tmp_path / "source.md"
     path.write_text("line one\nline two\nline three\n", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
-    context.setAlwaysOn(Path("source.md"), loadMode=("excerpt", 2, 3))
+    context = AgentContext("context")
+    context.setAlwaysOn(path, loadMode=("excerpt", 2, 3))
 
     serialized = ContextSerializer().serialize(context)
     assert serialized.always_on_text == "line two\nline three"
 
-    beyond = AgentContext("beyond", tmp_path)
-    beyond.setAlwaysOn(Path("source.md"), loadMode=("excerpt", 3, 4))
+    beyond = AgentContext("beyond")
+    beyond.setAlwaysOn(path, loadMode=("excerpt", 3, 4))
     with pytest.raises(ValueError, match="out of range"):
         ContextSerializer().serialize(beyond)
 
@@ -501,7 +503,7 @@ def test_serializer_slices_excerpts_and_rejects_out_of_range(tmp_path):
 def test_always_on_entries_lead_body_entries_without_reordering_each_turn(
     tmp_path,
 ):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     first = context.appendUser("first")
     assistant = context.appendAssistant("answer")
     context.injectEachTurnText("each turn")
@@ -529,9 +531,9 @@ def test_always_on_entries_lead_body_entries_without_reordering_each_turn(
 def test_inject_each_turn_accepts_files_and_text_outside_the_body(tmp_path):
     guidance = tmp_path / "guidance.md"
     guidance.write_text("from file", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
 
-    context.injectEachTurn(Path("guidance.md"))
+    context.injectEachTurn(guidance)
     context.injectEachTurnText("literal")
     entries = context._body.eachTurnEntries()
 
@@ -553,18 +555,19 @@ def test_inject_each_turn_accepts_files_and_text_outside_the_body(tmp_path):
     ] == ["resource", "text"]
 
 
-def test_sources_are_paths_relative_to_base(tmp_path):
+def test_sources_use_the_given_paths_without_a_base(tmp_path):
     nested = tmp_path / "docs"
     nested.mkdir()
-    (nested / "policy.md").write_text("policy body", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
+    policy = nested / "policy.md"
+    policy.write_text("policy body", encoding="utf-8")
+    context = AgentContext("context")
 
-    context.setAlwaysOn("docs/policy.md")
+    context.setAlwaysOn(policy)
     fileEntry = context._body.entries()[0]
     assert isinstance(fileEntry.content, ResourceRef)
     assert context._resources.materialize(fileEntry.content.id) == "policy body"
 
-    included = context.insertFile(Path("docs/policy.md"))
+    included = context.insertFile(policy)
 
     assert included.section == "body"
     assert included.role == "user"
@@ -575,11 +578,11 @@ def test_sources_are_paths_relative_to_base(tmp_path):
         Path(resource["origin"])
         for resource in context.toDocument()["resources"]["resources"]
     }
-    assert (nested / "policy.md").resolve() in origins
+    assert policy in origins
 
 
 def test_entry_editing_rejects_identity_changes_and_invalid_positions(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     first = context.appendUser("first")
     second = context.appendUser("second")
 
@@ -610,7 +613,7 @@ def test_entry_editing_rejects_identity_changes_and_invalid_positions(tmp_path):
 
 
 def test_retention_rules_keep_non_turn_entries_and_range_clears_turns(tmp_path):
-    context = AgentContext("retain", tmp_path)
+    context = AgentContext("retain")
     context.setAlwaysOnText("system rule")
     context.injectEachTurnText("each rule")
     first = context.appendUser("first")
@@ -633,27 +636,27 @@ def test_retention_rules_keep_non_turn_entries_and_range_clears_turns(tmp_path):
     } == {second.turnId}
     assert any(entry["role"] == "system" for entry in remaining)
 
-    kept = AgentContext("kept", tmp_path)
+    kept = AgentContext("kept")
     kept.setAlwaysOnText("system rule")
     kept.appendUser("only user")
     kept.onEachTurn().turns().last(0).keep()
     kept.applyAfterTurn()
     assert [entry["role"] for entry in entriesOf(kept)] == ["system"]
 
-    cleared = AgentContext("cleared", tmp_path)
+    cleared = AgentContext("cleared")
     cleared.appendUser("user")
     cleared.turns().range(0, 1).dropUserMessages()
     assert entriesOf(cleared) == []
 
 
 def test_validate_rejects_malformed_tool_pairing(tmp_path):
-    early = AgentContext("early", tmp_path)
+    early = AgentContext("early")
     early.appendUser("run")
     early.appendToolResult("call-1", "result")
     with pytest.raises(ValueError, match="no earlier tool call"):
         early.validate()
 
-    duplicate = AgentContext("duplicate", tmp_path)
+    duplicate = AgentContext("duplicate")
     duplicate.appendUser("run")
     duplicate.appendAssistant("", [ToolCall("same", "run_command", "{}")])
     duplicate.appendAssistant("", [ToolCall("same", "run_command", "{}")])
@@ -661,7 +664,7 @@ def test_validate_rejects_malformed_tool_pairing(tmp_path):
     with pytest.raises(ValueError, match="Duplicate tool call id"):
         duplicate.validate()
 
-    missingId = AgentContext("missing-id", tmp_path)
+    missingId = AgentContext("missing-id")
     user = missingId.appendUser("run")
     missingId.appendAssistant("", [ToolCall("call-1", "run_command", "{}")])
     missingId.insert(
@@ -670,7 +673,7 @@ def test_validate_rejects_malformed_tool_pairing(tmp_path):
     with pytest.raises(ValueError, match="must name a tool call"):
         missingId.validate()
 
-    wrongOwner = AgentContext("wrong-owner", tmp_path)
+    wrongOwner = AgentContext("wrong-owner")
     owner = wrongOwner.appendUser("run")
     wrongOwner.insert(
         1,
@@ -682,7 +685,7 @@ def test_validate_rejects_malformed_tool_pairing(tmp_path):
     with pytest.raises(ValueError, match="Only tool result entries"):
         wrongOwner.validate()
 
-    orphan = AgentContext("orphan", tmp_path)
+    orphan = AgentContext("orphan")
     orphan.appendUser("run")
     orphan.insert(
         1, Entry("orphan", "turn-99", "body", "assistant", "text"),
@@ -696,10 +699,10 @@ def test_sequence_sources_apply_load_modes_to_each_item(tmp_path):
     first.write_text("one\ntwo\nthree\n", encoding="utf-8")
     second = tmp_path / "second.md"
     second.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
 
     context.setAlwaysOn(
-        [Path("first.md"), Path("second.md")],
+        [first, second],
         loadMode=("excerpt", 2, 2),
     )
 
@@ -710,7 +713,7 @@ def test_sequence_sources_apply_load_modes_to_each_item(tmp_path):
     ]
 
     context.injectEachTurn(
-        [Path("first.md"), Path("second.md")], loadMode="reference",
+        [first, second], loadMode="reference",
     )
     injected = context._body.eachTurnEntries()
     assert [entry.content.loadMode for entry in injected] == [
@@ -719,38 +722,39 @@ def test_sequence_sources_apply_load_modes_to_each_item(tmp_path):
 
 
 def test_optional_missing_sources_are_skipped(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
+    missing = tmp_path / "missing.md"
 
-    context.setAlwaysOn(Path("missing.md"), required=False)
+    context.setAlwaysOn(missing, required=False)
     context.setAlwaysOnText("fallback")
     entries = context._body.entries()
     assert len(entries) == 1
     assert entries[0].content == "fallback"
     assert context.toDocument()["resources"]["resources"] == []
 
-    assert context.injectEachTurn(Path("missing.md"), required=False) is context
+    assert context.injectEachTurn(missing, required=False) is context
     assert context.toDocument()["body"]["eachTurnEntries"] == []
-    assert context.insertFile(Path("missing.md"), required=False) is None
+    assert context.insertFile(missing, required=False) is None
     assert [entry["content"]["text"] for entry in entriesOf(context)] == [
         "fallback",
     ]
 
-    for missing in (
-        lambda: context.setAlwaysOn(Path("missing.md")),
-        lambda: context.injectEachTurn(Path("missing.md")),
-        lambda: context.insertFile(Path("missing.md")),
+    for missingSource in (
+        lambda: context.setAlwaysOn(missing),
+        lambda: context.injectEachTurn(missing),
+        lambda: context.insertFile(missing),
     ):
         with pytest.raises(FileNotFoundError):
-            missing()
+            missingSource()
 
 
 def test_document_round_trip_preserves_source_load_modes(tmp_path):
     path = tmp_path / "source.md"
     path.write_text("one\ntwo\nthree\n", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
-    context.setAlwaysOn(Path("source.md"), loadMode="reference")
-    context.injectEachTurn(Path("source.md"), loadMode=("excerpt", 2, 3))
-    context.insertFile(Path("source.md"), required=False)
+    context = AgentContext("context")
+    context.setAlwaysOn(path, loadMode="reference")
+    context.injectEachTurn(path, loadMode=("excerpt", 2, 3))
+    context.insertFile(path, required=False)
 
     restored = AgentContext.fromDocument(context.toDocument())
     resources = restored.toDocument()["resources"]["resources"]
@@ -766,7 +770,7 @@ def test_document_round_trip_preserves_source_load_modes(tmp_path):
 
 
 def test_turn_view_snapshots_slices_ranges_and_validates_selectors(tmp_path):
-    context = AgentContext("turns", tmp_path)
+    context = AgentContext("turns")
     turns = []
     for index in range(5):
         turns.append(context.appendUser(f"user-{index}").turnId)
@@ -799,7 +803,7 @@ def test_turn_view_snapshots_slices_ranges_and_validates_selectors(tmp_path):
 
 
 def test_immediate_turn_selection_edits_keep_validation_valid(tmp_path):
-    context = AgentContext("immediate", tmp_path)
+    context = AgentContext("immediate")
     turns = []
     for index in range(3):
         turns.append(context.appendUser(f"user-{index}").turnId)
@@ -821,7 +825,7 @@ def test_immediate_turn_selection_edits_keep_validation_valid(tmp_path):
 
 
 def test_per_turn_rules_register_without_trimming_until_after_turn(tmp_path):
-    retained = AgentContext("retained", tmp_path)
+    retained = AgentContext("retained")
     retained.onEachTurn().turns().last(2).keep()
     turns = []
     for index in range(4):
@@ -839,7 +843,7 @@ def test_per_turn_rules_register_without_trimming_until_after_turn(tmp_path):
     } == set(turns[-2:])
     retained.validate()
 
-    dropped = AgentContext("dropped", tmp_path)
+    dropped = AgentContext("dropped")
     dropped.onEachTurn().turns().exceptLast().dropUserMessages()
     turns = []
     for index in range(4):
@@ -859,7 +863,7 @@ def test_per_turn_rules_register_without_trimming_until_after_turn(tmp_path):
 
 
 def test_chained_context_editing_returns_the_context(tmp_path):
-    context = AgentContext("chained", tmp_path)
+    context = AgentContext("chained")
     for index in range(3):
         context.appendUser(f"user-{index}")
         context.appendAssistant(f"answer-{index}")
@@ -877,7 +881,7 @@ def test_chained_context_editing_returns_the_context(tmp_path):
 
 
 def test_document_round_trip_preserves_selectors(tmp_path):
-    context = AgentContext("selectors", tmp_path)
+    context = AgentContext("selectors")
     for index in range(3):
         context.appendUser(f"user-{index}")
         context.appendAssistant(f"answer-{index}")
@@ -897,7 +901,7 @@ def test_serializer_merges_json_and_yaml_resources_as_text(tmp_path):
     payload.write_text('{"value": 1}', encoding="utf-8")
     settings = tmp_path / "settings.yaml"
     settings.write_text("value: 1\n", encoding="utf-8")
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     context.appendUser("body")
     context.setAlwaysOn([payload, settings])
 
@@ -909,7 +913,7 @@ def test_serializer_merges_json_and_yaml_resources_as_text(tmp_path):
 
 
 def test_serializer_builds_always_on_and_openai_messages(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     context.appendUser("first")
     context.setAlwaysOnText("system rule")
     context.injectEachTurnText("each rule")
@@ -937,7 +941,7 @@ def test_serializer_builds_always_on_and_openai_messages(tmp_path):
 
 
 def test_serializer_uses_none_content_for_tool_call_only_assistant(tmp_path):
-    context = AgentContext("context", tmp_path)
+    context = AgentContext("context")
     context.appendUser("run")
     context.appendAssistant("", (ToolCall("call-1", "run_command", "{}"),))
 
@@ -953,7 +957,7 @@ def test_public_context_read_views_expose_entries_resources_and_last_user(
 ):
     path = tmp_path / "source.md"
     path.write_text("line one\nline two\n", encoding="utf-8")
-    context = AgentContext("read-views", tmp_path)
+    context = AgentContext("read-views")
     context.setAlwaysOnText("system rule")
     context.appendUser("first question")
     context.appendAssistant("first answer")
@@ -974,10 +978,10 @@ def test_public_context_read_views_expose_entries_resources_and_last_user(
 
     assert context.lastUserMessage() == "second question"
 
-    fileContext = AgentContext("file-user", tmp_path)
+    fileContext = AgentContext("file-user")
     fileContext.setAlwaysOn(path)
     fileContext.insertFile(path)
     assert fileContext.lastUserMessage() == "line one\nline two\n"
 
-    empty = AgentContext("empty", tmp_path)
+    empty = AgentContext("empty")
     assert empty.lastUserMessage() == ""

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import stat
 
-from openlibr.config import Config
 
 from ..library import KNOWLEDGE_FILES
 from ..monitor import ApiError
@@ -23,11 +22,17 @@ class PathSafety:
         return first == second or first in second.parents or second in first.parents
 
     @staticmethod
-    def configuredPath(config: Config, value: str) -> Path:
-        """Anchor a configured path without following its final symlink."""
+    def configuredPath(value: str | Path) -> Path:
+        """Resolve a configured path from the process cwd for safety checks.
+
+        Persistence and display keep the configured spelling; relative paths
+        are interpreted by the operating system from the current directory, as
+        ``Config.getPath`` returns.  This helper only gives boundary checks an
+        absolute path without following the final symlink.
+        """
         path = Path(value).expanduser()
         if not path.is_absolute():
-            path = config.configDirectory / path
+            path = Path.cwd() / path
         return Path(os.path.abspath(path))
 
     @staticmethod

@@ -17,12 +17,11 @@ from openlibr.agent import (
     AgentConfig,
     AgentConfigConflict,
     AgentConfigRequestError,
-    AgentRuntime,
-    EnvironmentPolicy,
+    EnvConfig,
+    Harness,
     HarnessProducts,
     ModelConfig,
     ModelSpec,
-    PathConfig,
 )
 from openlibr.config import Config, ConfigBusyError
 
@@ -76,26 +75,43 @@ class AgentSettingsService:
 
     @property
     def configFile(self) -> Path:
-        return AgentConfig.configPath(self._directory)
+        return self._directory / AgentConfig.CONFIG_FILENAME
 
     @property
     def modelsFile(self) -> Path:
-        return AgentConfig.modelsPath(self._directory)
+        return self._directory / AgentConfig.MODELS_FILENAME
 
     @property
     def contextDirectory(self) -> Path:
-        return AgentConfig.contextDirectory(self._directory)
+        return self._directory / AgentConfig.CONTEXTS_DIRECTORY
 
     @property
     def implementations(self) -> dict[str, type]:
         return dict(self._implementations)
 
-    def load(self) -> AgentConfig:
+    def withEnvironment(self, config: AgentConfig) -> AgentConfig:
+        """Return the static management view with this service's environment.
+
+        Building the derived view is the single static validation for checks;
+        callers must not validate the loaded configuration again.
+        """
+        builder = config.toBuilder()
+        builder.env.mode("host")
+        builder.env.env_vals.update(self._environment)
+        return builder.build()
+
+    def load(self, *, validate: bool = True) -> AgentConfig:
+        """Load the persisted configuration, validating without rebuilding it.
+
+        ``validate=False`` is for management paths that validate a derived
+        static view or candidate themselves, so the same adapter checks do not
+        run twice.
+        """
         try:
             impl = self._selectedImplementation()
             config = AgentConfig.open(self._directory, impl=impl)
-            if impl is not None:
-                config.toBuilder().build()
+            if impl is not None and validate:
+                Harness.validate(config)
         except FileNotFoundError as error:
             raise ApiError(404, str(error)) from None
         except (ValueError, TypeError, KeyError) as error:
@@ -118,8 +134,6 @@ class AgentSettingsService:
         return None if revision is None else str(revision)
 
     def view(self) -> dict:
-        path = self.configFile
-        contextsPath = self.contextDirectory
         try:
             config = self.load()
             revision = self.revision()
@@ -127,7 +141,8 @@ class AgentSettingsService:
             selected = self._selectedHarnessView()
             if error.status_code == 404:
                 return self._view(
-                    path, contextsPath, exists=False, revision=None,
+                    self.configFile, self.contextDirectory,
+                    exists=False, revision=None,
                     writable=self._writable(), blockedReason=None,
                     values=None, redactedFields=[], harness=selected,
                     models=self._modelView(None), problem=None,
@@ -135,13 +150,16 @@ class AgentSettingsService:
             if error.status_code >= 500:
                 raise
             return self._view(
-                path, contextsPath, exists=True, revision=None,
+                self.configFile, self.contextDirectory,
+                exists=True, revision=None,
                 writable=False,
                 blockedReason="The Agent configuration is invalid",
                 values=None, redactedFields=[], harness=selected,
                 models=self._modelView(None),
                 problem=MessageSanitizer.sanitize(error),
             )
+        path = config.configPath()
+        contextsPath = config.contextDirectory()
         document, redactedFields = self._projection(config)
         harness = self._harnessView(config)
         try:
@@ -153,7 +171,14 @@ class AgentSettingsService:
                 f"{MessageSanitizer.sanitize(error)}"
             )
         else:
-            models = self._modelView(cache)
+            problem = self.modelCacheProblem(
+                cache, config, requireSelectedModel=True,
+            )
+            models = (
+                self._modelView(cache)
+                if cache is None or problem is None
+                else self._unavailableModelView(cache, problem)
+            )
         return self._view(
             path, contextsPath, exists=True, revision=revision,
             writable=self._writable(), blockedReason=None,
@@ -186,7 +211,7 @@ class AgentSettingsService:
             raise ApiError(409, "The Agent configuration does not exist")
         try:
             with Config.lockFile(path):
-                config = self.load()
+                config = self.load(validate=False)
                 if str(config.revision) != revision:
                     raise ApiError(
                         409,
@@ -222,7 +247,8 @@ class AgentSettingsService:
         configExisted = path.exists()
         removeConfig = False
         try:
-            AgentConfig.ensureDirectory(directory)
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(directory, 0o700)
             with Config.lockFile(path):
                 if self.revision() is not None:
                     raise ApiError(409, "The Agent configuration already exists")
@@ -255,15 +281,10 @@ class AgentSettingsService:
     def models(self, *, refresh: bool = False) -> dict:
         if refresh:
             try:
-                config = self.load()
+                config = self.load(validate=False)
                 self._requireImplementation()
-                runtime = AgentRuntime(
-                    PathConfig(Path.cwd(), self._directory),
-                    self._environment,
-                    EnvironmentPolicy(mode="host", inherit_home=True),
-                )
                 snapshot = config.refreshModels(
-                    self._directory, runtime=runtime,
+                    env=EnvConfig(env_vals=self._environment),
                 )
             except FileNotFoundError as error:
                 raise ApiError(404, str(error)) from None
@@ -272,18 +293,31 @@ class AgentSettingsService:
                     422,
                     f"Agent model discovery failed: {MessageSanitizer.sanitize(error)}",
                 ) from None
-        else:
-            snapshot = self._loadCache()
+            problem = self.modelCacheProblem(snapshot, config)
+            if problem is not None:
+                raise ApiError(409, problem)
+            return self._modelView(snapshot)
+        snapshot = self._loadCache()
         if snapshot is None:
             raise ApiError(
                 422,
                 "The Agent model cache has not been discovered yet; refresh it",
             )
-        if snapshot.stale and not refresh:
+        try:
+            config = self.load()
+        except ApiError as error:
             raise ApiError(
-                409,
-                "The Agent model cache is stale; refresh it before selecting a model",
+                422,
+                "The Agent model cache cannot be attributed to the selected "
+                f"harness: {MessageSanitizer.sanitize(error.message)}",
+            ) from None
+        problem = self.modelCacheProblem(snapshot, config)
+        if problem is not None:
+            status = (
+                409 if snapshot.stale
+                or self.selectedHarnessName(config) is not None else 422
             )
+            raise ApiError(status, problem)
         return self._modelView(snapshot)
 
     def refreshModels(self) -> dict:
@@ -292,9 +326,90 @@ class AgentSettingsService:
     def cachedModels(self) -> ModelConfig | None:
         return self._loadCache()
 
-    def requireFreshModels(self) -> ModelConfig:
+    @staticmethod
+    def selectedHarnessName(config: AgentConfig | None) -> str | None:
+        if config is None:
+            return None
+        group = config.harness
+        if group is None or group.impl is None:
+            return None
+        return group.impl.name
+
+    def _currentDefaultModel(
+        self, config: AgentConfig | None,
+    ) -> tuple[ModelSpec | None, str | None]:
+        path = self._open_libr_config_path
+        if path is None or config is None:
+            return None, None
+        binding = loadConfig(path, implementations=self._implementations)
+        if binding.error is not None:
+            return None, (
+                "The OpenLibr default model cannot be verified: "
+                f"{MessageSanitizer.sanitize(binding.error)}"
+            )
+        if binding.config is None or binding.config.model is None:
+            return None, None
+        group = config.harness
+        if group is None or group.impl is None:
+            return None, None
         try:
-            return AgentConfig.requireFreshModels(self._directory)
+            return group.impl.parseModel(binding.config.model), None
+        except (ValueError, TypeError) as error:
+            return None, (
+                "The OpenLibr default model is invalid: "
+                f"{MessageSanitizer.sanitize(error)}"
+            )
+
+    def _cacheContainsModel(
+        self, snapshot: ModelConfig, config: AgentConfig, model: ModelSpec,
+    ) -> bool:
+        group = config.harness
+        if group is None or group.impl is None:
+            return False
+        target = group.impl.modelSelector(model)
+        return any(
+            self.modelSelector(snapshot.harness, spec) == target
+            for spec in snapshot.specs
+        )
+
+    def modelCacheProblem(
+        self, snapshot: ModelConfig | None, config: AgentConfig | None, *,
+        requireSelectedModel: bool = False,
+    ) -> str | None:
+        if snapshot is None:
+            return "The Agent model cache has not been discovered yet; refresh it"
+        if snapshot.stale:
+            return "The Agent model cache is stale; refresh it before selecting a model"
+        harness = self.selectedHarnessName(config)
+        if harness is None:
+            return (
+                "The Agent configuration does not select a harness; the model "
+                "cache cannot be used"
+            )
+        if snapshot.harness != harness:
+            return (
+                "The Agent model cache was discovered for "
+                f"{snapshot.harness!r}, not {harness!r}; refresh it in the "
+                "Agent configuration area"
+            )
+        if not requireSelectedModel:
+            return None
+        model, problem = self._currentDefaultModel(config)
+        if problem is not None:
+            return problem
+        if model is None:
+            return None
+        if not self._cacheContainsModel(snapshot, config, model):
+            return (
+                "The OpenLibr default model "
+                f"{model.provider}/{model.name} is not in the Agent model "
+                "cache; refresh the cache or choose a cached model"
+            )
+        return None
+
+    def requireFreshModels(self, config: AgentConfig | None = None) -> ModelConfig:
+        try:
+            snapshot = AgentConfig.loadFrom(self._directory).requireFreshModels()
         except (FileNotFoundError, ValueError) as error:
             raise ApiError(
                 422,
@@ -307,12 +422,21 @@ class AgentSettingsService:
                 "The Agent model cache could not be read: "
                 f"{MessageSanitizer.sanitize(error)}",
             ) from None
+        problem = self.modelCacheProblem(snapshot, config)
+        if problem is not None:
+            raise ApiError(422, problem)
+        return snapshot
 
     def products(self) -> list[dict]:
         return AgentConfig.products(self._implementations)
 
     def contexts(self) -> list[str]:
-        return AgentConfig.contexts(self._directory)
+        try:
+            return AgentConfig.loadFrom(self._directory).contexts()
+        except FileNotFoundError:
+            return []
+        except (ValueError, TypeError):
+            return []
 
     def modelSelector(self, harness: str | None, model: ModelSpec) -> str:
         return AgentConfig.modelSelector(
@@ -324,34 +448,6 @@ class AgentSettingsService:
             harness, model, self._implementations,
         )
 
-    def protectedPaths(self, config: AgentConfig) -> tuple[Path, ...]:
-        return config.protectedPaths(environment=self._environment)
-
-    def protectedResources(self, config: Config) -> list[Path | None]:
-        resources: list[Path | None] = [
-            config.configFile,
-            config.getPath("state"),
-            config.getPath("logs"),
-            config.getPath("temporary"),
-            config.getPath("artifacts"),
-            config.getPath("workDirectory"),
-            self._directory,
-        ]
-        try:
-            cfg = self.load()
-        except ApiError as error:
-            if error.status_code == 404:
-                return resources
-            raise
-        try:
-            resources.extend(self.protectedPaths(cfg))
-        except Exception as error:
-            raise ApiError(
-                422,
-                f"Agent protected paths failed: {MessageSanitizer.sanitize(error)}",
-            ) from None
-        return resources
-
     def _saveCandidate(self, config: AgentConfig, patch: dict) -> None:
         try:
             AgentConfig.updateFrom(
@@ -359,7 +455,6 @@ class AgentSettingsService:
                 expectedRevision=config.revision,
                 impl=self._requireImplementation(),
                 validateCandidate=self._validateOpenLibrDefaultModel,
-                environment=self._environment,
             )
         except AgentConfigRequestError as error:
             raise ApiError(400, str(error)) from None
@@ -378,7 +473,6 @@ class AgentSettingsService:
                 directory, body,
                 impl=self._requireImplementation(),
                 validateCandidate=self._validateOpenLibrDefaultModel,
-                environment=self._environment,
             )
         except AgentConfigRequestError as error:
             raise ApiError(400, str(error)) from None
@@ -469,7 +563,9 @@ class AgentSettingsService:
 
     def _loadCache(self) -> ModelConfig | None:
         try:
-            return AgentConfig.loadModels(self._directory)
+            return AgentConfig.loadFrom(self._directory).loadModels()
+        except FileNotFoundError:
+            return None
         except Exception as error:
             raise ApiError(
                 422,
@@ -516,7 +612,27 @@ class AgentSettingsService:
         return None if impl is None else {"name": impl.name}
 
     def _projection(self, config: AgentConfig) -> tuple[dict, list[str]]:
-        return config.toDocument(), []
+        providers: dict[str, dict] = {}
+        for name, entry in config.provider_config.providers.items():
+            models = []
+            for model in entry.models:
+                projected = {"name": model.name}
+                if model.reasoning is not None:
+                    projected["reasoning"] = model.reasoning
+                if model.context_window is not None:
+                    projected["context_window"] = model.context_window
+                if model.max_tokens is not None:
+                    projected["max_tokens"] = model.max_tokens
+                models.append(projected)
+            providers[name] = {
+                "gateway": entry.gateway,
+                "api_key": entry.api_key,
+                "models": models,
+            }
+        return {
+            "provider_config": providers,
+            "revision": config.revision,
+        }, []
 
     def _writable(self) -> bool:
         directory = self._directory
@@ -532,6 +648,19 @@ class AgentSettingsService:
             return parent.exists() and os.access(parent, os.W_OK)
         except OSError:
             return False
+
+    def _unavailableModelView(
+        self, snapshot: ModelConfig, problem: str,
+    ) -> dict:
+        return {
+            "harness": snapshot.harness,
+            "available": False,
+            "stale": snapshot.stale,
+            "discoveredAt": snapshot.discoveredAt,
+            "models": [],
+            "entries": [],
+            "reason": problem,
+        }
 
     def _modelView(
         self, snapshot: ModelConfig | None, *, models=None,

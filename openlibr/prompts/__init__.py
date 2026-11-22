@@ -200,10 +200,10 @@ def _materialSections(data: Mapping[str, object]) -> str:
             _readSource("auxiliary/material-file.md"),
             {"path": data["materialsFile"]},
         ).strip())
-    if data.get("workDirectory"):
+    if data.get("workspace"):
         parts.append(renderStartup(
             _readSource("auxiliary/material-work.md"),
-            {"path": data["workDirectory"]},
+            {"path": data["workspace"]},
         ).strip())
     materials = data.get("materialPaths") or ()
     if materials:

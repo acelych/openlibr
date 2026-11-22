@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
+import math
+from collections.abc import Mapping
 from pathlib import Path
-import shutil
-import subprocess
 import sys
-import sysconfig
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from ..base import Harness
-from ...exec.environment import EnvironmentRequirements
 from ...utils.config import AgentConfig, ModelSpec
 from ...utils.context import ToolCall
 from .model import NativeProtocol
@@ -32,18 +28,9 @@ class NativeHarness(Harness):
     contextStages = ("beforeRequest", "afterTurn")
     features = (
         "alwaysOn", "nativeTools", "cancellation", "streaming",
-        "scopedEnvironment",
+        "scopedEnvironment", "loopback",
     )
     _transport = Path(__file__).with_name("transport.py").resolve()
-    _probeScript = (
-        "import json, sysconfig\n"
-        "value = {name: sysconfig.get_path(name)"
-        " for name in ('stdlib', 'platstdlib')}\n"
-        "for name in ('LIBDIR', 'LDLIBRARY', 'INSTSONAME',"
-        " 'LIBRARY', 'PY3LIBRARY'):\n"
-        "    value[name] = sysconfig.get_config_var(name)\n"
-        "print(json.dumps(value))\n"
-    )
 
     class _ToolOutcome:
         def __init__(
@@ -74,20 +61,47 @@ class NativeHarness(Harness):
         return ModelSpec(cls.name, value)
 
     @classmethod
-    def protectedPaths(cls, cfg, *, environment=None) -> tuple[Path, ...]:
-        return ()
-
-    @classmethod
-    def prerequisitePaths(cls, cfg) -> tuple[tuple[str, Path], ...]:
+    def prerequisitePaths(
+        cls, cfg: AgentConfig,
+    ) -> tuple[tuple[str, Path], ...]:
         return (("HTTP worker", cls.transportPath()),)
 
     @classmethod
-    def validateExecutionPolicy(cls, policy) -> None:
-        if (
-            getattr(policy, "mode", None) == "host"
-            and not getattr(policy, "network", True)
+    def _validateOptions(cls, options: object) -> None:
+        if options is None:
+            return
+        if not isinstance(options, Mapping):
+            raise ValueError("Native harness options must be a JSON object")
+        unknown = sorted(set(options) - {"requestTimeout", "allowedTools"})
+        if unknown:
+            raise ValueError(
+                f"Unsupported Native harness options: {unknown}"
+            )
+        timeout = options.get("requestTimeout")
+        if "requestTimeout" in options and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
         ):
-            raise ValueError("Native HTTP cannot enforce network=False in host mode")
+            raise ValueError(
+                "Native requestTimeout must be finite and positive"
+            )
+        tools = options.get("allowedTools")
+        if "allowedTools" in options:
+            if not isinstance(tools, (list, tuple)) or any(
+                not isinstance(name, str) or not name for name in tools
+            ):
+                raise ValueError(
+                    "Native allowedTools must be an array of tool names"
+                )
+            unsupported = sorted(
+                set(tools) - set(NativeTools.KNOWN_TOOLS)
+            )
+            if unsupported:
+                raise ValueError(
+                    f"Unknown Native tools: {unsupported}"
+                )
 
     @classmethod
     def modelSelector(cls, model: ModelSpec) -> str:
@@ -122,176 +136,26 @@ class NativeHarness(Harness):
                 f"Native HTTP transport resource is missing: {transport}"
             )
 
-    def __init__(self, config, runtime) -> None:
+    def __init__(self, config) -> None:
         self._executable = sys.executable
-        self._python_resource_paths = None
-        super().__init__(config, runtime)
+        super().__init__(config)
         provider = config.provider_config.get(self.name)
         if provider is None:
             raise ValueError("Native harness requires a provider")
         self._base_url = provider.gateway.rstrip("/")
         self._endpoint = self._base_url + "/chat/completions"
         self._api_key = provider.api_key
-        self._request_timeout = 60.0
-        self._allowed_tools = ()
+        options = dict(config.harness.options or {})
+        self._request_timeout = float(options.get("requestTimeout", 60.0))
+        self._allowed_tools = tuple(dict.fromkeys(
+            options.get("allowedTools", ()),
+        ))
         self._tool_definitions = NativeTools.definitions(self._allowed_tools)
 
-    @staticmethod
-    def _lexicalPath(value: object) -> Path:
-        path = Path(value)
-        return path if path.is_absolute() else path.absolute()
-
-    @classmethod
-    def _uniqueResources(cls, candidates: list[Path]) -> tuple[Path, ...]:
-        unique: list[Path] = []
-        seen: set[Path] = set()
-        for path in candidates:
-            lexical = cls._lexicalPath(path)
-            if not lexical.exists() or lexical in seen:
-                continue
-            seen.add(lexical)
-            unique.append(lexical)
-        return tuple(unique)
-
-    @staticmethod
-    def _resolveExecutable(value: str) -> str:
-        if os.sep in value or (os.altsep is not None and os.altsep in value):
-            candidate = Path(value)
-            if not candidate.is_file():
-                raise FileNotFoundError(value)
-            if not os.access(candidate, os.X_OK):
-                raise PermissionError(value)
-            return str(candidate.absolute())
-        resolved = shutil.which(value)
-        if resolved is None:
-            raise FileNotFoundError(value)
-        return str(Path(resolved).absolute())
-
-    @classmethod
-    def _probePythonResources(cls, executable: str) -> dict:
-        try:
-            completed = subprocess.run(
-                [executable, "-I", "-c", cls._probeScript],
-                capture_output=True,
-                timeout=10,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(
-                "Native Python resource probe timed out after 10 seconds"
-            ) from error
-        except OSError as error:
-            raise RuntimeError(
-                "Native Python resource probe could not start"
-            ) from error
-        if completed.returncode != 0:
-            raise RuntimeError(
-                "Native Python resource probe exited with code "
-                f"{completed.returncode}"
-            )
-        try:
-            text = completed.stdout.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise RuntimeError(
-                "Native Python resource probe output is not valid UTF-8"
-            ) from error
-        try:
-            value = json.loads(text)
-        except ValueError as error:
-            raise RuntimeError(
-                "Native Python resource probe output is not valid JSON"
-            ) from error
-        if not isinstance(value, dict):
-            raise RuntimeError(
-                "Native Python resource probe output is not a JSON object"
-            )
-        for name in (
-            "stdlib", "platstdlib", "LIBDIR", "LDLIBRARY",
-            "INSTSONAME", "LIBRARY", "PY3LIBRARY",
-        ):
-            if name not in value or (
-                value[name] is not None
-                and not isinstance(value[name], str)
-            ):
-                raise RuntimeError(
-                    "Native Python resource probe returned an invalid manifest"
-                )
-        return value
-
-    def _buildPythonResources(
-        self, executable: str, manifest: dict,
-    ) -> tuple[Path, ...]:
-        target = self._lexicalPath(executable)
-        candidates: list[Path] = [
-            self.transportPath(), target, target.resolve(),
-        ]
-        for name in ("stdlib", "platstdlib"):
-            value = manifest.get(name)
-            if not isinstance(value, str) or not value:
-                continue
-            path = self._lexicalPath(value)
-            if not path.exists():
-                continue
-            candidates.append(path)
-            dynamic = self._lexicalPath(path / "lib-dynload")
-            if dynamic.exists():
-                candidates.append(dynamic)
-        libdir = manifest.get("LIBDIR")
-        if isinstance(libdir, str) and libdir:
-            directory = self._lexicalPath(libdir)
-            for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
-                value = manifest.get(name)
-                if not isinstance(value, str) or not value:
-                    continue
-                library = self._lexicalPath(directory / value)
-                if library.exists():
-                    candidates.extend((library, library.resolve()))
-        return self._uniqueResources(candidates)
-
-    def _pythonResources(self) -> tuple[Path, ...]:
-        if self._python_resource_paths is not None:
-            return self._python_resource_paths
-        executable = self._lexicalPath(self._executable)
-        candidates: list[Path] = [
-            self.transportPath(), executable, executable.resolve(),
-        ]
-        for name in ("stdlib", "platstdlib"):
-            value = sysconfig.get_path(name)
-            if not value:
-                continue
-            path = self._lexicalPath(value)
-            if not path.exists():
-                continue
-            candidates.append(path)
-            dynamic = self._lexicalPath(path / "lib-dynload")
-            if dynamic.exists():
-                candidates.append(dynamic)
-        libdir = sysconfig.get_config_var("LIBDIR")
-        if libdir:
-            directory = self._lexicalPath(libdir)
-            for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
-                value = sysconfig.get_config_var(name)
-                if not value:
-                    continue
-                library = self._lexicalPath(directory / value)
-                if library.exists():
-                    candidates.extend((library, library.resolve()))
-        return self._uniqueResources(candidates)
-
-    def requirements(self) -> EnvironmentRequirements:
-        readOnly = self._pythonResources()
-        return EnvironmentRequirements(
-            workDirectory=self._runtime.paths.workspace,
-            executable=self._executable,
-            readOnlyPaths=readOnly,
-            environment=self._environment(),
-        )
-
     def listModels(self) -> list[ModelSpec]:
-        with self.modelEnvironment() as scope:
-            return self._listModels(scope)
+        return self._listModels()
 
-    def _listModels(self, scope) -> list[ModelSpec]:
-        environment = scope.environment(self._environment())
+    def _listModels(self) -> list[ModelSpec]:
         payload = {
             "operation": "models",
             "url": self._base_url + "/models",
@@ -300,12 +164,9 @@ class NativeHarness(Harness):
         }
         process = self.runner.run(
             [self._executable, "-I", str(self.transportPath())],
-            cwd=scope.work_directory,
-            environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
             timeout=self._request_timeout,
             cancellation=None,
-            runEnvironment=scope,
             encodingErrors="strict",
         )
         if process.status == "cancelled":
@@ -448,10 +309,6 @@ class NativeHarness(Harness):
         return messages
 
     def _request(self, messages: list[dict]):
-        scope = self.runEnvironment
-        environment = scope.environment(
-            self._environment(), self.runInputs,
-        )
         payload = {
             "url": self._endpoint,
             "model": self._modelIdentifier(),
@@ -465,12 +322,9 @@ class NativeHarness(Harness):
             payload["reasoning_effort"] = model.reasoning
         process = self.runner.run(
             [self._executable, "-I", str(self.transportPath())],
-            cwd=scope.work_directory,
-            environment=environment,
             input=json.dumps(payload, ensure_ascii=False),
             timeout=self._request_timeout,
             cancellation=self.cancellationRequested,
-            runEnvironment=scope,
             encodingErrors="strict",
         )
         if process.status == "cancelled":
@@ -533,16 +387,11 @@ class NativeHarness(Harness):
                 NativeTools.failureContent("error", message),
                 "error", error=message,
             )
-        scope = self.runEnvironment
-        environment = scope.environment(self._environment(), self.runInputs)
         process = self.runner.run(
             values["argv"],
-            cwd=scope.work_directory,
-            environment=environment,
             input=values["input"],
             timeout=None,
             cancellation=self.cancellationRequested,
-            runEnvironment=scope,
             encodingErrors="replace",
         )
         if process.status == "cancelled":

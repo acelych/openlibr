@@ -221,6 +221,12 @@ class ConfigBinding:
     def logsPath(self) -> Path | None:
         return None if self.config is None else self.config.getPath("logs")
 
+    @property
+    def resolvedLibraryPath(self) -> Path | None:
+        """Return the library identity used for checkpoints, not for display."""
+        path = self.libraryPath
+        return None if path is None else Path(path).expanduser().resolve()
+
     def source(self) -> dict[str, str | None]:
         return {
             "config": str(self.path),
@@ -232,10 +238,7 @@ class ConfigBinding:
     def resolveLogFile(self, value: object) -> Path | None:
         if self.config is None or not isinstance(value, str) or not value:
             return None
-        candidate = Path(value).expanduser()
-        if not candidate.is_absolute():
-            candidate = self.config.configDirectory / candidate
-        return candidate.resolve()
+        return Path(value)
 
 
 def loadConfig(

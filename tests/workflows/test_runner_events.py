@@ -2,13 +2,14 @@
 
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
 
 from openlibr import Config
-from openlibr.agent import AgentContext, AgentResult
+from openlibr.agent import AgentContext, AgentResult, EnvironmentUnavailable
 from openlibr.cli.knowledge import taskGet, taskSet
 from openlibr.logging import RunLog
 from openlibr.storage.library import KnowledgeLibrary
@@ -22,9 +23,14 @@ from openlibr.workflows.runner import WorkflowRunner, _ObservedController, _RunO
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture(autouse=True)
+def runFromTemporaryDirectory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
 def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}})
+    config.update({"paths": {"library": str(tmp_path / "library")}})
     config.save()
     return config
 
@@ -226,7 +232,7 @@ def test_state_completed_logged_after_normal_confirmation(tmp_path):
 
     class AskExecutor:
         def newContext(self):
-            return AgentContext("ask", tmp_path)
+            return AgentContext("ask")
 
         def run(self, context, message):
             environment = context.environment()
@@ -265,7 +271,7 @@ def test_state_completed_logged_on_finish_only_confirmation(tmp_path):
 
     class FinishExecutor:
         def newContext(self):
-            return AgentContext("finish", tmp_path)
+            return AgentContext("finish")
 
         def run(self, context, message):
             assert "loopback" in context.requiredCapabilities()
@@ -322,7 +328,7 @@ def test_runner_creates_one_agent_per_business_state_and_reuses_within_state(
             self.processed = []
 
         def newContext(self):
-            return AgentContext("state", tmp_path)
+            return AgentContext("state")
 
         def run(self, context, message):
             while (task := controller.task()) is not None:
@@ -364,7 +370,7 @@ def test_runner_reuses_agent_when_action_changes_within_activity(tmp_path):
                 self.calls = []
 
             def newContext(self):
-                return AgentContext("state", tmp_path)
+                return AgentContext("state")
 
             def run(self, context, message):
                 task = controller.task()
@@ -403,7 +409,7 @@ def test_runner_creates_new_agent_when_activity_advances(tmp_path):
                 self.identity = object()
 
             def newContext(self):
-                return AgentContext("state", tmp_path)
+                return AgentContext("state")
 
             def run(self, context, message):
                 task = controller.task()
@@ -435,7 +441,7 @@ def test_runner_reuses_agent_for_task_and_finish_only_in_same_activity(tmp_path)
                 self.calls = []
 
             def newContext(self):
-                return AgentContext("state", tmp_path)
+                return AgentContext("state")
 
             def run(self, context, message):
                 task = controller.task()
@@ -465,7 +471,7 @@ def test_agent_success_without_state_completion_does_not_log_state_completed(tmp
 
     class SuccessfulButIdleExecutor:
         def newContext(self):
-            return AgentContext("idle", tmp_path)
+            return AgentContext("idle")
 
         def run(self, context, message):
             assert "loopback" in context.requiredCapabilities()
@@ -496,7 +502,7 @@ def test_confirmation_persistence_failure_does_not_log_state_completed(tmp_path)
 
     class FinishExecutor:
         def newContext(self):
-            return AgentContext("finish", tmp_path)
+            return AgentContext("finish")
 
         def run(self, context, message):
             assert "loopback" in context.requiredCapabilities()
@@ -517,7 +523,7 @@ class InProcessAgent:
         self.base = base
 
     def newContext(self):
-        return AgentContext("run log", self.base)
+        return AgentContext("run log")
 
     def run(self, context, message):
         environment = context.environment()
@@ -557,7 +563,7 @@ def test_agent_that_exits_before_state_completion_does_not_advance(tmp_path):
 
     class EarlyExit:
         def newContext(self):
-            return AgentContext("early-exit", tmp_path / "work")
+            return AgentContext("early-exit")
 
         def run(self, context, message):
             first = controller.task()
@@ -582,7 +588,7 @@ def test_runner_uses_a_private_task_file_and_declares_loopback(tmp_path):
 
     class FakeAgent:
         def newContext(self):
-            return AgentContext("task-file", tmp_path / "work")
+            return AgentContext("task-file")
 
         def run(self, context, message):
             environment = context.environment()
@@ -615,7 +621,7 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
 
     class FakeAgent:
         def newContext(self):
-            return AgentContext("status", tmp_path / "work")
+            return AgentContext("status")
 
         def run(self, context, message):
             return AgentResult(runtimeStatus)
@@ -623,6 +629,214 @@ def test_runner_preserves_failure_and_cancellation_status(tmp_path, runtimeStatu
     result = WorkflowRunner(controller).run(lambda: FakeAgent())
     assert result.status == expected
     assert controller.activity == "initialize_experience"
+
+
+def test_agent_construction_failure_returns_a_safe_failed_result(tmp_path):
+    controller = addController(tmp_path)
+
+    class FailingFactory:
+        def __call__(self):
+            raise RuntimeError(
+                "connection refused: http://127.0.0.1:12345 key=private"
+            )
+
+    result = WorkflowRunner(controller).run(FailingFactory())
+
+    assert result.status == "failed"
+    assert "活动 initialize_experience（阶段 prepare_input）" in result.reason
+    assert "Agent 初始化失败" in result.reason
+    assert "没有可公开的具体原因" in result.reason
+    assert "模型发现" not in result.reason
+    for leaked in ("connection refused", "127.0.0.1", "private"):
+        assert leaked not in result.reason
+    assert controller.activity == "initialize_experience"
+    assert controller.task() is not None
+    assert not controller.finished
+
+
+def test_agent_construction_network_failure_reports_a_verifiable_reason(tmp_path):
+    controller = addController(tmp_path)
+
+    class FailingFactory:
+        def __call__(self):
+            raise RuntimeError(
+                "Model listing request failed: "
+                "HTTP request failed with status 401"
+            )
+
+    result = WorkflowRunner(controller).run(FailingFactory())
+
+    assert result.status == "failed"
+    assert "活动 initialize_experience（阶段 prepare_input）" in result.reason
+    assert "Agent 初始化失败" in result.reason
+    assert "HTTP 401（认证失败" in result.reason
+    assert controller.activity == "initialize_experience"
+    assert not controller.finished
+
+
+def test_agent_environment_failure_returns_environment_specific_result(tmp_path):
+    controller = addController(tmp_path)
+
+    class FailingFactory:
+        def __call__(self):
+            raise EnvironmentUnavailable("Sandbox backend not found: bwrap")
+
+    result = WorkflowRunner(controller).run(FailingFactory())
+
+    assert result.status == "failed"
+    assert "活动 initialize_experience（阶段 prepare_input）" in result.reason
+    assert "执行环境不可用" in result.reason
+    assert "EnvironmentUnavailable" in result.reason
+    assert "构造阶段失败" not in result.reason
+    assert "Sandbox backend" not in result.reason
+
+
+def test_agent_construction_failure_preserves_consumed_state(tmp_path):
+    controller = askController(tmp_path)
+    task = controller.task()
+    controller.submit(ANSWER, task.taskId)
+    before = controller.checkpoint()
+
+    class FailingFactory:
+        def __call__(self):
+            raise RuntimeError("model discovery failed")
+
+    result = WorkflowRunner(controller).run(FailingFactory())
+
+    assert result.status == "failed"
+    assert controller.stateComplete
+    assert not controller.stateEndConfirmed
+    assert controller.checkpoint() == before
+
+
+def test_runner_does_not_forward_untrusted_error_text(tmp_path):
+    controller = addController(tmp_path)
+
+    class FakeAgent:
+        def newContext(self):
+            return AgentContext("status")
+
+        def run(self, context, message):
+            return AgentResult(
+                "failed", error="private provider body /secret/path",
+                errorKind="harness",
+            )
+
+    result = WorkflowRunner(controller).run(lambda: FakeAgent())
+
+    assert result.status == "failed"
+    assert "prepare_input" in result.reason
+    assert "没有可公开的具体原因" in result.reason
+    for leaked in ("private provider body", "/secret/path"):
+        assert leaked not in result.reason
+
+
+def test_runner_explains_a_local_http_failure_at_the_failed_stage(tmp_path):
+    controller = addController(tmp_path)
+
+    class FakeAgent:
+        def newContext(self):
+            return AgentContext("status")
+
+        def run(self, context, message):
+            return AgentResult(
+                "failed",
+                error=(
+                    "RuntimeError: Model HTTP request failed: "
+                    "HTTP request failed with status 500"
+                ),
+                errorKind="harness",
+            )
+
+    result = WorkflowRunner(controller).run(lambda: FakeAgent())
+
+    assert result.status == "failed"
+    assert "prepare_input" in result.reason
+    assert "HTTP 500" in result.reason
+    assert "RuntimeError" not in result.reason
+
+
+@pytest.mark.parametrize("status,errorKind,error,expected", [
+    (
+        "failed", "harness",
+        "RuntimeError: Model HTTP request failed: "
+        "Network request failed: secret_token /private/path",
+        "没有可公开的具体原因",
+    ),
+    (
+        "unsupported", "unsupported",
+        "Unsupported features: secret_token", "Agent 不支持所需能力",
+    ),
+    (
+        "failed", "harness",
+        "RuntimeError: Model HTTP request failed: "
+        "Network request failed: secret_token",
+        "无法连接模型服务",
+    ),
+])
+def test_runner_does_not_print_untrusted_network_or_unsupported_tokens(
+    tmp_path, status, errorKind, error, expected,
+):
+    controller = addController(tmp_path)
+
+    class FakeAgent:
+        def newContext(self):
+            return AgentContext("status")
+
+        def run(self, context, message):
+            return AgentResult(status, error=error, errorKind=errorKind)
+
+    result = WorkflowRunner(controller).run(lambda: FakeAgent())
+
+    assert result.status == "failed"
+    assert "prepare_input" in result.reason
+    assert expected in result.reason
+    for leaked in ("secret_token", "/private/path"):
+        assert leaked not in result.reason
+
+
+@pytest.mark.parametrize("status,errorKind,error,expected", [
+    (
+        "failed", "harness",
+        "RuntimeError: Model HTTP request failed: "
+        "HTTP request failed with status 401",
+        "HTTP 401（认证失败",
+    ),
+    (
+        "failed", "harness",
+        "RuntimeError: Model HTTP request failed: "
+        "Network request failed: ConnectionRefusedError",
+        "无法连接模型服务",
+    ),
+    (
+        "failed", "harness",
+        "RuntimeError: Model HTTP request timed out after 2 seconds",
+        "模型服务请求超时",
+    ),
+    ("failed", "harness", "Process exited with code 3", "子进程退出（代码 3）"),
+    ("failed", "harness", "OpenCode version probe timed out after 5 seconds", "OpenCode 版本检查超时"),
+    ("failed", "harness", "Model HTTP request failed: HTTP request timed out", "模型服务请求超时"),
+    (
+        "unsupported", "unsupported", "Unsupported features: loopback",
+        "Agent 不支持所需能力：loopback",
+    ),
+])
+def test_runner_explains_local_failure_categories(
+    tmp_path, status, errorKind, error, expected,
+):
+    controller = addController(tmp_path)
+
+    class FakeAgent:
+        def newContext(self):
+            return AgentContext("status")
+
+        def run(self, context, message):
+            return AgentResult(status, error=error, errorKind=errorKind)
+
+    result = WorkflowRunner(controller).run(lambda: FakeAgent())
+
+    assert result.status == "failed"
+    assert expected in result.reason
 
 
 def test_run_log_tracks_consumed_tasks_without_payloads(tmp_path):
@@ -719,3 +933,77 @@ def test_observer_monotonic_clocks_ignore_replayed_tasks(tmp_path, monkeypatch):
         observed.submit({"expId": second.itemId, "connect": []}, second.taskId)
         assert run.state["current"]["elapsed"] == {"state": 3.0, "action": 2.0, "item": 0.0}
         run.finish("incomplete")
+
+
+def test_runner_publishes_construction_failure_with_current_stage(tmp_path):
+    config = configured(tmp_path)
+    controller = addController(tmp_path)
+
+    class FailingFactory:
+        def __call__(self):
+            raise RuntimeError(
+                "Model listing request failed: "
+                "HTTP request failed with status 401"
+            )
+
+    with RunLog.open(config, "add") as run:
+        result = WorkflowRunner(controller).run(FailingFactory(), run)
+        run.finish("failed", reason={"code": "workflow_failed"})
+
+    assert result.status == "failed"
+    log, entries = records(config)
+    published = [
+        entry for entry in entries
+        if entry["data"].get("trigger") == "agent_construction_failed"
+    ]
+    assert published
+    data = published[-1]["data"]
+    assert data["to"]["activity"] == "initialize_experience"
+    assert data["to"]["action"] == "prepare_input"
+    assert data["reason"] == {"code": "RuntimeError"}
+    assert "HTTP request failed with status 401" not in log.read_text()
+
+
+def test_runner_fatal_reason_names_the_current_stage(tmp_path):
+    controller = addController(tmp_path)
+
+    result = WorkflowRunner(controller)._fatal("workflow_faulted")
+
+    assert result.status == "failed"
+    assert "活动 initialize_experience（阶段 prepare_input）" in result.reason
+    assert "工作流通道失败" in result.reason
+    assert "workflow_faulted" in result.reason
+
+
+@pytest.mark.parametrize("error,expected", [
+    (
+        "NativeProtocolError: Model response has no completion choice",
+        "模型响应缺少 completion choice",
+    ),
+    (
+        "NativeProtocolError: Model response had an invalid finish reason",
+        "模型响应的结束标记无效",
+    ),
+    (
+        "NativeProtocolError: Model response has no final text",
+        "模型响应没有合规回答",
+    ),
+])
+def test_runner_explains_local_native_protocol_failures(
+    tmp_path, error, expected,
+):
+    controller = addController(tmp_path)
+
+    class FakeAgent:
+        def newContext(self):
+            return AgentContext("status")
+
+        def run(self, context, message):
+            return AgentResult("failed", error=error, errorKind="harness")
+
+    result = WorkflowRunner(controller).run(lambda: FakeAgent())
+
+    assert result.status == "failed"
+    assert "活动 initialize_experience（阶段 prepare_input）" in result.reason
+    assert expected in result.reason
+    assert "NativeProtocolError" not in result.reason

@@ -11,10 +11,21 @@ import pytest
 
 from openlibr.agent.harness import Harness, HarnessProducts
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
-from openlibr.agent.utils import HarnessConfig, ModelSpec
+from openlibr.agent import AgentConfigBuilder
+from openlibr.agent.utils import ModelSpec
 
 
 pytestmark = pytest.mark.unit
+
+
+class NeutralHarness(Harness):
+    name = "neutral"
+
+    def listModels(self):
+        return []
+
+    def execute(self):
+        pass
 
 
 def test_configuration_modules_are_split_by_responsibility():
@@ -39,6 +50,7 @@ def test_single_abstract_harness_and_shared_lifecycle():
     assert not hasattr(Harness, "_executeNative")
     assert not hasattr(Harness, "_setRuntime")
     assert not hasattr(Harness, "validateInstallation")
+    assert not hasattr(Harness, "copyWorkspace")
     for name in ("implementations", "names", "unregister"):
         assert not hasattr(Harness, name)
     assert not isabstract(OpenCodeHarness)
@@ -69,8 +81,8 @@ def test_products_are_explicit_types_not_a_catalog():
     "method",
     [
         "_runInContext", "_runLocked", "_startRun", "_validateContext",
-        "_validateRunArguments", "_executeWithScope", "tokenUsage",
-        "validate", "complete", "fail", "cancel",
+        "_validateRunArguments", "_executeWithScope", "_listModelsGuarded",
+        "tokenUsage", "validate", "complete", "fail", "cancel",
     ],
 )
 def test_shared_lifecycle_methods_cannot_be_overridden(method):
@@ -95,9 +107,6 @@ def test_subclasses_may_implement_hooks():
 
         def listModels(self):
             return [ModelSpec("hook", "model")]
-
-        def requirements(self):
-            return super().requirements()
 
         def _createSerializer(self):
             return super()._createSerializer()
@@ -135,27 +144,33 @@ def test_fixed_provider_id_requires_provider_required():
 
 
 def test_adapter_extension_defaults_are_product_neutral():
-    group = HarnessConfig(None)
+    builder = AgentConfigBuilder()
+    builder.harness(NeutralHarness)
+    config = builder.build()
+    assert not hasattr(Harness, "executable")
+    assert not hasattr(NativeHarness, "executable")
+    assert not hasattr(OpenCodeHarness, "executable")
     assert Harness.supportedVersion is None
     assert OpenCodeHarness.supportedVersion == "1.19.4"
     assert NativeHarness.supportedVersion is None
-    assert Harness.prerequisitePaths(group) == ()
-    assert Harness.protectedPaths(group) == ()
-    assert Harness.protectedPaths(group, environment={}) == ()
+    assert Harness.prerequisitePaths(config) == ()
     Harness.validateExecutionPolicy(object())
     assert Harness.modelSelector(ModelSpec("vendor", "model")) == "vendor/model"
     assert Harness.formatModel(ModelSpec("vendor", "model")) == "vendor/model"
     assert NativeHarness.modelSelector(ModelSpec("native", "model")) == "model"
     assert NativeHarness.formatModel(ModelSpec("native", "model")) == "model"
     assert ("HTTP worker", NativeHarness.transportPath()) in (
-        NativeHarness.prerequisitePaths(group)
+        NativeHarness.prerequisitePaths(config)
     )
-    protected = OpenCodeHarness.protectedPaths(group)
-    assert any(path.name == "auth.json" for path in protected)
-    with pytest.raises(ValueError, match="network=False"):
-        NativeHarness.validateExecutionPolicy(
-            type("Policy", (), {"mode": "host", "network": False})(),
-        )
+
+
+def test_run_scope_is_not_a_public_execution_contract():
+    import openlibr.agent.exec as execution
+
+    assert not hasattr(execution, "RunEnvironment")
+    assert not hasattr(Harness, "runEnvironment")
+    assert not hasattr(Harness, "modelEnvironment")
+    assert not hasattr(Harness, "_environment")
 
 
 def imports(path):
@@ -256,7 +271,7 @@ assert "openlibr.agent.harness.entry" not in sys.modules
 assert "openlibr.config" not in sys.modules
 assert "openlibr.core" not in sys.modules
 assert "openlibr.workflows" not in sys.modules
-assert "RunEnvironment" in agent.__all__
+assert "RunEnvironment" not in agent.__all__
 '''
     result = subprocess.run(
         [sys.executable, "-I", "-c", code, str(root)], cwd=tmp_path,
@@ -265,14 +280,18 @@ assert "RunEnvironment" in agent.__all__
     assert result.returncode == 0, result.stderr
 
 
-def test_cli_leaves_execution_policy_assembly_to_pipeline():
+def test_cli_workflow_entry_delegates_to_the_business_invocation():
     package = Path(__file__).resolve().parents[2] / "openlibr"
     nodes = imports(package / "cli" / "workflows.py")
     assert all(
         not node.module or "harness" not in node.module.split(".")
         for node in nodes
     )
-    assert any(node.module == "pipeline" for node in nodes)
+    assert any(
+        node.module in {"workflows", "workflows.invocation"}
+        and any(name.name == "WorkflowInvocation" for name in node.names)
+        for node in nodes
+    )
 
 
 def test_workflow_controller_does_not_import_terminal_rendering():
@@ -289,9 +308,9 @@ def test_workflow_controller_does_not_import_terminal_rendering():
 
 def test_hook_callable_kind_is_enforced():
     class_hooks = (
-        "parseModel", "modelSelector", "formatModel", "protectedPaths",
-        "prerequisitePaths", "_validateFixedConfig", "validateExecutionPolicy",
-        "default", "_configure",
+        "parseModel", "modelSelector", "formatModel",
+        "prerequisitePaths", "_validateOptions", "_validateFixedConfig",
+        "validateExecutionPolicy", "default", "_configure",
     )
     for hook in class_hooks:
         with pytest.raises(TypeError, match="class-level hook"):
@@ -301,7 +320,7 @@ def test_hook_callable_kind_is_enforced():
             )
 
     instance_hooks = (
-        "requirements", "_createSerializer", "listModels", "execute",
+        "_createSerializer", "listModels", "execute",
     )
     for hook in instance_hooks:
         with pytest.raises(TypeError, match="instance-level hook"):
@@ -309,3 +328,40 @@ def test_hook_callable_kind_is_enforced():
                 f"WrongInstanceHook_{hook.lstrip('_')}",
                 (Harness,), {hook: classmethod(lambda cls, *args: None)},
             )
+
+
+def test_failed_harness_construction_releases_the_execution_binding(
+    tmp_path, monkeypatch,
+):
+    import openlibr.agent.harness.base as baseModule
+
+    closed = []
+
+    class FakeExecution:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def close(self):
+            closed.append(True)
+
+    class BrokenSerializerHarness(Harness):
+        name = "broken-serializer"
+
+        def listModels(self):
+            return []
+
+        def execute(self):
+            pass
+
+        def _createSerializer(self):
+            raise RuntimeError("serializer failed")
+
+    monkeypatch.setattr(baseModule, "ExecutionEnvironment", FakeExecution)
+    builder = AgentConfigBuilder()
+    builder.harness(BrokenSerializerHarness)
+    builder.env.workspace(tmp_path)
+    cfg = builder.build()
+
+    with pytest.raises(RuntimeError, match="serializer failed"):
+        BrokenSerializerHarness(cfg)
+    assert closed == [True]

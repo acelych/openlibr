@@ -6,7 +6,6 @@ import base64
 import binascii
 import hashlib
 import mimetypes
-import os
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -147,23 +146,24 @@ class ResourceRef:
 
     @staticmethod
     def _checkFile(path: Path) -> Path:
-        normalized = Path(os.path.abspath(path))
-        candidate = Path(normalized.anchor)
-        for part in normalized.parts[1:]:
-            candidate = candidate / part
-            if candidate.is_symlink():
-                raise ValueError(f"Resource path is a symlink: {normalized}")
+        candidate = Path(path)
+        walked = Path(candidate.anchor) if candidate.is_absolute() else Path()
+        parts = candidate.parts[1:] if candidate.is_absolute() else candidate.parts
+        for part in parts:
+            walked = walked / part
+            if walked.is_symlink():
+                raise ValueError(f"Resource path is a symlink: {candidate}")
         try:
-            status = normalized.stat()
+            status = candidate.stat()
         except FileNotFoundError as error:
-            raise FileNotFoundError(normalized) from error
+            raise FileNotFoundError(candidate) from error
         except NotADirectoryError as error:
             raise ValueError(
-                f"Resource ancestor is not a directory: {normalized}"
+                f"Resource ancestor is not a directory: {candidate}"
             ) from error
         if not stat.S_ISREG(status.st_mode):
-            raise ValueError(f"Resource is not a regular file: {normalized}")
-        return normalized
+            raise ValueError(f"Resource is not a regular file: {candidate}")
+        return candidate
 
     @classmethod
     def _readFile(cls, path: Path) -> bytes:
@@ -1010,7 +1010,7 @@ class ResourceManager:
             raise TypeError("Resource path must be a path")
         if isinstance(path, str) and not path.strip():
             raise ValueError("Resource path must not be empty")
-        return Path(os.path.abspath(Path(path).expanduser()))
+        return Path(path)
 
     def addFile(
         self,
@@ -1305,7 +1305,6 @@ class AgentContext:
     def __init__(
         self,
         id: str,
-        base: Path | str,
         *,
         revision: int = 0,
         productSessionID: str | None = None,
@@ -1314,10 +1313,6 @@ class AgentContext:
     ) -> None:
         if not isinstance(id, str) or not id:
             raise ValueError("Context id must be a nonempty string")
-        if not isinstance(base, (str, Path)):
-            raise TypeError("Context base must be a path")
-        if isinstance(base, str) and not base.strip():
-            raise ValueError("Context base must not be empty")
         if type(revision) is not int or revision < 0:
             raise ValueError("Context revision must be a nonnegative integer")
         if productSessionID is not None and (
@@ -1329,7 +1324,6 @@ class AgentContext:
         if resources is not None and not isinstance(resources, ResourceManager):
             raise ValueError("Context resources must be a ResourceManager")
         self._id = id
-        self._base = Path(base).expanduser().resolve()
         self._revision = revision
         self._product_session_id = productSessionID
         self._body = body if body is not None else BodyManager()
@@ -1355,10 +1349,6 @@ class AgentContext:
         ):
             raise ValueError(f"Invalid context id: {identifier!r}")
         return identifier
-
-    @property
-    def base(self) -> Path:
-        return self._base
 
     @property
     def revision(self) -> int:
@@ -1456,15 +1446,13 @@ class AgentContext:
     def _newEntryId() -> str:
         return f"ent-{uuid4().hex}"
 
-    def _resolvePath(self, path: Path | str) -> Path:
+    @staticmethod
+    def _sourcePath(path: Path | str) -> Path:
         if not isinstance(path, (str, Path)):
             raise TypeError("Context file source must be a path")
         if isinstance(path, str) and not path.strip():
             raise ValueError("Context file source must not be empty")
-        value = Path(path).expanduser()
-        if not value.is_absolute():
-            value = self._base / value
-        return Path(os.path.abspath(value))
+        return Path(path)
 
     @staticmethod
     def _mediaType(path: Path) -> str:
@@ -1503,7 +1491,7 @@ class AgentContext:
                 raise TypeError(
                     "Context sources must be paths or a sequence of paths"
                 )
-            path = self._resolvePath(item)
+            path = self._sourcePath(item)
             resource = self._resources.addFile(
                 path, self._mediaType(path),
                 loadMode=mode, required=required,
@@ -1612,7 +1600,7 @@ class AgentContext:
     ) -> Entry | None:
         if not isinstance(role, str) or not role:
             raise ValueError("Entry role must be a nonempty string")
-        normalized = self._resolvePath(path)
+        normalized = self._sourcePath(path)
         resource = self._resources.addFile(
             normalized, self._mediaType(normalized), loadMode=loadMode,
             required=required, revisionHint=revisionHint,
@@ -1748,7 +1736,6 @@ class AgentContext:
         return {
             "schemaVersion": _SCHEMA_VERSION,
             "id": self._id,
-            "base": str(self._base),
             "revision": self._revision,
             "productSessionID": self._product_session_id,
             "body": self._body.toDocument(),
@@ -1759,12 +1746,17 @@ class AgentContext:
     def fromDocument(
         cls,
         document: Mapping[str, object],
-        base: Path | str | None = None,
     ) -> "AgentContext":
         if not isinstance(document, Mapping):
             raise ValueError("Context document must be a mapping")
+        if "base" in document:
+            raise ValueError(
+                "Context document uses the removed 'base' field; old saved "
+                "contexts are not loaded because their resource paths would "
+                "change meaning: recreate the context"
+            )
         allowed = {
-            "schemaVersion", "id", "base", "revision", "productSessionID",
+            "schemaVersion", "id", "revision", "productSessionID",
             "body", "resources",
         }
         unknown = set(document) - allowed
@@ -1778,9 +1770,6 @@ class AgentContext:
             raise ValueError("Context schemaVersion must be 1")
         id = document.get("id")
         cls.validateId(id)
-        baseValue = base if base is not None else document.get("base")
-        if not isinstance(baseValue, (str, Path)):
-            raise ValueError("Context base must be a path")
         revision = document.get("revision")
         if type(revision) is not int or revision < 0:
             raise ValueError("Context revision must be a nonnegative integer")
@@ -1798,7 +1787,7 @@ class AgentContext:
             raise ValueError("Context body must be a mapping")
         body = BodyManager.fromDocument(bodyDocument, resources._resources)
         context = cls(
-            id, baseValue, revision=revision,
+            id, revision=revision,
             productSessionID=productSessionID, body=body, resources=resources,
         )
         context.validate()

@@ -24,7 +24,7 @@ def harnessFor(tmp_path, server, provider=None, **options):
 
 
 def contextFor(tmp_path, *alwaysOn):
-    context = AgentContext("native-context", tmp_path / "work")
+    context = AgentContext("native-context")
     for item in alwaysOn:
         context.setAlwaysOnText(item)
     return context

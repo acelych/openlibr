@@ -20,9 +20,9 @@ from ..prompts import PromptError, callerGuidance
 from ..workflows.controller import SubmissionResult, WorkflowError, WorkflowTask
 from ..workflows.ingest import addRequest, mergeRequest
 from ..workflows.retrieve import askRequest
+from ..workflows import WorkflowInvocation
 from ..workflows.runner import WorkflowResult
 from .knowledge import WorkflowClient, WorkflowClientError, runQuery
-from .workflows import WorkflowInvocation
 
 
 class _HelpRequested(Exception):
@@ -290,7 +290,7 @@ class CliParser:
         chat.add_argument("--message", required=True)
         chat.add_argument("--session")
         chat.add_argument("--work-dir", type=Path)
-        chat.add_argument("--harness-option", action="append", default=[], metavar="NAME=JSON", help="Product-specific override, validated by its Harness config schema")
+        chat.add_argument("--harness-option", action="append", default=[], metavar="NAME=JSON", help="model/environment/workspace are business inputs; other names are harness options validated by the selected Harness")
         self._parser = parser
         return parser
 
@@ -438,7 +438,7 @@ class CliApplication:
         except (
             _CliError, WorkflowClientError, _UsageError, TerminalSerializationError,
             OSError, ValueError, KeyError, TypeError, NotImplementedError,
-            EnvironmentUnavailable, WorkflowError, PromptError,
+            EnvironmentUnavailable, WorkflowError, PromptError, RuntimeError,
         ) as error:
             self.outlet.writeError(self._translateError(error))
             return 1
@@ -462,6 +462,22 @@ class CliApplication:
         if isinstance(error, TerminalSerializationError):
             stage, command = self.parser.queryErrorLocation(self.argv)
             return _CliError(error.problem, stage=stage, command=command)
+        if isinstance(error, EnvironmentUnavailable):
+            stage, command = self.parser.queryErrorLocation(self.argv)
+            return _CliError(
+                "执行环境不可用（EnvironmentUnavailable）",
+                stage=stage, command=command,
+            )
+        if isinstance(error, PromptError):
+            stage, command = self.parser.queryErrorLocation(self.argv)
+            return _CliError(str(error), stage=stage, command=command)
+        if isinstance(error, RuntimeError):
+            # Last-resort boundary for an adapter preflight or other unhandled
+            # runtime failure: never echo arbitrary third-party text.
+            stage, command = self.parser.queryErrorLocation(self.argv)
+            return _CliError(
+                "命令执行失败（RuntimeError）", stage=stage, command=command,
+            )
         return _CliError(str(error), command=self.parser.inferCommand(self.argv))
 
     def dispatch(self) -> object:
@@ -556,7 +572,9 @@ class CliApplication:
         if operation == "merge" and args.materials:
             raise ValueError("merge does not accept material paths")
         request = mergeRequest(args.merge) if operation == "merge" else addRequest(args.text, args.materials)
-        invocation = self.workflow_factory(config, request).prepare()
+        invocation = self.workflow_factory(
+            config, request, environment=self.environment,
+        ).prepare()
         failure: _CliError | None = None
         with RunLog.open(
             config, operation, checkpointKey=invocation.requestKey,
@@ -578,7 +596,9 @@ class CliApplication:
 
     def _ask(self, args: Namespace, config: Config) -> WorkflowResult:
         request = askRequest(args.question, args.materials)
-        invocation = self.workflow_factory(config, request).prepare()
+        invocation = self.workflow_factory(
+            config, request, environment=self.environment,
+        ).prepare()
         failure: _CliError | None = None
         with RunLog.open(config, "ask") as run:
             result = invocation.bind(run).runAsk()
@@ -606,6 +626,7 @@ class CliApplication:
     def _chat(self, args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliError:
         return ChatInvocation(
             args, config, run, agentFactory=self.agent_factory,
+            environment=self.environment,
         ).run()
 
 
@@ -730,31 +751,56 @@ class ChatInvocation:
 
     def __init__(
         self, args: Namespace, config: Config, run: RunLog,
-        agentFactory=None,
+        agentFactory=None, environment=None,
     ) -> None:
         self.args = args
         self.config = config
         self.log = run
         self.agent_factory = agentFactory if agentFactory is not None else createAgent
+        self.environment = {} if environment is None else dict(environment)
         self.agent = None
 
     def run(self) -> AgentResult | _CliError:
         self.log.publish(
             "running", activity="chat", action="assembling", trigger="request_received",
         )
-        call = self._prepare()
-        self.log.publish(
-            "running", activity="chat", action="executing",
-            current={"invocationId": call.invocation_id}, trigger="invocation_prepared",
-        )
-        self.log.logger(__name__, invocationId=call.invocation_id).info(
-            "Starting agent invocation", extra={"event": "invocation_started"})
-        result = self.agent.run(call.context, call.message)
-        self.log.publish("running", activity="chat", action="result_received", current={
-            "invocationId": call.invocation_id, "runtimeStatus": result.status,
-            "complete": result.complete,
-        }, trigger="invocation_finished")
-        return self._settle(result)
+        try:
+            try:
+                call = self._prepare()
+            except EnvironmentUnavailable:
+                # A missing isolation facility is a known environment
+                # condition, not a model or provider failure.
+                self.log.finish(
+                    "failed", reason={"code": "EnvironmentUnavailable"},
+                )
+                return _CliError(
+                    "装配阶段（assembling）执行环境不可用（EnvironmentUnavailable）；"
+                    "请检查沙箱隔离设施",
+                    command="chat",
+                )
+            except RuntimeError as error:
+                self.log.finish("failed", reason={"code": "RuntimeError"})
+                return _CliError(
+                    "装配阶段（assembling）"
+                    + WorkflowResult.constructionReason(error),
+                    command="chat",
+                )
+            self.log.publish(
+                "running", activity="chat", action="executing",
+                current={"invocationId": call.invocation_id},
+                trigger="invocation_prepared",
+            )
+            self.log.logger(__name__, invocationId=call.invocation_id).info(
+                "Starting agent invocation", extra={"event": "invocation_started"})
+            result = self.agent.run(call.context, call.message)
+            self.log.publish("running", activity="chat", action="result_received", current={
+                "invocationId": call.invocation_id, "runtimeStatus": result.status,
+                "complete": result.complete,
+            }, trigger="invocation_finished")
+            return self._settle(result)
+        finally:
+            if self.agent is not None:
+                self.agent.close()
 
     def _prepare(self) -> "ChatInvocation._Call":
         overrides = {}
@@ -766,6 +812,10 @@ class ChatInvocation:
                 overrides[key] = json.loads(value)
             except json.JSONDecodeError:
                 overrides[key] = value
+        overlay = overrides.get("environment", {})
+        if not isinstance(overlay, dict):
+            raise ValueError("environment option must be a JSON object")
+        overrides["environment"] = {**self.environment, **overlay}
         self.agent = self.agent_factory(
             self.config, projectDirectory=self.args.work_dir,
             overrides=overrides,
@@ -793,6 +843,7 @@ class ChatInvocation:
         self.log.finish(outcome, reason=reason)
         if not result.complete:
             return _CliError(
-                f"chat {outcome}: {result.error or result.status}", command="chat",
+                f"chat {outcome}: {WorkflowResult.failureReason(result)}",
+                command="chat",
             )
         return result

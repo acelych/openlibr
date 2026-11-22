@@ -32,7 +32,7 @@ class Config:
         self, configFile: str | Path, values: dict, *,
         implementations: Mapping[str, type] | None = None,
     ) -> None:
-        self._config_file = Path(configFile).expanduser().resolve()
+        self._config_file = Path(configFile)
         self._implementations = dict(
             HarnessProducts.mapping()
             if implementations is None else implementations
@@ -44,7 +44,7 @@ class Config:
     @staticmethod
     def _agentConfigFile() -> Path:
         """Resolve the Agent configuration hint through its single owner."""
-        return AgentConfig.configPath()
+        return AgentConfig.adapterDirectory() / "config.json"
 
     @staticmethod
     def defaults(
@@ -64,7 +64,7 @@ class Config:
             "model": None,
             "paths": {
                 "library": "library",
-                "workDirectory": None,
+                "workspace": None,
                 "alwaysOn": None,
                 "temporary": "tmp",
                 "artifacts": "artifacts",
@@ -80,7 +80,7 @@ class Config:
         implementations: Mapping[str, type] | None = None,
     ) -> "Config":
         location = (
-            Path(configFile).expanduser().resolve() if configFile is not None
+            Path(configFile) if configFile is not None
             else Path.home() / ".config" / "openlibr" / "config.json"
         )
         if not location.exists():
@@ -101,7 +101,7 @@ class Config:
     def revision(configFile: str | Path) -> str | None:
         """Return the raw file sha256, or None when the configuration is absent."""
         try:
-            data = Path(configFile).expanduser().read_bytes()
+            data = Path(configFile).read_bytes()
         except FileNotFoundError:
             return None
         return hashlib.sha256(data).hexdigest()
@@ -110,7 +110,7 @@ class Config:
     @contextmanager
     def lockFile(configFile: str | Path):
         """Hold a nonblocking exclusive lock beside one configuration path."""
-        path = Path(configFile).expanduser()
+        path = Path(configFile)
         lockFile = path.with_name(f".{path.name}.lock")
         lockFile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
@@ -147,6 +147,16 @@ class Config:
         """Return the OpenLibr-selected adapter product name, if any."""
         return self._values["harness"]
 
+    def harnessImplementation(self, implementations: Mapping[str, type] | None = None) -> type:
+        """Return the selected implementation from the application's product catalogue."""
+        if self.harness is None:
+            raise ValueError("OpenLibr harness is not configured")
+        products = self._implementations if implementations is None else implementations
+        impl = products.get(self.harness)
+        if not isinstance(impl, type):
+            raise ValueError(f"Unknown OpenLibr harness: {self.harness}")
+        return impl
+
     @property
     def model(self) -> str | None:
         """Return the OpenLibr-owned default model selector, if any."""
@@ -155,16 +165,19 @@ class Config:
     def toDict(self) -> dict:
         return deepcopy(self._values)
 
-    def resolvePath(self, value: str | Path) -> Path:
-        """Expand ~ and anchor relative resource paths at the config directory."""
-        path = Path(value).expanduser()
-        return (path if path.is_absolute() else self.configDirectory / path).resolve()
-
     def getPath(self, name: str) -> Path | None:
+        """Return the configured path as a plain ``Path`` value.
+
+        The configured spelling is preserved: relative values stay relative and
+        ``~`` is not expanded. Only an explicit ``ensureDirectory`` creates a
+        resource directory.
+        """
         if name not in self._values["paths"]:
             raise KeyError(f"Unknown resource path: {name}")
         value = self._values["paths"][name]
-        return None if value is None else self.resolvePath(value)
+        if value is None:
+            return None
+        return Path(value)
 
     def ensureDirectory(self, name: str) -> Path:
         """Create a named resource directory only when explicitly requested."""
@@ -320,7 +333,8 @@ class Config:
             if not isinstance(values[section], dict):
                 raise ValueError(f"{section} must be an object")
         removedPaths = set(values["paths"]) & {
-            "opencodeConfig", "opencodeDatabase", "opencodeAlwaysOn",
+            "workDirectory", "opencodeConfig", "opencodeDatabase",
+            "opencodeAlwaysOn",
         }
         if removedPaths:
             raise ValueError(

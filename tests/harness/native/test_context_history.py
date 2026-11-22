@@ -22,7 +22,7 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
     harness = nativeHarness(
         tmp_path, provider=nativeProvider(server.url + "/v1"),
     )
-    context = AgentContext("context", tmp_path / "work")
+    context = AgentContext("context")
     context.setAlwaysOnText("old system")
 
     context.appendUser("first question")
@@ -40,7 +40,7 @@ def test_reusing_a_context_sends_prior_history_and_a_new_context_does_not(
         {"role": "user", "content": "second question"},
     ]
 
-    other = AgentContext("other", tmp_path / "work")
+    other = AgentContext("other")
     other.setAlwaysOnText("other system")
     other.appendUser("third question")
     harness._runInContext(other)

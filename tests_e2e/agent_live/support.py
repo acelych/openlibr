@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,9 +18,17 @@ from pathlib import Path
 
 import pytest
 
-EXPECTED_OPENCODE = "1.19.4"
+MINIMUM_OPENCODE = "1.19.4"
 ROUND_TIMEOUT = 480
 EXCLUDED_TREE_PARTS = frozenset({"__pycache__", ".pytest_cache"})
+_VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def versionNumber(value: str) -> tuple[int, int, int] | None:
+    match = _VERSION.fullmatch(value.strip())
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.groups())
 
 
 def sha256(path: Path) -> str:
@@ -138,10 +147,16 @@ def preflight(requireSandbox: bool = True) -> dict[str, Path]:
                 f"opencode --version failed: {type(error).__name__}"
             )
         else:
-            reported = version.stdout.strip()
-            if version.returncode != 0 or reported != EXPECTED_OPENCODE:
+            reported = version.stdout.strip() or version.stderr.strip()
+            detected = versionNumber(reported)
+            minimum = versionNumber(MINIMUM_OPENCODE)
+            if (
+                version.returncode != 0
+                or detected is None or minimum is None
+                or detected < minimum
+            ):
                 problems.append(
-                    f"OpenCode {EXPECTED_OPENCODE} required; found "
+                    f"OpenCode {MINIMUM_OPENCODE} or newer required; found "
                     f"{reported or f'exit {version.returncode}'}"
                 )
 
@@ -181,9 +196,17 @@ def preflight(requireSandbox: bool = True) -> dict[str, Path]:
 
 def stageCredentials(
     resources: dict[str, Path], root: Path,
-) -> dict[str, Path]:
-    directory = root / "credentials"
+) -> tuple[dict[str, Path], Path]:
+    """Stage OpenCode credentials under an isolated XDG data home.
+
+    The sandbox projects declared paths at their original locations, so the
+    staged files are placed where OpenCode reads ``auth.json`` and
+    ``session.json``.  The returned data home is declared read-only to the run.
+    """
+    dataHome = root / "credentials" / "data"
+    directory = dataHome / "opencode"
     directory.mkdir(parents=True, mode=0o700)
+    os.chmod(dataHome, 0o700)
     os.chmod(directory, 0o700)
     staged: dict[str, Path] = {}
     for label in ("auth", "session"):
@@ -192,7 +215,7 @@ def stageCredentials(
         target.write_bytes(source.read_bytes())
         os.chmod(target, 0o600)
         staged[label] = target
-    return staged
+    return staged, dataHome
 
 
 def assertCleanImport(repo: Path) -> None:

@@ -5,28 +5,25 @@ Run from the project root with ``python -m examples.workflow_states``.
 The business controller is a small stand-in for the knowledge controller: it
 keeps a state/task queue and implements the same ``task``/``submit`` contract
 used by WorkflowChannel. ``WorkflowRunner`` opens a real WorkflowChannel for
-each business state. The Agent stand-in reads ``context.environment()`` and
-uses the same ``taskGet``/``taskSet`` client as ``openlibr task --get`` and
-``openlibr task --set``, so every submission carries the bound taskId and no
-call reaches ``controller.task()``/``finishTask()`` around the channel.
+each business state and creates one Agent for that state.
 
-The factory still calls the real ``createWorkflowAgent`` entry with the dummy
-harness; one Agent handles every task inside its state and advancing the state
-creates a fresh Agent. The first answer is deliberately rejected, so the
-example also shows a retry that keeps the same task bound.
+The adapter subclass implements only ``Harness.execute``. Inside the run it
+reads ``self.context.environment()`` and uses the same ``taskGet``/``taskSet``
+client as ``openlibr task --get`` and ``openlibr task --set``. Every
+submission happens while the Agent is running and carries the taskId bound by
+``taskGet``, so the context records the work as part of the run. The stand-in
+controller rejects the very first submission once; the adapter retries the
+same bound task and the state continues.
 """
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from openlibr import Config
-from openlibr.agent import (
-    AgentConfig,
-    AgentConfigBuilder,
-    EnvironmentPolicy,
-)
+from openlibr.agent import Agent, AgentConfig
 from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.pipeline import createWorkflowAgent
 from openlibr.workflows.controller import (
@@ -43,6 +40,37 @@ class _State:
     actions: tuple[str, ...]
 
 
+class _ChannelHarness(DummyHarness):
+    """Dummy adapter that drives the documented task client from ``execute``."""
+
+    name = "workflow-dummy"
+
+    def execute(self) -> None:
+        environment = self.context.environment()
+        task = taskGet(environment)
+        retried = False
+        while not isinstance(task, SubmissionResult):
+            receipt = self._submit(environment, task, retried)
+            retried = True
+            self.context.appendAssistant(receipt.text)
+            print(f"  {task.taskId} {task.action}: {receipt.text}")
+            task = taskGet(environment)
+        if not (task.stateComplete and not task.finished):
+            raise AssertionError("the state did not finish cleanly")
+        print(f"  context entries kept: {len(self.context.entries())}")
+        self.complete("state complete")
+
+    def _submit(self, environment, task, retried):
+        payload = {"action": task.action}
+        try:
+            return taskSet(environment, payload)
+        except WorkflowClientError as error:
+            if retried:
+                raise
+            print(f"  rejected (expected): {error}")
+            return taskSet(environment, payload)
+
+
 class _ChannelController:
     """Minimal controller with the taskId-binding contract of the channel."""
 
@@ -56,9 +84,11 @@ class _ChannelController:
         self._stateComplete = False
         self._stateEndConfirmed = False
         self._finished = False
+        self._rejectNext = True
         self.derivedVisible = False
         self.answer = None
         self.request = None
+        self.consumed: list[tuple[str, str, str]] = []
         self._createTask()
 
     def _createTask(self) -> None:
@@ -119,6 +149,12 @@ class _ChannelController:
             )
         if payload.get("action") != self._task.action:
             raise ValueError("answer action does not match the current task")
+        if self._rejectNext:
+            self._rejectNext = False
+            raise WorkflowError(
+                "The stand-in controller rejected this submission; retry the "
+                "same task"
+            )
         task = self._task
         self._served += 1
         if self._served >= len(self._states[self._stateIndex].actions):
@@ -133,6 +169,7 @@ class _ChannelController:
             nextTask=self._task,
         )
         self._receipts[task.taskId] = (canonical, receipt)
+        self.consumed.append((task.activity, task.action, task.taskId))
         return receipt
 
     def confirmStateEnd(self) -> None:
@@ -163,71 +200,24 @@ class _ChannelController:
         }
 
 
-class _ChannelAgent:
-    """Minimal Agent whose model loop is replaced by the real task channel."""
-
-    def __init__(self, agent, *, rejectFirst: bool) -> None:
-        self._agent = agent
-        self._rejectFirst = rejectFirst
-        self.processed: list[str] = []
-
-    def newContext(self):
-        return self._agent.newContext()
-
-    def run(self, context, message):
-        environment = context.environment()
-        result = self._agent.run(context, message)
-        if result.status != "succeeded":
-            return result
-        task = taskGet(environment)
-        if self._rejectFirst:
-            self._reject(environment, task)
-        while not isinstance(task, SubmissionResult):
-            self.processed.append(task.action)
-            receipt = taskSet(environment, {"action": task.action})
-            print(f"  {task.taskId} {task.action}: {receipt.text}")
-            task = taskGet(environment)
-        if not (task.stateComplete and not task.finished):
-            raise AssertionError("the state did not finish cleanly")
-        return result
-
-    def _reject(self, environment, task) -> None:
-        if isinstance(task, SubmissionResult):
-            return
-        try:
-            taskSet(environment, {"action": "deliberately-wrong"})
-        except WorkflowClientError as error:
-            print(f"  rejected (expected): {error}")
-        else:
-            raise AssertionError("the channel accepted an invalid submission")
-
-
 class _AgentFactory:
     """Create one real Agent at each business state boundary."""
 
     def __init__(
         self, config: Config, work: Path, controller: _ChannelController,
-        directory: Path, implementations: dict[str, type],
+        implementations: dict[str, type],
     ):
         self._config = config
         self._work = work
         self._controller = controller
-        self._directory = directory
         self._implementations = implementations
-        self.created = []
-        self._first = True
 
-    def __call__(self) -> _ChannelAgent:
-        agent = createWorkflowAgent(
+    def __call__(self) -> Agent:
+        print(f"create Agent for: {self._controller.activity}")
+        return createWorkflowAgent(
             self._config, self._work,
-            agentDirectory=self._directory,
             implementations=self._implementations,
         )
-        wrapped = _ChannelAgent(agent, rejectFirst=self._first)
-        self._first = False
-        self.created.append(wrapped)
-        print(f"create Agent for: {self._controller.activity}")
-        return wrapped
 
 
 class WorkflowStatesExample:
@@ -238,24 +228,20 @@ class WorkflowStatesExample:
         work = root / "work"
         work.mkdir()
         self._work = work
-        directory = AgentConfig.adapterDirectory(root / "agent")
-        implementations = {DummyHarness.name: DummyHarness}
-        self._directory = directory
+        implementations = {_ChannelHarness.name: _ChannelHarness}
         self._implementations = implementations
-        builder = AgentConfigBuilder()
-        builder.paths.workspace(work)
-        builder.paths.adapter(directory)
-        builder.exec.policy(EnvironmentPolicy(mode="sandbox", inherit_home=False))
-        builder.harness(DummyHarness)
-        builder.build().saveTo(directory, expectedRevision=None)
+        AgentConfig.createFrom(
+            root / "agent", {}, impl=_ChannelHarness,
+        )
         self._config = Config.load(
             root / "config.json", implementations=implementations,
         )
         self._config.update({
-            "harness": DummyHarness.name,
+            "harness": _ChannelHarness.name,
             "model": "dummy-model",
             "paths": {
                 "library": str(root / "library"),
+                "workspace": str(work),
                 "temporary": str(root / "tmp"),
                 "artifacts": str(root / "artifacts"),
             },
@@ -268,22 +254,29 @@ class WorkflowStatesExample:
             ("reorganize_prior", ("reorganize_tags", "edit_derived")),
         ])
         factory = _AgentFactory(
-            self._config, self._work, controller,
-            self._directory, self._implementations,
+            self._config, self._work, controller, self._implementations,
         )
         result = WorkflowRunner(
-            controller, workDirectory=self._work,
+            controller, workspace=self._work,
         ).run(factory)
 
         print(f"result: status={result.status} counts={result.counts}")
-        print(f"created Agents: {len(factory.created)}")
-        for agent in factory.created:
-            print(f"  handled tasks: {agent.processed}")
+        for activity, action, taskId in controller.consumed:
+            print(f"  {activity}: {action} ({taskId})")
 
 
 def main() -> None:
     with TemporaryDirectory(prefix="openlibr-workflow-states-") as root:
-        WorkflowStatesExample(Path(root)).run()
+        rootPath = Path(root)
+        previousAdapter = os.environ.get(AgentConfig.ENVIRONMENT)
+        os.environ[AgentConfig.ENVIRONMENT] = str(rootPath / "agent")
+        try:
+            WorkflowStatesExample(rootPath).run()
+        finally:
+            if previousAdapter is None:
+                os.environ.pop(AgentConfig.ENVIRONMENT, None)
+            else:
+                os.environ[AgentConfig.ENVIRONMENT] = previousAdapter
 
 
 if __name__ == "__main__":

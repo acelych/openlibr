@@ -1,15 +1,16 @@
 """The configured work subject and its result value."""
 
 from collections.abc import Mapping
-from copy import deepcopy
 import json
 import os
-import tempfile
 from pathlib import Path
+import shutil
+import tempfile
 from threading import Lock
 from uuid import uuid4
+import warnings
 
-from .utils.config import AgentConfig, AgentRuntime, ModelSpec
+from .utils.config import AgentConfig, ModelSpec
 from .utils.configbuilder import AgentConfigBuilder
 from .utils.context import AgentContext
 
@@ -18,7 +19,7 @@ class AgentResult:
     """Read-only snapshot of one run; diagnostics stay in events and logs."""
 
     _statuses = frozenset({"succeeded", "failed", "cancelled", "unsupported"})
-    _error_kinds = frozenset({None, "harness", "unsupported", "cancelled", "artifact"})
+    _error_kinds = frozenset({None, "harness", "unsupported", "cancelled"})
 
     def __init__(
         self,
@@ -83,11 +84,40 @@ class Agent:
     def __init__(self, builder: AgentConfigBuilder) -> None:
         if not isinstance(builder, AgentConfigBuilder):
             raise TypeError("Agent requires an AgentConfigBuilder")
-        self._runtime = builder.runtime()
         self._cfg = builder.build()
         self._run_lock = Lock()
         self._context_save_lock = Lock()
-        self._harness = self._buildHarness()
+        self._closed = False
+        self._harness = None
+        try:
+            self._harness = self._openHarness()
+            self._validateDiscoveredModels()
+        except BaseException:
+            try:
+                if self._harness is not None:
+                    self._releaseHarness()
+            except Exception:
+                pass
+            finally:
+                try:
+                    self._releaseConfiguration()
+                except Exception:
+                    pass
+                self._closed = True
+            raise
+
+    def _openHarness(self):
+        impl = self._cfg.harness.impl
+        if not isinstance(impl, type):
+            raise ValueError("Harness impl type must be selected before Agent")
+        harness = impl(self._cfg)
+        if getattr(harness, "cfg", None) is not self._cfg:
+            raise ValueError(
+                "Harness construction did not preserve the Agent configuration"
+            )
+        return harness
+
+    def _validateDiscoveredModels(self) -> None:
         catalog = tuple(self._harness.listModels())
         for candidate in catalog:
             if not isinstance(candidate, ModelSpec):
@@ -105,40 +135,23 @@ class Agent:
                 f"{configured.provider}/{configured.name}"
             )
 
-    def _buildHarness(self):
-        impl = self._cfg.harness.impl
-        harness = impl(self._cfg, self._runtime)
-        if harness.runtime != self._runtime:
-            raise ValueError(
-                "Harness construction did not preserve the Agent runtime"
-            )
-        return harness
+    def _releaseHarness(self) -> None:
+        self._harness.close()
+
+    def _releaseConfiguration(self) -> None:
+        """Release config-owned resources; the Agent is their sole owner."""
+        self._cfg._releaseResources()
 
     @property
     def cfg(self) -> AgentConfig:
-        return deepcopy(self._cfg)
-
-    @property
-    def runtime(self) -> AgentRuntime:
-        return self._runtime
+        return self._cfg
 
     def toBuilder(self) -> AgentConfigBuilder:
-        """Return a builder seeded with both the static config and this runtime.
+        """Return an independent builder seeded with this Agent's inputs."""
+        return self._cfg.toBuilder()
 
-        Unlike ``AgentConfig.toBuilder()``, which is static-only, the derived
-        builder keeps the workspace, adapter directory, environment and exec
-        policy used by this Agent.
-        """
-        builder = AgentConfigBuilder(self._cfg)
-        builder.paths.workspace(self._runtime.paths.workspace)
-        builder.paths.adapter(self._runtime.paths.adapter)
-        builder.environment.update(self._runtime.environment)
-        builder.exec.policy(self._runtime.exec)
-        return builder
-
-    def newContext(self, base: Path | str | None = None) -> AgentContext:
-        location = self._runtime.paths.workspace if base is None else base
-        return AgentContext(uuid4().hex, location)
+    def newContext(self) -> AgentContext:
+        return AgentContext(uuid4().hex)
 
     def loadContext(self, id: str) -> AgentContext:
         path = self._contextPath(id)
@@ -164,6 +177,7 @@ class Agent:
             self._run_lock.release()
 
     def _saveContextLocked(self, context: AgentContext, identifier: str) -> None:
+        self._cfg.ensureDirectory()
         directory = self._contextDirectory()
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
@@ -188,39 +202,92 @@ class Agent:
         context.setRevision(newRevision)
 
     def listContexts(self) -> list[str]:
-        directory = self._contextDirectory()
-        if not directory.is_dir():
-            return []
-        identifiers = [
-            entry.name[: -len(".json")]
-            for entry in os.scandir(directory)
-            if entry.name.endswith(".json")
-            and entry.is_file(follow_symlinks=False)
-        ]
-        return sorted(identifiers)
+        return list(self._cfg.contexts())
+
+    def copyWorkspace(self, destination: str | Path) -> Path | None:
+        """Export the Agent-owned temporary workspace to ``destination``."""
+        if not isinstance(destination, (str, Path)):
+            raise TypeError("copyWorkspace destination must be a path")
+        if isinstance(destination, str) and not destination.strip():
+            raise ValueError("copyWorkspace destination must not be empty")
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("Cannot copy the workspace while the agent is running")
+        try:
+            if self._closed:
+                raise RuntimeError("Cannot copy the workspace of a closed agent")
+            env = self._cfg.env
+            if env.requested_workspace is not None:
+                warnings.warn(
+                    "copyWorkspace has no effect for a caller-provided workspace",
+                    stacklevel=2,
+                )
+                return None
+            if not env.owns_workspace:
+                warnings.warn(
+                    "copyWorkspace has no Agent-owned workspace to export",
+                    stacklevel=2,
+                )
+                return None
+            workspace = env.workspace
+            if not workspace.is_dir():
+                warnings.warn(
+                    "copyWorkspace has no Agent-owned workspace to export",
+                    stacklevel=2,
+                )
+                return None
+            target = Path(destination)
+            self._validateWorkspaceDestination(target, workspace)
+            existing = target.exists()
+            if existing and not target.is_dir():
+                raise NotADirectoryError(target)
+            shutil.copytree(
+                workspace, target, dirs_exist_ok=existing, symlinks=True,
+            )
+            return target
+        finally:
+            self._run_lock.release()
+
+    @staticmethod
+    def _validateWorkspaceDestination(destination: Path, workspace: Path) -> None:
+        """Keep an export destination from overlapping the owned workspace."""
+        resolvedSource = workspace.resolve()
+        resolvedTarget = destination.resolve()
+        if (
+            resolvedTarget == resolvedSource
+            or resolvedTarget.is_relative_to(resolvedSource)
+        ):
+            raise ValueError(
+                "copyWorkspace destination must not be inside the Agent workspace"
+            )
+        if resolvedSource.is_relative_to(resolvedTarget):
+            raise ValueError(
+                "copyWorkspace destination must not contain the Agent workspace"
+            )
 
     def run(self, context: AgentContext, message: str) -> AgentResult:
         if not isinstance(context, AgentContext):
             raise TypeError("Agent run requires an AgentContext")
         if not isinstance(message, str) or not message.strip():
             raise ValueError("Agent run requires a nonempty message")
-        variables = context.environment()
-        cancellation = context.cancellation()
-        capabilities = set(context.requiredCapabilities())
-        onEvent = context.observer()
-
-        self._harness._validateRunInputs(
-            context,
-            cancellation=cancellation,
-            environment=variables,
-            requiredFeatures=capabilities,
-            onEvent=onEvent,
-        )
-
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Agent does not support overlapping runs")
         contextAcquired = False
         try:
+            if self._closed:
+                raise RuntimeError("Cannot run a closed agent")
+            variables = context.environment()
+            cancellation = context.cancellation()
+            capabilities = set(context.requiredCapabilities())
+            onEvent = context.observer()
+
+            self._harness._validateRunInputs(
+                context,
+                cancellation=cancellation,
+                environment=variables,
+                requiredFeatures=capabilities,
+                onEvent=onEvent,
+            )
+
             if not context._run_lock.acquire(blocking=False):
                 raise RuntimeError(
                     "Agent context is already in use by another run"
@@ -273,6 +340,8 @@ class Agent:
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Cannot count tokens while the agent is running")
         try:
+            if self._closed:
+                raise RuntimeError("Cannot count tokens for a closed agent")
             return self._harness.tokenUsage(context, unit)
         finally:
             self._run_lock.release()
@@ -280,8 +349,30 @@ class Agent:
     def model(self) -> ModelSpec | None:
         return self._cfg.model()
 
+    def close(self) -> None:
+        """Release Agent-owned execution resources; idempotent and idle-only."""
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("Cannot close the agent while it is running")
+        try:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                self._harness.close()
+            finally:
+                self._releaseConfiguration()
+        finally:
+            self._run_lock.release()
+
+    def __del__(self) -> None:
+        # GC fallback: explicit close remains the normal path.
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def _contextDirectory(self) -> Path:
-        return AgentConfig.contextDirectory(self._runtime.paths.adapter)
+        return self._cfg.contextDirectory()
 
     def _validateContextId(self, identifier: str) -> str:
         return AgentContext.validateId(identifier)

@@ -14,7 +14,10 @@ from uuid import uuid4
 import pytest
 
 from openlibr.core import RelationType, Tag, TagAssociation
-from openlibr.agent import AgentContext, AgentResult, ProcessRunner
+from openlibr.agent import (
+    AgentConfig, AgentContext, AgentResult, ExecutionEnvironment, ProcessRunner,
+)
+from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.storage.library import KnowledgeLibrary
 from openlibr.workflows.channel import WorkflowChannel
 from openlibr.workflows.controller import WorkflowController, WorkflowRequest
@@ -167,7 +170,7 @@ def test_new_state_channel_replays_old_task_with_identical_receipt(tmp_path, mon
         replay = None
 
         def newContext(self):
-            return AgentContext(uuid4().hex, tmp_path)
+            return AgentContext(uuid4().hex)
 
         def run(self, context, message):
             environment = context.environment()
@@ -463,7 +466,7 @@ def test_runner_maps_channel_fatal_to_failed_and_waits_on_cancellation(tmp_path)
         elapsed = None
 
         def newContext(self):
-            return AgentContext(uuid4().hex, tmp_path)
+            return AgentContext(uuid4().hex)
 
         def run(self, context, message):
             environment = context.environment()
@@ -527,11 +530,18 @@ def test_fatal_channel_error_cancels_real_process_without_deadline(tmp_path):
         worker = Thread(target=trigger)
         worker.start()
         started = monotonic()
-        execution = ProcessRunner().run(
-            [sys.executable, "-u", "-c", "import time; time.sleep(30)"],
-            cwd=tmp_path, environment=os.environ, input="",
-            cancellation=stop.is_set,
+        cfg = (
+            AgentConfig.builder()
+            .harness.impl(OpenCodeHarness)
+            .env.workspace(tmp_path)
+            .build()
         )
+        with ExecutionEnvironment(cfg) as executionScope:
+            execution = ProcessRunner(executionScope).run(
+                [sys.executable, "-u", "-c", "import time; time.sleep(30)"],
+                environment=os.environ, input="",
+                cancellation=stop.is_set,
+            )
         elapsed = monotonic() - started
         worker.join(timeout=5)
 
@@ -568,7 +578,7 @@ def test_runner_does_not_mask_channel_fatal_with_a_faulted_run_log(tmp_path):
 
     class FatalExecutor:
         def newContext(self):
-            return AgentContext(uuid4().hex, tmp_path)
+            return AgentContext(uuid4().hex)
 
         def run(self, context, message):
             environment = context.environment()

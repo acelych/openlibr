@@ -4,9 +4,7 @@ import sys
 
 import pytest
 
-from .support import (
-    completion, hostPolicy, nativeAgent, nativeProvider, toolCall,
-)
+from .support import completion, nativeAgent, nativeProvider, toolCall
 
 
 pytestmark = pytest.mark.integration
@@ -16,7 +14,6 @@ def agentFor(tmp_path, server, provider=None, **options):
     return nativeAgent(
         tmp_path,
         provider=provider or nativeProvider(server.url),
-        policy=hostPolicy(tmp_path),
         **options,
     )
 
@@ -129,7 +126,6 @@ def test_http_error_body_and_authorization_do_not_leak(tmp_path, modelServer):
     agent = nativeAgent(
         tmp_path,
         provider=nativeProvider(server.url, api_key="sk-super-secret"),
-        policy=hostPolicy(tmp_path),
         requestTimeout=10,
     )
     result = agent.run(agent.newContext(), "task")

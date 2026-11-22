@@ -1,12 +1,7 @@
-"""NativeHarness resources and runtime snapshots without a model call."""
-
-from pathlib import Path
-import sys
-import sysconfig
+"""NativeHarness resources and configuration without a model call."""
 
 import pytest
 
-from openlibr.agent.exec import EnvironmentPolicy
 from openlibr.agent.harness.native import NativeHarness
 from openlibr.agent.utils import AgentContext, ModelSpec
 
@@ -18,7 +13,7 @@ pytestmark = pytest.mark.unit
 
 def test_provider_is_required_but_a_missing_model_fails_the_run(tmp_path):
     harness = nativeHarness(tmp_path, model=None)
-    context = AgentContext("no-model", tmp_path / "work")
+    context = AgentContext("no-model")
     context.appendUser("task")
     harness._runInContext(context)
     assert harness.status == "failed"
@@ -46,25 +41,44 @@ def test_endpoint_appends_one_completion_path(tmp_path):
         assert "/v1/v1" not in harness._endpoint
 
 
-def test_runtime_values_are_snapshotted(tmp_path):
+def test_environment_values_are_snapshotted(tmp_path):
     environment = {"TOKEN": "one"}
     harness = nativeHarness(tmp_path, environment=environment)
     environment["TOKEN"] = "two"
-    assert harness.runtime.environment == {"TOKEN": "one"}
+    assert harness.cfg.env.env_vals == {"TOKEN": "one"}
     assert harness._allowed_tools == ()
     assert harness._tool_definitions == []
 
 
-def test_only_the_expected_native_python_resources_are_declared(tmp_path):
+def test_no_python_resources_are_projected_implicitly(tmp_path):
     harness = nativeHarness(tmp_path)
-    declared = set(harness.requirements().readOnlyPaths)
-    assert Path(sys.executable) in declared
-    assert Path(sys.executable).resolve() in declared
-    assert Path(sysconfig.get_path("stdlib")) in declared
-    assert Path(sys.prefix) / "lib" not in declared
-    assert NativeHarness.transportPath().resolve() in {
-        path.resolve() for path in declared
-    }
+    assert harness.cfg.env.paths == ()
+
+
+def test_options_drive_the_request_timeout_and_allowed_tools(tmp_path):
+    harness = nativeHarness(tmp_path, requestTimeout=2.5)
+    assert harness._request_timeout == 2.5
+    assert harness._allowed_tools == ()
+
+    tools = nativeHarness(tmp_path, allowedTools=["run_command"])
+    assert tools._allowed_tools == ("run_command",)
+    assert tools._tool_definitions
+
+
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"timeout": 5}, "Unsupported Native harness options"),
+        ({"requestTimeout": 0}, "finite and positive"),
+        ({"requestTimeout": True}, "finite and positive"),
+        ({"requestTimeout": "5"}, "finite and positive"),
+        ({"allowedTools": "run_command"}, "array of tool names"),
+        ({"allowedTools": ["missing"]}, "Unknown Native tools"),
+    ],
+)
+def test_unknown_or_invalid_options_fail_closed(tmp_path, options, message):
+    with pytest.raises(ValueError, match=message):
+        nativeHarness(tmp_path, options=options)
 
 
 def test_missing_transport_resource_is_reported_at_construction(
@@ -78,12 +92,25 @@ def test_missing_transport_resource_is_reported_at_construction(
         nativeHarness(tmp_path)
 
 
-def test_host_mode_cannot_silently_use_the_host_network(tmp_path):
-    policy = EnvironmentPolicy(
-        mode="host",
-        temp_root=tmp_path / "tmp",
-        artifact_directory=tmp_path / "artifacts",
-        network=False,
-    )
-    with pytest.raises(ValueError, match="cannot enforce network=False"):
-        nativeHarness(tmp_path, policy=policy)
+def test_product_default_does_not_grant_tools(tmp_path):
+    from .support import nativeBuilder
+
+    builder = nativeBuilder(tmp_path)
+    NativeHarness.default(builder)
+    cfg = builder.build()
+    assert cfg.harness.options == {}
+    harness = NativeHarness(cfg)
+    assert harness._allowed_tools == ()
+    assert harness._tool_definitions == []
+    harness.close()
+
+
+def test_business_boundary_can_grant_allowed_tools_explicitly(tmp_path):
+    from .support import nativeBuilder
+
+    builder = nativeBuilder(tmp_path)
+    builder.harness.options({"allowedTools": ["run_command"]})
+    harness = NativeHarness(builder.build())
+    assert harness._allowed_tools == ("run_command",)
+    assert harness._tool_definitions
+    harness.close()

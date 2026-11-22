@@ -34,7 +34,7 @@ function makeValues(
     model: null,
     paths: {
       library: 'library',
-      workDirectory: null,
+      workspace: null,
       alwaysOn: null,
       temporary: 'tmp',
       artifacts: 'artifacts',
@@ -168,7 +168,7 @@ describe('OpenLibr configuration page', () => {
       values: makeValues({
         paths: {
           library: null,
-          workDirectory: null,
+          workspace: null,
           alwaysOn: null,
           temporary: 'tmp',
           artifacts: 'artifacts',

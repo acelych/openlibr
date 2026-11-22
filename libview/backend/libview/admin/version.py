@@ -26,7 +26,7 @@ class Check:
 class VersionProbe:
     """Bounded ``--version`` probing against one harness contract version."""
 
-    _VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
+    _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
     def check(
         self, name: str, executable: str, supported: str | None = None,
@@ -51,19 +51,32 @@ class VersionProbe:
             )
         version = self._firstLine(result.stdout) or self._firstLine(result.stderr) or "version unknown"
         if supported is not None:
-            match = self._VERSION.search(version)
-            if match is None:
+            minimum = self._versionNumber(supported)
+            if minimum is None:
+                return Check(
+                    name, "unavailable",
+                    "The supported version declaration could not be determined",
+                )
+            detected = self._versionNumber(version)
+            if detected is None:
                 return Check(
                     name, "unavailable",
                     "The detected version could not be determined",
                 )
-            detected = match.group(0)
-            if detected != supported:
+            if detected < minimum:
                 return Check(
                     name, "unsupported",
-                    f"Detected {detected}; supported version is {supported}",
+                    f"Detected {version}; supported version is "
+                    f"{supported} or newer",
                 )
         return Check(name, "ready", version)
+
+    @classmethod
+    def _versionNumber(cls, value: str) -> tuple[int, int, int] | None:
+        match = cls._VERSION.fullmatch(value.strip())
+        if match is None:
+            return None
+        return tuple(int(part) for part in match.groups())
 
     @staticmethod
     def _resolve(

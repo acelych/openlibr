@@ -7,20 +7,16 @@ requires importing a concrete harness product at module import time.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 
 from ..harness.base import Harness
 from .config import (
     AgentConfig,
-    AgentRuntime,
-    EnvironmentPolicy,
+    EnvConfig,
     HarnessConfig,
     ModelSpec,
-    PathBinding,
-    PathConfig,
     ProviderConfig,
 )
 
@@ -28,229 +24,77 @@ from .config import (
 _UNSET = object()
 
 
-class PathConfigBuilder:
-    """Construction-time view over one root builder's paths."""
+class EnvValsBuilder:
+    """Open-key map scope for one root builder's explicit environment values."""
 
     def __init__(self, root: "AgentConfigBuilder") -> None:
         self._root = root
 
-    def workspace(
-        self, value: Path | str | "AgentConfigBuilder" | object = _UNSET,
-    ) -> Path | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._workspace
-        resolved = (
-            value._workspace
-            if isinstance(value, AgentConfigBuilder)
-            else value
-        )
-        self._root._workspace = AgentConfigBuilder._path(resolved, "workspace")
-        return self._root
-
-    def adapter(
-        self, value: Path | str | "AgentConfigBuilder" | object = _UNSET,
-    ) -> Path | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._adapter
-        resolved = (
-            value._adapter
-            if isinstance(value, AgentConfigBuilder)
-            else value
-        )
-        self._root._adapter = AgentConfigBuilder._path(resolved, "adapter")
-        return self._root
-
-
-class EnvironmentConfigBuilder:
-    """Open-key map scope for the root runtime environment."""
-
-    def __init__(
-        self,
-        root: "AgentConfigBuilder",
-        reader: "Callable[[], Mapping[str, str]]",
-        writer: "Callable[[dict[str, str]], None]",
-        validateName: "Callable[[object], None]",
-    ) -> None:
-        self._root = root
-        self._reader = reader
-        self._writer = writer
-        self._validate_name = validateName
-
     def __call__(self) -> dict[str, str]:
-        return dict(self._reader())
+        return dict(self._root._env_vals)
 
     def get(self, name: str) -> str:
-        return self._reader()[name]
+        return self._root._env_vals[name]
 
     def set(self, name: str, value: str) -> "AgentConfigBuilder":
-        self._validate_name(name)
-        if not isinstance(value, str):
-            raise ValueError("Environment values must be strings")
-        mapping = dict(self._reader())
-        mapping[name] = value
-        self._writer(mapping)
+        EnvConfig._envName(name)
+        EnvConfig._envValue(value)
+        self._root._env_vals = {
+            **self._root._env_vals,
+            name: value,
+        }
         return self._root
 
     def update(self, mapping: Mapping[str, str]) -> "AgentConfigBuilder":
         if not isinstance(mapping, Mapping):
             raise ValueError("Environment must be a mapping")
-        result = dict(self._reader())
+        result = dict(self._root._env_vals)
         for name, value in mapping.items():
-            self._validate_name(name)
-            if not isinstance(value, str):
-                raise ValueError("Environment values must be strings")
-            result[name] = value
-        self._writer(result)
+            result[EnvConfig._envName(name)] = EnvConfig._envValue(value)
+        self._root._env_vals = result
         return self._root
 
 
-class ExecConfigBuilder:
-    """Construction-time view over one root builder's execution policy."""
+class EnvConfigBuilder:
+    """Construction-time view over one root builder's execution inputs."""
 
     def __init__(self, root: "AgentConfigBuilder") -> None:
         self._root = root
+        self._env_vals = EnvValsBuilder(root)
 
-    def _assign(
-        self, name: str, value: object,
-    ) -> "AgentConfigBuilder":
-        resolved = (
-            getattr(value._exec, name)
-            if isinstance(value, AgentConfigBuilder)
-            else value
+    def workspace(
+        self, value: Path | str | None | object = _UNSET,
+    ) -> Path | None | "AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._workspace
+        self._root._workspace = (
+            None if value is None else EnvConfig._path(value, "workspace")
         )
-        if name == "mode" and resolved == "sandbox":
-            self._root._exec = replace(
-                self._root._exec, mode=resolved, inherit_home=False,
-            )
-        else:
-            self._root._exec = replace(self._root._exec, **{name: resolved})
+        return self._root
+
+    def paths(
+        self,
+        value: "tuple[tuple[Path | str, bool], ...] | object" = _UNSET,
+    ) -> "tuple[tuple[Path, bool], ...] | AgentConfigBuilder":
+        if value is _UNSET:
+            return self._root._paths
+        self._root._paths = EnvConfig._normalizePaths(value)
         return self._root
 
     def mode(
         self, value: str | "AgentConfigBuilder" | object = _UNSET,
     ) -> str | "AgentConfigBuilder":
         if value is _UNSET:
-            return self._root._exec.mode
-        return self._assign("mode", value)
-
-    def backend_executable(
-        self, value: str | "AgentConfigBuilder" | object = _UNSET,
-    ) -> str | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.backend_executable
-        return self._assign("backend_executable", value)
-
-    def temp_root(
-        self, value: Path | "AgentConfigBuilder" | object = _UNSET,
-    ) -> Path | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.temp_root
-        return self._assign("temp_root", value)
-
-    def artifact_directory(
-        self, value: Path | "AgentConfigBuilder" | object = _UNSET,
-    ) -> Path | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.artifact_directory
-        return self._assign("artifact_directory", value)
-
-    def workspace_access(
-        self, value: str | "AgentConfigBuilder" | object = _UNSET,
-    ) -> str | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.workspace_access
-        return self._assign("workspace_access", value)
-
-    def inherit_environment(
-        self,
-        value: tuple[str, ...] | "AgentConfigBuilder" | object = _UNSET,
-    ) -> tuple[str, ...] | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.inherit_environment
-        return self._assign("inherit_environment", value)
-
-    def read_only_paths(
-        self,
-        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
-    ) -> tuple[Path, ...] | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.read_only_paths
-        return self._assign("read_only_paths", value)
-
-    def writable_paths(
-        self,
-        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
-    ) -> tuple[Path, ...] | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.writable_paths
-        return self._assign("writable_paths", value)
-
-    def bindings(
-        self,
-        value: tuple[PathBinding, ...] | "AgentConfigBuilder" | object = _UNSET,
-    ) -> tuple[PathBinding, ...] | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.bindings
-        return self._assign("bindings", value)
-
-    def protected_roots(
-        self,
-        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
-    ) -> tuple[Path, ...] | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.protected_roots
-        return self._assign("protected_roots", value)
-
-    def runtime_paths(
-        self,
-        value: tuple[Path, ...] | "AgentConfigBuilder" | object = _UNSET,
-    ) -> tuple[Path, ...] | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.runtime_paths
-        return self._assign("runtime_paths", value)
-
-    def network(
-        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
-    ) -> bool | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.network
-        return self._assign("network", value)
-
-    def persist_sessions(
-        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
-    ) -> bool | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.persist_sessions
-        return self._assign("persist_sessions", value)
-
-    def retain_on_failure(
-        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
-    ) -> bool | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.retain_on_failure
-        return self._assign("retain_on_failure", value)
-
-    def inherit_home(
-        self, value: bool | "AgentConfigBuilder" | object = _UNSET,
-    ) -> bool | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec.inherit_home
-        return self._assign("inherit_home", value)
-
-    def policy(
-        self,
-        value: EnvironmentPolicy | "AgentConfigBuilder" | object = _UNSET,
-    ) -> EnvironmentPolicy | "AgentConfigBuilder":
-        if value is _UNSET:
-            return self._root._exec
-        if isinstance(value, AgentConfigBuilder):
-            resolved = value._exec
-        elif isinstance(value, EnvironmentPolicy):
-            resolved = value
-        else:
-            raise ValueError("Execution policy must be an EnvironmentPolicy")
-        self._root._exec = resolved
+            return self._root._mode
+        resolved = (
+            value._mode if isinstance(value, AgentConfigBuilder) else value
+        )
+        self._root._mode = EnvConfig._modeValue(resolved)
         return self._root
+
+    @property
+    def env_vals(self) -> EnvValsBuilder:
+        return self._env_vals
 
 
 class HarnessConfigBuilder:
@@ -274,12 +118,15 @@ class HarnessConfigBuilder:
             return self._root
         if isinstance(value, HarnessConfig):
             self._root._harness_impl = value.impl
+            self._root._options = HarnessConfig._plainOptions(value.options)
             return self._root
         if isinstance(value, AgentConfigBuilder):
             self._root._harness_impl = value._harness_impl
+            self._root._options = deepcopy(value._options)
             return self._root
         if isinstance(value, HarnessConfigBuilder):
             self._root._harness_impl = value._root._harness_impl
+            self._root._options = deepcopy(value._root._options)
             return self._root
         raise TypeError(
             "Harness value must be a type, HarnessConfig or builder"
@@ -293,6 +140,14 @@ class HarnessConfigBuilder:
         if value is not None and not isinstance(value, type):
             raise ValueError("Harness impl must be a type or None")
         self._root._harness_impl = value
+        return self._root
+
+    def options(
+        self, value: Mapping[str, object] | object = _UNSET,
+    ) -> Mapping[str, object] | "AgentConfigBuilder":
+        if value is _UNSET:
+            return deepcopy(self._root._options)
+        self._root._options = HarnessConfig._plainOptions(value)
         return self._root
 
     def default(self) -> "AgentConfigBuilder":
@@ -314,63 +169,48 @@ class AgentConfigBuilder:
         if source is None:
             from ..harness.native import NativeHarness
 
-            self._workspace = Path.cwd().resolve()
-            self._adapter = AgentConfig.adapterDirectory()
-            self._environment: dict[str, str] = {}
-            self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
+            self._adapter_home = AgentConfig.adapterDirectory()
+            self._workspace: Path | None = None
+            self._paths: tuple[tuple[Path, bool], ...] = ()
+            self._env_vals: dict[str, str] = {}
+            self._mode = "host"
             self._harness_impl: type | None = NativeHarness
+            self._options: dict[str, object] = {}
             self._provider_config: ProviderConfig | None = None
             self._model: ModelSpec | None = None
         elif isinstance(source, AgentConfig):
-            self._workspace = Path.cwd().resolve()
-            self._adapter = AgentConfig.adapterDirectory()
-            self._environment = {}
-            self._exec = EnvironmentPolicy(mode="host", inherit_home=True)
+            self._adapter_home = source.adapter_home
+            self._workspace = source.env.requested_workspace
+            self._paths = source.env.paths
+            self._env_vals = dict(source.env.env_vals)
+            self._mode = source.env.mode
             group = source.harness
             self._harness_impl = None if group is None else group.impl
+            self._options = (
+                {}
+                if group is None
+                else HarnessConfig._plainOptions(group.options)
+            )
             self._provider_config = source.provider_config
             self._model = source.model()
         else:
             if not isinstance(source, AgentConfigBuilder):
                 raise TypeError("Source must be an AgentConfigBuilder or AgentConfig")
+            self._adapter_home = source._adapter_home
             self._workspace = source._workspace
-            self._adapter = source._adapter
-            self._environment = dict(source._environment)
-            self._exec = deepcopy(source._exec)
+            self._paths = source._paths
+            self._env_vals = dict(source._env_vals)
+            self._mode = source._mode
             self._harness_impl = source._harness_impl
+            self._options = deepcopy(source._options)
             self._provider_config = source._provider_config
             self._model = source._model
-        self._path_view = PathConfigBuilder(self)
-        self._environment_view = EnvironmentConfigBuilder(
-            self,
-            lambda: self._environment,
-            lambda mapping: setattr(self, "_environment", dict(mapping)),
-            AgentConfigBuilder._environmentName,
-        )
-        self._exec_view = ExecConfigBuilder(self)
+        self._env_view = EnvConfigBuilder(self)
         self._harness_view = HarnessConfigBuilder(self)
 
-    @staticmethod
-    def _environmentName(value: object) -> None:
-        if (
-            not isinstance(value, str) or not value
-            or "=" in value or "\x00" in value
-        ):
-            raise ValueError(
-                "Environment names must be nonempty and contain no '=' or NUL"
-            )
-
     @property
-    def paths(self) -> PathConfigBuilder:
-        return self._path_view
-
-    @property
-    def environment(self) -> EnvironmentConfigBuilder:
-        return self._environment_view
-
-    @property
-    def exec(self) -> ExecConfigBuilder:
-        return self._exec_view
+    def env(self) -> EnvConfigBuilder:
+        return self._env_view
 
     @property
     def harness(self) -> HarnessConfigBuilder:
@@ -385,14 +225,6 @@ class AgentConfigBuilder:
             raise ValueError("Agent model must be a ModelSpec or None")
         self._model = value
         return self
-
-    def runtime(self) -> AgentRuntime:
-        """Snapshot the application runtime inputs for one Agent construction."""
-        return AgentRuntime(
-            PathConfig(self._workspace, self._adapter),
-            dict(self._environment),
-            self._exec,
-        )
 
     def validate(self, config: AgentConfig | None = None) -> None:
         config = self._compose() if config is None else config
@@ -410,11 +242,15 @@ class AgentConfigBuilder:
             raise ValueError("Harness impl type must be selected before build")
 
     def _compose(self) -> AgentConfig:
-        return AgentConfig(
-            HarnessConfig(self._harness_impl),
-            self._providerConfigFromStore(),
-            0,
-            self._model,
+        return AgentConfig._create(
+            self._adapter_home,
+            harness=HarnessConfig(self._harness_impl, self._options),
+            provider_config=self._providerConfigFromStore(),
+            env=EnvConfig(
+                self._workspace, self._paths, self._env_vals, self._mode,
+            ),
+            revision=0,
+            model=self._model,
         )
 
     def _providerConfigFromStore(self) -> ProviderConfig:
@@ -422,17 +258,9 @@ class AgentConfigBuilder:
             return self._provider_config
         try:
             existing = AgentConfig.loadFrom(
-                self._adapter, impl=self._harness_impl,
+                self._adapter_home, impl=self._harness_impl,
             )
         except FileNotFoundError:
             return ProviderConfig()
         self._provider_config = existing.provider_config
         return self._provider_config
-
-    @staticmethod
-    def _path(value: Path | str, name: str) -> Path:
-        if not isinstance(value, (str, Path)):
-            raise TypeError(f"{name} must be a path")
-        if isinstance(value, str) and not value.strip():
-            raise ValueError(f"{name} must not be empty")
-        return Path(value).expanduser().resolve()

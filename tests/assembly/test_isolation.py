@@ -1,23 +1,15 @@
 """Workflow isolation and preflight validators at the assembly boundary."""
 
-from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from openlibr import Config
-from openlibr.agent import (
-    AgentConfig,
-    AgentContext,
-    AgentResult,
-    EnvironmentPolicy,
-    HarnessConfig,
-    PathBinding,
-)
+from openlibr.agent import AgentConfig, AgentContext, AgentResult
 from openlibr.agent.harness.entry import OpenCodeHarness
-from openlibr.assembly.isolation import WorkflowIsolation
-from openlibr.assembly.target import WorkflowTarget
 from openlibr.cli.main import main
 from openlibr.cli.workflows import runAdd
+from openlibr.pipeline import createWorkflowAgent, validateWorkflowResources
 from openlibr.workflows.controller import WorkflowRequest
 
 
@@ -29,55 +21,73 @@ def agentHome(monkeypatch, tmp_path):
     monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
 
 
-def writeAgentConfig(tmp_path):
-    directory = AgentConfig.adapterDirectory()
-    AgentConfig(HarnessConfig(OpenCodeHarness)).saveTo(directory)
+def writeAgentConfig():
+    from os import environ
+
+    directory = Path(environ[AgentConfig.ENVIRONMENT])
+    AgentConfig.createFrom(directory, {}, impl=OpenCodeHarness)
     return directory
 
 
 def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}})
+    config.update({"paths": {"library": str(tmp_path / "library")}})
     config.save()
-    writeAgentConfig(tmp_path)
+    writeAgentConfig()
     return config
 
 
-def sandboxPolicy(tmp_path, **overrides):
-    return replace(
-        EnvironmentPolicy(
-            mode="sandbox", inherit_home=False,
-            temp_root=tmp_path / "tmp",
-            artifact_directory=tmp_path / "artifacts",
-        ),
-        **overrides,
-    )
+@pytest.mark.parametrize("material", ["exact", "nested"])
+def test_workflow_rejects_materials_overlapping_the_library(tmp_path, material):
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    path = library if material == "exact" else library / "nested"
+    with pytest.raises(ValueError, match="must not overlap the knowledge library"):
+        validateWorkflowResources(config, (path,), library)
 
 
-@pytest.mark.parametrize("resource", [
-    "read-only", "writable", "binding", "runtime",
-    "state", "temporary", "artifacts",
-])
-def test_workflow_rejects_mounts_or_resource_paths_overlapping_the_library(
+@pytest.mark.parametrize("resource", ["state", "temporary", "artifacts"])
+def test_workflow_rejects_resource_paths_overlapping_the_library(
     tmp_path, resource,
 ):
     config = configured(tmp_path)
     library = config.getPath("library")
-    if resource in {"state", "temporary", "artifacts"}:
-        config.update({"paths": {resource: f"library/{resource}"}})
-        with pytest.raises(ValueError, match="must not overlap the knowledge library"):
-            runAdd(config, WorkflowRequest("add", text="raw"), None)
-        return
-    fields = {
-        "read-only": {"read_only_paths": (library,)},
-        "writable": {"writable_paths": (library,)},
-        "binding": {"bindings": (PathBinding(library),)},
-        "runtime": {"runtime_paths": (tmp_path,)},
-    }[resource]
+    config.update({"paths": {resource: str(library / resource)}})
     with pytest.raises(ValueError, match="must not overlap the knowledge library"):
-        WorkflowIsolation(resourcePaths={"library": library}).verify(
-            WorkflowTarget(libraryRoot=library), sandboxPolicy(tmp_path, **fields),
+        runAdd(config, WorkflowRequest("add", text="raw"), None)
+
+
+def test_workflow_rejects_relative_workspace(tmp_path):
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    with pytest.raises(ValueError, match="Workspace must be absolute"):
+        validateWorkflowResources(
+            config, (), library, workspace=Path("relative-work"),
         )
+
+
+def test_workflow_rejects_material_with_symlink_ancestor(tmp_path):
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    real = tmp_path / "real"
+    material = real / "materials"
+    material.mkdir(parents=True)
+    link = tmp_path / "linked"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink ancestor"):
+        validateWorkflowResources(config, (link / "materials",), library)
+
+
+def test_workflow_rejects_workspace_with_symlink_ancestor(tmp_path):
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    real = tmp_path / "real"
+    work = real / "work"
+    work.mkdir(parents=True)
+    link = tmp_path / "linked"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink ancestor"):
+        validateWorkflowResources(config, (), library, workspace=link / "work")
 
 
 @pytest.mark.parametrize("library_exists", [False, True])
@@ -88,10 +98,10 @@ def test_workflow_preflight_rejects_temporary_before_creating_it(tmp_path, libra
         library.mkdir()
         (library / "fact.jsonl").write_text("", encoding="utf-8")
         before = {path.relative_to(library) for path in library.rglob("*")}
-    config.update({"paths": {"temporary": "library/new"}})
+    config.update({"paths": {"temporary": str(library / "new")}})
     config.save()
     with pytest.raises(ValueError, match="must not overlap the knowledge library"):
-        runAdd(config, WorkflowRequest("add", text="raw"), None)
+        validateWorkflowResources(config, (), library)
     if library_exists:
         assert {path.relative_to(library) for path in library.rglob("*")} == before
         assert not (library / "new").exists()
@@ -99,84 +109,57 @@ def test_workflow_preflight_rejects_temporary_before_creating_it(tmp_path, libra
         assert not library.exists()
 
 
-def test_workflow_rejects_binding_targets_that_cover_the_library(tmp_path):
-    config = configured(tmp_path)
-    library = config.getPath("library")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    policy = sandboxPolicy(
-        tmp_path, bindings=(PathBinding(outside, str(library)),),
-    )
-    with pytest.raises(ValueError, match="binding target must not overlap"):
-        WorkflowIsolation(resourcePaths={"library": library}).verify(
-            WorkflowTarget(libraryRoot=library), policy,
-        )
-
-
-@pytest.mark.parametrize("target,message", [
-    ("relative/target", "Binding target must be absolute"),
-    ("/tmp/../escape", "Binding target must be absolute"),
-    ("${UNKNOWN}/target", "Unsupported binding target placeholder"),
-])
-def test_workflow_rejects_binding_targets_exec_does_not_allow(tmp_path, target, message):
-    config = configured(tmp_path)
-    library = config.getPath("library")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    policy = sandboxPolicy(tmp_path, bindings=(PathBinding(outside, target),))
-    with pytest.raises(ValueError, match=message):
-        WorkflowIsolation(resourcePaths={"library": library}).verify(
-            WorkflowTarget(libraryRoot=library), policy,
-        )
-
-
-@pytest.mark.parametrize("kind", ["writable", "binding"])
-def test_workflow_rejects_writable_resources_overlapping_material(tmp_path, kind):
+def test_workflow_rejects_task_directory_overlapping_material(tmp_path):
     config = configured(tmp_path)
     library = config.getPath("library")
     materials = tmp_path / "materials"
     materials.mkdir()
-    writable = materials / "writable"
-    fields = (
-        {"writable_paths": (writable,)}
-        if kind == "writable"
-        else {"bindings": (PathBinding(writable, writable=True),)}
-    )
+    work = tmp_path / "work"
+    work.mkdir()
+    task = materials / "task"
     with pytest.raises(ValueError, match="must not overlap material directory"):
-        WorkflowIsolation(resourcePaths={"library": library}).verify(
-            WorkflowTarget(libraryRoot=library, materialPaths=(materials,)),
-            sandboxPolicy(tmp_path, **fields),
+        createWorkflowAgent(
+            config, work, (materials,), taskDirectory=task,
+            libraryRoot=library,
         )
 
 
-def test_workflow_rejects_temporary_directory_inside_material(tmp_path):
+def test_workflow_rejects_workspace_inside_material(tmp_path):
     config = configured(tmp_path)
     library = config.getPath("library")
     materials = tmp_path / "materials"
     materials.mkdir()
-    with pytest.raises(ValueError, match="Temporary directory must not be inside"):
-        WorkflowIsolation(resourcePaths={"library": library}).verify(
-            WorkflowTarget(libraryRoot=library, materialPaths=(materials,)),
-            sandboxPolicy(tmp_path, temp_root=materials / "tmp"),
+    with pytest.raises(ValueError, match="Workspace must not overlap material"):
+        validateWorkflowResources(
+            config, (materials,), library, workspace=materials / "work",
         )
-    assert not (materials / "tmp").exists()
+
+
+def test_workflow_rejects_relative_material_paths(tmp_path):
+    config = configured(tmp_path)
+    library = config.getPath("library")
+    with pytest.raises(ValueError, match="must be absolute"):
+        validateWorkflowResources(config, (Path("relative"),), library)
 
 
 def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, monkeypatch):
     config = configured(tmp_path)
-    config.update({"paths": {"temporary": "scratch"}})
+    config.update({"paths": {"temporary": str(tmp_path / "scratch")}})
     materials = tmp_path / "scratch" / "materials"
     materials.mkdir(parents=True)
 
     class StoppedAgent:
         def newContext(self):
-            return AgentContext("stopped", tmp_path / "work")
+            return AgentContext("stopped")
 
         def run(self, context, message):
             return AgentResult("failed")
 
+        def close(self):
+            return None
+
     monkeypatch.setattr(
-        "openlibr.assembly.workflow.Agent", lambda *args, **kwargs: StoppedAgent(),
+        "openlibr.workflows.invocation.Agent", lambda *args, **kwargs: StoppedAgent(),
     )
     result = runAdd(
         config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
@@ -198,7 +181,8 @@ def test_cli_rejects_run_record_paths_inside_library_without_pollution(
         library.mkdir()
         (library / "fact.jsonl").write_text("", encoding="utf-8")
         before = {path.relative_to(library) for path in library.rglob("*")}
-    config.update(section)
+    name, value = next(iter(section["paths"].items()))
+    config.update({"paths": {name: str(library / Path(value).name)}})
     config.save()
     assert main(["--config", str(config.configFile), "add", "raw"]) == 1
     assert "must not overlap the knowledge library" in capsys.readouterr().err
@@ -206,13 +190,3 @@ def test_cli_rejects_run_record_paths_inside_library_without_pollution(
         assert {path.relative_to(library) for path in library.rglob("*")} == before
     else:
         assert not library.exists()
-
-
-def test_workflow_rejects_host_mode_instead_of_pretending_to_isolate(tmp_path):
-    config = configured(tmp_path)
-    library = config.getPath("library")
-    with pytest.raises(ValueError, match="requires sandbox mode"):
-        WorkflowIsolation(resourcePaths={"library": library}).verify(
-            WorkflowTarget(libraryRoot=library),
-            EnvironmentPolicy(mode="host", inherit_home=True),
-        )

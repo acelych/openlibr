@@ -17,8 +17,8 @@ responsibilities bounded:
 - `binding.py` reads the monitor-bound configuration and invalidates its caches;
 - `settings.py` projects redacted settings and retained run-state facts;
 - `configuration.py` validates patches and performs create/save;
-- `agent.py` presents settings, cached models, contexts and protected paths
-  through the `AgentConfig` interface;
+- `agent.py` presents settings, cached models, contexts and Agent-owned file
+  locations through the `AgentConfig` interface;
 - `checks.py` composes OpenLibr application checks and the independent Agent
   static checks from `version.py` (`VersionProbe`, `PathProbe`) and the Harness
   contract;
@@ -26,8 +26,10 @@ responsibilities bounded:
 - `paths.py` owns symlink, dedicated-directory and overlap rules.
 
 The services use the public `Config`, `RunLog`, `KnowledgeLibrary` and Harness
-interfaces. Adapter assembly and protected-path errors fail the corresponding
-checks and block affected path saves.
+interfaces. Adapter assembly errors fail the corresponding Agent checks and saves.
+Library path overlap checks use `AgentConfig.adapterDirectory` plus OpenLibr's
+business resources without loading the Agent configuration, so a missing or
+malformed Agent configuration does not block them.
 
 ## Install
 
@@ -143,17 +145,17 @@ or a provider/model mismatch, fails closed then but does not block unrelated
 add is not offered); `reasoning` is a display/execution parameter and does not
 participate in default-model selection, and `contextWindow` stays null because
 it is not provided. Agent checks and Agent saves
-also consume `protectedPaths(cfg, *, environment)`: a failing adapter is `unavailable` in checks
+consume the Harness contract: a failing adapter is `unavailable` in checks
 and rejected with 422 before any write. An Agent configuration lock held by
 another writer returns 409. Checks, save validation, model discovery and
-protected config/database/auth resources are driven by the Harness contract
-(`validate(cfg)`, `prerequisitePaths`, `protectedPaths`, `parseModel`,
+installed prerequisites are driven by the Harness contract
+(`validate(cfg)`, `prerequisitePaths`, `parseModel`,
 `formatModel`); the implementation mapping held by `AgentSettingsService`
 is the only source used by update, product listing, model formatting and
 refresh, so a custom adapter needs no global registry. Model refresh calls
 `listModels()` and atomically repairs a missing or corrupt cache. A missing or
 malformed Agent configuration and a missing, corrupt or stale model cache fail
-closed. The pipeline never reads `models.json`; Agent construction discovers
+closed for Agent checks and saves. The pipeline never reads `models.json`; Agent construction discovers
 models live through the Harness. `/api/admin/checks` returns only
 OpenLibr application checks; `/api/admin/agent/checks` returns only Agent checks.
 The frontend separates `#/agent` (Agent provider/model configuration, model

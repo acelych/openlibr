@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
@@ -19,20 +20,26 @@ from openlibr.logging import RunAlreadyActive, RunCheckpointConflict, RunLog, Ru
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture(autouse=True)
+def runFromTemporaryDirectory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
 def records(run):
     return [json.loads(line) for line in run.log_file.read_text().splitlines()]
 
 
-def test_run_records_are_config_relative_and_finish_after_scope_exit(tmp_path, monkeypatch):
+def test_run_records_follow_the_working_directory_and_finish_after_scope_exit(tmp_path):
     config = Config.load(tmp_path / "settings" / "config.json")
     config.update({"paths": {"logs": "records", "state": "live/current.json"}})
-    monkeypatch.chdir(tmp_path)
     assert not config.getPath("logs").exists()
     root_handlers = list(logging.getLogger().handlers)
     with RunLog.open(config, "organize") as run:
         assert run.state["status"] == "initializing"
-        assert run.log_file.parent == config.configDirectory / "records"
-        assert run.state_file == config.configDirectory / "live/current.json"
+        assert run.log_file.parent == Path("records")
+        assert run.state_file == Path("live/current.json")
+        assert (tmp_path / "records" / run.log_file.name).is_file()
+        assert (tmp_path / "live" / "current.json").is_file()
         assert stat.S_IMODE(run.log_file.stat().st_mode) == 0o600
         assert stat.S_IMODE(run.state_file.stat().st_mode) == 0o600
         run.publish("running", activity="question_fact", action="executing", trigger="fact_selected",

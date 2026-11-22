@@ -2,19 +2,20 @@
 
 import json
 from pathlib import Path
+import subprocess
+from uuid import uuid4
 
 import pytest
 
-from openlibr.agent.exec import EnvironmentPolicy, ProcessExecution
+from openlibr.agent import AgentConfigBuilder
+from openlibr.agent.exec import ProcessExecution
+from openlibr.agent.harness import Harness
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.agent.utils import (
     AgentConfig,
     AgentContext,
-    AgentRuntime,
-    HarnessConfig,
     ModelEntry,
     ModelSpec,
-    PathConfig,
     ProviderConfig,
     ProviderEntry,
 )
@@ -52,16 +53,6 @@ class FakeRunner:
         ]
 
 
-def executionPolicy(tmp_path, *, persist_sessions=True):
-    return EnvironmentPolicy(
-        mode="host",
-        temp_root=tmp_path / "private-runs",
-        artifact_directory=tmp_path / "exports",
-        workspace_access="read-write",
-        persist_sessions=persist_sessions,
-    )
-
-
 def providers(name="vendor", api_key="secret"):
     return ProviderConfig({
         name: ProviderEntry(
@@ -79,30 +70,69 @@ def modelConfig(value):
     return ModelSpec(provider, name)
 
 
+def providerDocument(provider):
+    return {
+        name: {
+            "gateway": entry.gateway,
+            "api_key": entry.api_key,
+            "models": [
+                {
+                    key: value
+                    for key, value in (
+                        ("name", model.name),
+                        ("reasoning", model.reasoning),
+                        ("context_window", model.context_window),
+                        ("max_tokens", model.max_tokens),
+                    )
+                    if value is not None
+                }
+                for model in entry.models
+            ],
+        }
+        for name, entry in provider.providers.items()
+    }
+
+
 def config(
-    tmp_path, *, persistent=True, model=None, provider_config=None,
-    environment=None, config_file=None, database=None,
+    tmp_path, *, model=None, provider_config=None,
+    environment=None, config_file=None, database=None, options=None,
+    mode="host",
 ):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
     values = dict(environment or {})
+    paths = []
     if config_file is not None:
         values["OPENCODE_CONFIG"] = str(config_file)
+        paths.append((config_file, False))
     if database is not None:
+        Path(database).parent.mkdir(parents=True, exist_ok=True)
         values["OPENCODE_DB"] = str(database)
-    return AgentConfig(
-        HarnessConfig(OpenCodeHarness),
-        ProviderConfig() if provider_config is None else provider_config,
-        model=modelConfig(model),
-    ), AgentRuntime(
-        PathConfig(work, tmp_path / "adapter"),
-        values,
-        executionPolicy(tmp_path, persist_sessions=persistent),
-    )
+        paths.append((database, True))
+    builder = AgentConfigBuilder()
+    if provider_config is not None:
+        loaded = AgentConfig.createFrom(
+            tmp_path / f"agent-{uuid4().hex}",
+            {"provider_config": providerDocument(provider_config)},
+            impl=OpenCodeHarness,
+        )
+        builder = AgentConfigBuilder(loaded)
+    builder.harness(OpenCodeHarness)
+    if options is not None:
+        builder.harness.options(options)
+    builder.env.workspace(work)
+    builder.env.paths(tuple(paths))
+    if values:
+        builder.env.env_vals.update(values)
+    builder.env.mode(mode)
+    resolved = modelConfig(model)
+    if resolved is not None:
+        builder.model(resolved)
+    return builder.build()
 
 
 def harness(tmp_path, **options):
-    return OpenCodeHarness(*config(tmp_path, **options))
+    return OpenCodeHarness(config(tmp_path, **options))
 
 
 def test_runtime_config_file_drives_the_process(tmp_path):
@@ -118,7 +148,8 @@ def test_runtime_config_file_drives_the_process(tmp_path):
     assert runner.calls[0]["command"] == ["opencode", "--version"]
     main = runner.mainCalls[0]
     assert main["command"][0] == "opencode"
-    assert main["environment"]["OPENCODE_CONFIG"] == str(fixedFile.resolve())
+    assert instance._config_file == fixedFile.resolve()
+    assert "OPENCODE_CONFIG" not in main["environment"]
 
 
 def test_provider_overlay_injects_provider_and_key(tmp_path):
@@ -141,22 +172,38 @@ def test_provider_overlay_injects_provider_and_key(tmp_path):
     }
 
 
-def test_list_models_provider_without_a_model_uses_the_native_catalog(tmp_path):
-    instance = harness(tmp_path, provider_config=providers())
+def test_list_models_without_a_default_model_exposes_every_provider(tmp_path):
+    provider_config = ProviderConfig({
+        "vendor": ProviderEntry(
+            "http://127.0.0.1:9/v1", "secret",
+            (ModelEntry("alpha"), ModelEntry("beta")),
+        ),
+        "other": ProviderEntry(
+            "http://127.0.0.1:8/v1", "other-secret",
+            (ModelEntry("gamma"),),
+        ),
+    })
+    instance = harness(tmp_path, provider_config=provider_config)
     runner = FakeRunner()
     runner.mainResponse = ProcessExecution(
-        "exited", 0, stdout="vendor/model\n",
+        "exited", 0, stdout="vendor/alpha\nvendor/beta\nother/gamma\n",
     )
     instance._runner = runner
 
     models = instance.listModels()
 
     assert [(model.provider, model.name) for model in models] == [
-        ("vendor", "model"),
+        ("vendor", "alpha"), ("vendor", "beta"), ("other", "gamma"),
     ]
     environment = runner.calls[0]["environment"]
     assert "OPENCODE_CONFIG" not in environment
-    assert "OPENCODE_CONFIG_CONTENT" not in environment
+    overlay = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
+    assert overlay["provider"]["vendor"]["options"] == {
+        "baseURL": "http://127.0.0.1:9/v1", "apiKey": "secret",
+    }
+    assert overlay["provider"]["other"]["options"] == {
+        "baseURL": "http://127.0.0.1:8/v1", "apiKey": "other-secret",
+    }
 
 
 def test_list_models_provider_with_a_model_applies_the_provider_overlay(tmp_path):
@@ -209,7 +256,7 @@ def test_model_reasoning_maps_to_the_native_variant(tmp_path):
 
 
 def loadedContext(tmp_path, text="Context", session=None):
-    context = AgentContext("opencode-context", tmp_path / "work")
+    context = AgentContext("opencode-context")
     context.setAlwaysOnText(text)
     if session is not None:
         context.setProductSessionID(session)
@@ -243,7 +290,7 @@ def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
         overlay = json.loads(options["environment"]["OPENCODE_CONFIG_CONTENT"])
         captured["overlay"] = overlay
         captured["context"] = Path(overlay["instructions"][-1]).read_text()
-        Path(options["environment"]["OPENCODE_DB"]).write_text("database")
+        Path(database).write_text("database")
 
     runner.onMain = onMain
     runner.events = [
@@ -253,7 +300,7 @@ def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
     run(instance, context)
 
     assert instance.succeeded and instance.text == "reply"
-    assert instance.artifacts == {"database": database.resolve()}
+    assert instance.artifacts == {"database": Path(database)}
     assert file.read_text() == content
     assert context.productSessionID == "ses_example"
     assert runner.calls[0]["command"] == ["opencode", "--version"]
@@ -261,8 +308,10 @@ def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
 
     main = runner.mainCalls[0]
     environment = main["environment"]
-    assert environment["OPENCODE_CONFIG"] == str(file.resolve())
-    assert environment["OPENCODE_DB"] == str(database.resolve())
+    assert instance.cfg.env.env_vals["OPENCODE_CONFIG"] == str(file)
+    assert instance.cfg.env.env_vals["OPENCODE_DB"] == str(database)
+    assert "OPENCODE_CONFIG" not in environment
+    assert "OPENCODE_DB" not in environment
     assert captured["overlay"] == {
         "instructions": [captured["overlay"]["instructions"][0]],
     }
@@ -275,7 +324,6 @@ def test_append_overlay_preserves_native_file_and_base_prompt(tmp_path):
 
 def test_host_mode_without_options_uses_native_defaults(tmp_path):
     instance = harness(tmp_path)
-    assert instance._execution.requirements.statePaths == {}
     runner = FakeRunner()
     runner.events = [
         {"type": "text", "sessionID": "ses_native", "part": {"text": "reply"}},
@@ -340,14 +388,45 @@ def test_list_models_runs_a_bounded_scoped_models_command(tmp_path):
     assert [(model.provider, model.name) for model in models] == [
         ("vendor", "model"), ("vendor2", "name2"),
     ]
-    assert len(runner.calls) == 1
-    call = runner.calls[0]
+    assert runner.calls[0]["command"] == ["opencode", "--version"]
+    assert len(runner.calls) == 2
+    call = runner.calls[1]
     assert call["command"] == ["opencode", "models"]
-    assert call["cwd"] == (tmp_path / "work").resolve()
-    assert call["environment"]["PWD"] == str((tmp_path / "work").resolve())
-    assert call["environment"]["OPENCODE_CONFIG"] == str(configFile.resolve())
+    assert call.get("environment") is None
+    assert instance.cfg.env.env_vals["OPENCODE_CONFIG"] == str(configFile)
     assert call["timeout"] == 10
     assert call["input"] == ""
+
+
+@pytest.mark.parametrize(
+    "response,message",
+    [
+        (ProcessExecution("exited", 0, stdout="1.19.3"),
+         r"1\.19\.4 or newer"),
+        (ProcessExecution("exited", 0, stdout="1.19.4-rc.1"),
+         "could not be determined"),
+        (ProcessExecution("failed", None, error="opencode is missing"),
+         "opencode is missing"),
+        (ProcessExecution("timed_out", None), "timed out"),
+    ],
+)
+def test_list_models_verifies_the_version_before_discovery(
+    tmp_path, response, message,
+):
+    instance = harness(tmp_path)
+    runner = FakeRunner()
+    runner.versionResponse = response
+    runner.mainResponse = ProcessExecution(
+        "exited", 0, stdout="vendor/model\n",
+    )
+    instance._runner = runner
+
+    with pytest.raises(RuntimeError, match=message):
+        instance.listModels()
+
+    assert all(
+        call["command"] != ["opencode", "models"] for call in runner.calls
+    )
 
 
 @pytest.mark.parametrize("line", ["not-a-model", " /empty", "empty/"])
@@ -399,7 +478,7 @@ def test_session_resume_uses_context_and_writes_back_the_new_session(tmp_path):
     assert runner.mainCalls[0]["command"][-2:] == [
         "--session", "ses_previous",
     ]
-    assert runner.mainCalls[0]["environment"]["CALL_VALUE"] == "value"
+    assert "CALL_VALUE" not in runner.mainCalls[0]["environment"]
     assert observed == [("text", "reply")]
     assert context.productSessionID == "ses_example"
 
@@ -469,13 +548,7 @@ def test_failed_run_with_partial_text_keeps_the_assistant_entry(tmp_path):
     assert entries[-1].content == "partial"
 
 
-def test_session_resume_requires_persistence_and_a_native_id(tmp_path):
-    instance = harness(tmp_path, persistent=False)
-    instance._runner = FakeRunner()
-    run(instance, loadedContext(tmp_path, session="ses_previous"))
-    assert instance.status == "unsupported"
-    assert "sessionResume" in instance.error
-
+def test_session_resume_requires_a_native_id(tmp_path):
     invalid = harness(tmp_path)
     runner = FakeRunner()
     invalid._runner = runner
@@ -484,13 +557,106 @@ def test_session_resume_requires_persistence_and_a_native_id(tmp_path):
     assert runner.mainCalls == []
 
 
+def opencodeScript(directory, output, *, exitCode=0):
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / "opencode"
+    script.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' '{output}'\nexit {exitCode}\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
+@pytest.mark.parametrize("version", ["1.19.4", "1.19.5", "1.19.10"])
+def test_validate_accepts_the_minimum_or_a_newer_version(tmp_path, version):
+    binDirectory = tmp_path / "bin"
+    opencodeScript(binDirectory, version)
+    cfg = config(tmp_path, environment={"PATH": str(binDirectory)})
+
+    Harness.validate(cfg)
+
+
+@pytest.mark.parametrize("version", ["1.19.3", "1.18.20"])
+def test_validate_rejects_an_older_version(tmp_path, version):
+    binDirectory = tmp_path / "bin"
+    opencodeScript(binDirectory, version)
+
+    with pytest.raises(ValueError, match=r"1\.19\.4 or newer"):
+        config(tmp_path, environment={"PATH": str(binDirectory)})
+
+
+def test_validate_rejects_an_unparseable_version(tmp_path):
+    binDirectory = tmp_path / "bin"
+    opencodeScript(binDirectory, "opencode nightly")
+
+    with pytest.raises(ValueError, match="could not be determined"):
+        config(tmp_path, environment={"PATH": str(binDirectory)})
+
+
+def test_validate_rejects_a_failed_version_probe(tmp_path):
+    binDirectory = tmp_path / "bin"
+    opencodeScript(binDirectory, "1.19.5", exitCode=2)
+
+    with pytest.raises(ValueError, match="exited with status 2"):
+        config(tmp_path, environment={"PATH": str(binDirectory)})
+
+
+@pytest.mark.parametrize(
+    "output", ["1.19.4-rc.1", "1.19.4.1", "1.19.4+build", "opencode nightly"],
+)
+def test_validate_rejects_unstable_or_garbled_versions(tmp_path, output):
+    binDirectory = tmp_path / "bin"
+    opencodeScript(binDirectory, output)
+
+    with pytest.raises(ValueError, match="could not be determined"):
+        config(tmp_path, environment={"PATH": str(binDirectory)})
+
+
+def test_validate_does_not_execute_the_product_on_the_host_for_sandbox(
+    tmp_path, monkeypatch,
+):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("sandbox validation ran the product on the host")
+
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    cfg = config(tmp_path, mode="sandbox")
+    Harness.validate(cfg)
+
+
+@pytest.mark.parametrize("version", ["1.19.4", "1.19.5", "1.19.10"])
+def test_version_probe_accepts_the_minimum_or_a_newer_version(tmp_path, version):
+    instance = harness(tmp_path)
+    runner = FakeRunner()
+    runner.versionResponse = ProcessExecution("exited", 0, stdout=version)
+    runner.events = [{"type": "text", "part": {"text": "reply"}}]
+    instance._runner = runner
+    run(instance, loadedContext(tmp_path))
+
+    assert instance.succeeded
+    assert len(runner.mainCalls) == 1
+
+
 def test_version_probe_mismatch_stops_before_the_native_session(tmp_path):
     instance = harness(tmp_path)
     runner = FakeRunner()
-    runner.versionResponse = ProcessExecution("exited", 0, stdout="0.0.0")
+    runner.versionResponse = ProcessExecution("exited", 0, stdout="1.19.3")
     instance._runner = runner
     run(instance, loadedContext(tmp_path))
     assert instance.status == "failed" and "1.19.4" in instance.error
+    assert runner.mainCalls == []
+
+
+def test_version_probe_unparseable_output_fails_closed(tmp_path):
+    instance = harness(tmp_path)
+    runner = FakeRunner()
+    runner.versionResponse = ProcessExecution(
+        "exited", 0, stdout="opencode nightly",
+    )
+    instance._runner = runner
+    run(instance, loadedContext(tmp_path))
+    assert instance.status == "failed"
+    assert "could not be determined" in instance.error
     assert runner.mainCalls == []
 
 
@@ -535,7 +701,6 @@ def test_failed_or_malformed_native_output_cannot_succeed(
     run(instance, loadedContext(tmp_path))
     assert instance.status == "failed"
     assert message in instance.error
-    assert not list((tmp_path / "private-runs").iterdir())
 
 
 def test_invalid_overlays_are_failures_not_partial_runs(tmp_path):
@@ -547,3 +712,87 @@ def test_invalid_overlays_are_failures_not_partial_runs(tmp_path):
     run(append, loadedContext(tmp_path))
     assert append.status == "failed"
     assert "array of path or URL strings" in append.error
+
+
+def test_replace_mode_uses_explicit_agent_and_permissions(tmp_path):
+    instance = harness(
+        tmp_path,
+        options={
+            "agent": "custom-agent",
+            "promptMode": "replace",
+            "permissions": {"*": "deny", "read": {"**/allowed.txt": "allow"}},
+        },
+    )
+    runner = FakeRunner()
+    runner.events = [{"type": "text", "part": {"text": "reply"}}]
+    instance._runner = runner
+    run(instance, loadedContext(tmp_path))
+
+    assert instance.succeeded
+    main = runner.mainCalls[0]
+    assert main["command"][main["command"].index("--agent") + 1] == "custom-agent"
+    overlay = json.loads(main["environment"]["OPENCODE_CONFIG_CONTENT"])
+    assert overlay["permission"] == {
+        "*": "deny", "read": {"**/allowed.txt": "allow"},
+    }
+    agent = overlay["agents"]["custom-agent"]
+    assert agent["mode"] == "primary"
+    assert agent["system"] == "Context"
+
+
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"unknown": True}, "Unsupported OpenCode harness options"),
+        ({"promptMode": "other"}, "promptMode must be append or replace"),
+        ({"agent": ""}, "agent must be a nonempty"),
+        ({"permissions": "sometimes"}, "must be allow, deny or ask"),
+        ({"permissions": ["allow"]}, "native object"),
+        ({"permissions": {"read": "sometimes"}}, "must be allow, deny or ask"),
+    ],
+)
+def test_invalid_options_fail_closed(tmp_path, options, message):
+    with pytest.raises(ValueError, match=message):
+        harness(tmp_path, options=options)
+
+
+def test_prerequisite_path_uses_the_configured_environment_path(
+    tmp_path, monkeypatch,
+):
+    host = tmp_path / "host"
+    host.mkdir()
+    hostExecutable = host / "opencode"
+    hostExecutable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hostExecutable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(host))
+    isolated = tmp_path / "isolated"
+    isolated.mkdir()
+    executable = isolated / "opencode"
+    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.chmod(0o755)
+
+    cfg = config(
+        tmp_path, environment={"PATH": str(isolated)}, mode="sandbox",
+    )
+    assert OpenCodeHarness.prerequisitePaths(cfg) == (
+        ("CLI executable", executable),
+    )
+
+
+def test_prerequisite_path_uses_the_ambient_path_without_a_configured_path(
+    tmp_path, monkeypatch,
+):
+    host = tmp_path / "host"
+    host.mkdir()
+    hostExecutable = host / "opencode"
+    hostExecutable.write_text("#!/bin/sh\necho 1.19.4\n", encoding="utf-8")
+    hostExecutable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(host))
+
+    for mode in ("host", "sandbox"):
+        cfg = config(
+            tmp_path, environment={"EXPLICIT": "value"}, mode=mode,
+        )
+        assert OpenCodeHarness.prerequisitePaths(cfg) == (
+            ("CLI executable", hostExecutable),
+        )

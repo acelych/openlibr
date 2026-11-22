@@ -1,14 +1,15 @@
 """Minimal downstream orchestration without a real model.
 
 The example constructs one Agent from a local fake harness, reuses a single
-context across turns, retries after a synthetic failure and prints the
-``AgentResult.turns`` values reported for each run.
+context across turns, retries after a synthetic failure, prints the
+``AgentResult.turns`` values reported for each run and closes the Agent.
 """
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from openlibr.agent import Agent, AgentConfigBuilder
+from openlibr.agent import Agent, AgentConfig, AgentConfigBuilder
 
 from .dummy_harness import DummyHarness
 
@@ -18,8 +19,8 @@ class FlakyHarness(DummyHarness):
 
     name = "flaky"
 
-    def __init__(self, config, runtime) -> None:
-        super().__init__(config, runtime)
+    def __init__(self, config) -> None:
+        super().__init__(config)
         self._attempts = 0
 
     def execute(self) -> None:
@@ -31,25 +32,38 @@ class FlakyHarness(DummyHarness):
 
 def main() -> None:
     with TemporaryDirectory() as root:
-        builder = AgentConfigBuilder()
-        builder.paths.workspace(root)
-        builder.paths.adapter(Path(root) / "adapter")
-        builder.exec.mode("host")
-        builder.harness(FlakyHarness)
-        agent = Agent(builder)
+        rootPath = Path(root)
+        previousAdapter = os.environ.get(AgentConfig.ENVIRONMENT)
+        os.environ[AgentConfig.ENVIRONMENT] = str(rootPath / "adapter")
+        try:
+            builder = AgentConfigBuilder()
+            builder.env.workspace(rootPath)
+            builder.env.mode("host")
+            builder.harness(FlakyHarness)
+            agent = Agent(builder)
+            try:
+                context = agent.newContext()
+                context.setAlwaysOnText(
+                    "Reuse this context across every turn.", mode="replace",
+                )
+                first = agent.run(context, "first attempt")
+                print(first.status, first.error, first.turns)
 
-        context = agent.newContext()
-        context.setAlwaysOnText(
-            "Reuse this context across every turn.", mode="replace",
-        )
-        first = agent.run(context, "first attempt")
-        print(first.status, first.error, first.turns)
+                retry = agent.run(context, "retry the same context")
+                print(retry.status, retry.text, retry.turns, len(context.turnIds()))
 
-        retry = agent.run(context, "retry the same context")
-        print(retry.status, retry.text, retry.turns, len(context.turnIds()))
-
-        followUp = agent.run(context, "follow-up turn")
-        print(followUp.status, followUp.text, followUp.turns, len(context.turnIds()))
+                followUp = agent.run(context, "follow-up turn")
+                print(
+                    f"{followUp.status} {followUp.text} {followUp.turns} "
+                    f"{len(context.turnIds())}",
+                )
+            finally:
+                agent.close()
+        finally:
+            if previousAdapter is None:
+                os.environ.pop(AgentConfig.ENVIRONMENT, None)
+            else:
+                os.environ[AgentConfig.ENVIRONMENT] = previousAdapter
 
 
 if __name__ == "__main__":

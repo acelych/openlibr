@@ -4,17 +4,17 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 from threading import Event, Thread
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from openlibr.agent import ModelSpec
-from openlibr.agent.exec import EnvironmentPolicy, EnvironmentUnavailable
+from openlibr.agent.exec import EnvironmentUnavailable
 from openlibr.agent.harness.native import NativeHarness
 
-from .support import completion, hostPolicy, nativeAgent, nativeProvider, toolCall
+from .support import completion, nativeAgent, nativeProvider, toolCall
 
 
 pytestmark = pytest.mark.integration
@@ -72,6 +72,44 @@ def runTransport(payload):
     )
     assert process.returncode == 0
     return json.loads(process.stdout)
+
+
+def sandboxPaths():
+    """Explicit assembly-level authorization for a Python HTTP worker."""
+    candidates = [
+        Path(path) for path in (
+            "/usr", "/bin", "/lib", "/lib64", "/etc/ssl/certs",
+            "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
+            "/etc/localtime",
+        )
+    ]
+    executable = Path(sys.executable)
+    candidates.extend((executable, executable.resolve()))
+    for name in ("stdlib", "platstdlib"):
+        value = sysconfig.get_path(name)
+        if value:
+            path = Path(value)
+            if path.exists():
+                candidates.append(path)
+                dynamic = path / "lib-dynload"
+                if dynamic.exists():
+                    candidates.append(dynamic)
+    libdir = sysconfig.get_config_var("LIBDIR")
+    if libdir:
+        directory = Path(libdir)
+        for name in ("LDLIBRARY", "INSTSONAME", "LIBRARY", "PY3LIBRARY"):
+            value = sysconfig.get_config_var(name)
+            if value:
+                library = directory / value
+                if library.exists():
+                    candidates.extend((library, library.resolve()))
+    candidates.append(NativeHarness.transportPath())
+    unique = []
+    for path in candidates:
+        if path.exists() and path not in unique:
+            unique.append(path)
+    return tuple((path, False) for path in unique)
+
 
 
 def test_models_operation_gets_with_bearer_authentication():
@@ -192,7 +230,7 @@ def test_cancellation_kills_a_blocked_http_worker_process(tmp_path, modelServer)
     server = modelServer(respond)
     agent = nativeAgent(
         tmp_path, provider=nativeProvider(server.url),
-        policy=hostPolicy(tmp_path), requestTimeout=60,
+        requestTimeout=60,
     )
     cancellation = Event()
     context = agent.newContext()
@@ -226,7 +264,7 @@ def test_request_timeout_is_bounded_http_not_an_agent_deadline(
     server = modelServer(respond)
     agent = nativeAgent(
         tmp_path, provider=nativeProvider(server.url),
-        policy=hostPolicy(tmp_path), requestTimeout=0.5,
+        requestTimeout=0.5,
     )
     started = time.monotonic()
     result = agent.run(agent.newContext(), "task")
@@ -235,37 +273,6 @@ def test_request_timeout_is_bounded_http_not_an_agent_deadline(
     assert "timed out after 0.5 seconds" in result.error
     assert result.status != "timed_out"
     assert elapsed < 3
-
-
-def test_sandbox_network_false_never_reaches_the_host_endpoint(
-    tmp_path, modelServer, monkeypatch,
-):
-    def respond(body, server):
-        return 200, completion("must not arrive")
-
-    server = modelServer(respond)
-    policy = EnvironmentPolicy(
-        mode="sandbox",
-        network=False,
-        temp_root=tmp_path / "tmp",
-        artifact_directory=tmp_path / "artifacts",
-        workspace_access="read-only",
-    )
-    monkeypatch.setattr(
-        NativeHarness, "_listModels",
-        lambda self, scope: [ModelSpec("native", "test/model")],
-    )
-    try:
-        agent = nativeAgent(
-            tmp_path, provider=nativeProvider(server.url),
-            policy=policy, requestTimeout=5,
-        )
-        result = agent.run(agent.newContext(), "must not arrive")
-    except EnvironmentUnavailable as error:
-        pytest.skip(f"bwrap unavailable: {error}")
-    assert result.status == "failed"
-    assert "Network request failed" in result.error
-    assert server.requests == []
 
 
 def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(
@@ -283,16 +290,10 @@ def test_sandbox_success_runs_http_and_tool_when_bwrap_is_available(
         )
 
     server = modelServer(respond)
-    policy = EnvironmentPolicy(
-        mode="sandbox",
-        network=True,
-        temp_root=tmp_path / "tmp",
-        artifact_directory=tmp_path / "artifacts",
-        workspace_access="read-only",
-    )
     try:
         agent = nativeAgent(
-            tmp_path, provider=nativeProvider(server.url), policy=policy,
+            tmp_path, provider=nativeProvider(server.url),
+            mode="sandbox", paths=sandboxPaths(),
             allowedTools=["run_command"], requestTimeout=10,
         )
         result = agent.run(agent.newContext(), "run inside the sandbox")

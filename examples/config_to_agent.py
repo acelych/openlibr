@@ -6,15 +6,12 @@ pipeline create the Agent, reuse one context across turns, retry after a
 synthetic failure and read ``AgentResult.turns``.
 """
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from openlibr import Config
-from openlibr.agent import (
-    AgentConfig,
-    AgentConfigBuilder,
-    EnvironmentPolicy,
-)
+from openlibr.agent import AgentConfig
 from openlibr.pipeline import createAgent
 
 from .dummy_harness import DummyHarness
@@ -25,8 +22,8 @@ class FlakyDummyHarness(DummyHarness):
 
     name = "flaky-dummy"
 
-    def __init__(self, config, runtime) -> None:
-        super().__init__(config, runtime)
+    def __init__(self, config) -> None:
+        super().__init__(config)
         self._attempts = 0
 
     def execute(self) -> None:
@@ -43,67 +40,74 @@ class ConfigToAgentExample:
         self._root = root
         work = root / "work"
         work.mkdir()
-        directory = AgentConfig.adapterDirectory(root / "agent")
+        self._work = work
         self._implementations = {
             FlakyDummyHarness.name: FlakyDummyHarness,
             DummyHarness.name: DummyHarness,
         }
-        builder = AgentConfigBuilder()
-        builder.paths.workspace(work)
-        builder.paths.adapter(directory)
-        builder.exec.policy(EnvironmentPolicy(mode="host", inherit_home=True))
-        builder.harness(FlakyDummyHarness)
-        builder.build().saveTo(directory, expectedRevision=None)
-        self._directory = directory
+        AgentConfig.createFrom(
+            root / "agent", {}, impl=FlakyDummyHarness,
+        )
         self._config = Config.load(
             root / "config.json", implementations=self._implementations,
         )
         self._config.update({
             "model": "dummy-model",
-            "paths": {"workDirectory": str(work)},
+            "paths": {"workspace": str(work)},
         })
 
     def run(self) -> None:
         agent = createAgent(
             self._config,
-            agentDirectory=self._directory,
             implementations=self._implementations,
         )
-        context = agent.newContext()
-        context.setAlwaysOnText(
-            "Keep this durable instruction for every turn.", mode="replace",
-        )
+        try:
+            context = agent.newContext()
+            context.setAlwaysOnText(
+                "Keep this durable instruction for every turn.", mode="replace",
+            )
 
-        first = agent.run(context, "first attempt")
-        print(
-            "attempt 1:",
-            f"status={first.status}",
-            f"error={first.error}",
-            f"turns={first.turns}",
-        )
+            first = agent.run(context, "first attempt")
+            print(
+                "attempt 1:",
+                f"status={first.status}",
+                f"error={first.error}",
+                f"turns={first.turns}",
+            )
 
-        retry = agent.run(context, "retry the same context")
-        print(
-            "attempt 2:",
-            f"status={retry.status}",
-            f"text={retry.text}",
-            f"turns={retry.turns}",
-            f"contextTurns={len(context.turnIds())}",
-        )
+            retry = agent.run(context, "retry the same context")
+            print(
+                "attempt 2:",
+                f"status={retry.status}",
+                f"text={retry.text}",
+                f"turns={retry.turns}",
+                f"contextTurns={len(context.turnIds())}",
+            )
 
-        followUp = agent.run(context, "continue in the same context")
-        print(
-            "attempt 3:",
-            f"status={followUp.status}",
-            f"text={followUp.text}",
-            f"turns={followUp.turns}",
-            f"contextTurns={len(context.turnIds())}",
-        )
+            followUp = agent.run(context, "continue in the same context")
+            print(
+                "attempt 3:",
+                f"status={followUp.status}",
+                f"text={followUp.text}",
+                f"turns={followUp.turns}",
+                f"contextTurns={len(context.turnIds())}",
+            )
+        finally:
+            agent.close()
 
 
 def main() -> None:
     with TemporaryDirectory(prefix="openlibr-config-agent-") as root:
-        ConfigToAgentExample(Path(root)).run()
+        rootPath = Path(root)
+        previousAdapter = os.environ.get(AgentConfig.ENVIRONMENT)
+        os.environ[AgentConfig.ENVIRONMENT] = str(rootPath / "agent")
+        try:
+            ConfigToAgentExample(rootPath).run()
+        finally:
+            if previousAdapter is None:
+                os.environ.pop(AgentConfig.ENVIRONMENT, None)
+            else:
+                os.environ[AgentConfig.ENVIRONMENT] = previousAdapter
 
 
 if __name__ == "__main__":

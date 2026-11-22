@@ -1,12 +1,14 @@
 """Finalization phases and library commit outcomes through the CLI adapter."""
 
 import json
+import os
+from pathlib import Path
 import subprocess
 
 import pytest
 
 from openlibr import Config
-from openlibr.agent import AgentConfig, AgentContext, AgentResult, HarnessConfig
+from openlibr.agent import AgentConfig, AgentContext, AgentResult
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.cli.knowledge import taskGet, taskSet
 from openlibr.cli.workflows import WorkflowInvocation
@@ -18,6 +20,11 @@ from openlibr.workflows.controller import (
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def runFromTemporaryDirectory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
 
 
 FACT = {
@@ -32,14 +39,14 @@ def agentHome(monkeypatch, tmp_path):
 
 
 def writeAgentConfig(tmp_path):
-    directory = AgentConfig.adapterDirectory()
-    AgentConfig(HarnessConfig(OpenCodeHarness)).saveTo(directory)
+    directory = Path(os.environ[AgentConfig.ENVIRONMENT])
+    AgentConfig.createFrom(directory, {}, impl=OpenCodeHarness)
     return directory
 
 
 def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}})
+    config.update({"paths": {"library": str(tmp_path / "library")}})
     config.save()
     writeAgentConfig(tmp_path)
     return config
@@ -76,7 +83,7 @@ class InProcessAgent:
         self.shared["factualId"] = value
 
     def newContext(self):
-        return AgentContext("finalization", self.base)
+        return AgentContext("finalization")
 
     def run(self, context, message):
         environment = context.environment()
@@ -146,7 +153,7 @@ def execute(config, request):
 def test_finalization_publishes_each_phase_before_its_action(tmp_path, monkeypatch):
     config = configured(tmp_path)
     agent = InProcessAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: agent)
     observed = {}
 
     def capture(phase):
@@ -204,7 +211,7 @@ def test_finalization_publishes_each_phase_before_its_action(tmp_path, monkeypat
 def test_finalization_publish_failure_blocks_the_guarded_action(tmp_path, monkeypatch):
     config = configured(tmp_path)
     agent = InProcessAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: agent)
 
     realPublish = RunLog.publish
 
@@ -245,7 +252,7 @@ def test_finalization_publish_failure_blocks_the_guarded_action(tmp_path, monkey
 def test_commit_failure_retry_only_commits_and_never_reruns_business(tmp_path, monkeypatch):
     config = configured(tmp_path)
     agent = InProcessAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: agent)
     real = KnowledgeLibrary.finalizeIteration
     failed = {"once": False}
     observedRetry = {}
@@ -296,7 +303,7 @@ def test_commit_failure_retry_only_commits_and_never_reruns_business(tmp_path, m
         return realSetCheckpoint(self, checkpoint, **kwargs)
 
     monkeypatch.setattr(RunLog, "setCheckpoint", captureMarker)
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", must_not_build)
     result = execute(config, request)
     assert result.status == "succeeded"
     assert observedRetry["committing"] == {
@@ -317,7 +324,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
 ):
     config = configured(tmp_path)
     agent = InProcessAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: agent)
 
     def crashAfterCommit(self, marker):
         raise OSError("simulated crash after commit")
@@ -347,7 +354,7 @@ def test_crash_after_commit_before_checkpoint_cleanup_does_not_duplicate_version
     def must_not_build(*args, **kwargs):
         raise AssertionError("committed retry must not run business work")
 
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", must_not_build)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", must_not_build)
     result = execute(config, request)
     assert result.status == "succeeded"
     assert _commitCount(library) == 1
@@ -368,7 +375,7 @@ def test_successful_iteration_without_jsonl_change_makes_no_empty_commit(tmp_pat
     assert _commitCount(library.root) == 1
 
     agent = NoChangeAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: agent)
     result = execute(config, WorkflowRequest("merge", mergeIds=("factual-1",)))
     assert result.status == "succeeded"
     assert _commitCount(library.root) == 1
@@ -407,7 +414,7 @@ def test_library_is_reloaded_after_the_writer_lock_before_base_version(tmp_path,
 
     monkeypatch.setattr(KnowledgeLibrary, "lock", competingCommitBeforeLock)
     agent = NoChangeAgent(tmp_path / "work")
-    monkeypatch.setattr("openlibr.assembly.workflow.Agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: agent)
     result = execute(config, WorkflowRequest("merge", mergeIds=("factual-1",)))
     assert result.status == "succeeded"
     assert _commitCount(library.root) == 2

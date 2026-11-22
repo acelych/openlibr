@@ -50,7 +50,7 @@ class LibraryInspector:
         if isinstance(rawValue, str):
             try:
                 self._safety.assertNoSymlink(
-                    self._safety.configuredPath(config, rawValue),
+                    self._safety.configuredPath(rawValue),
                 )
             except ApiError as error:
                 return view, error.message
@@ -81,22 +81,35 @@ class LibraryInspector:
 
 
 class LibraryPathPolicy:
-    """Reject library paths overlapping configuration or protected resources."""
+    """Reject library paths overlapping OpenLibr or Agent-owned resources."""
 
     def __init__(self, agent: AgentSettingsService, safety: PathSafety) -> None:
         self._agent = agent
         self._safety = safety
 
     def assertOverlap(self, config: Config, path: Path) -> None:
-        for resource in self._agent.protectedResources(config):
+        candidate = self._safety.configuredPath(path)
+        for resource in self._ownedResources(config):
             if resource is None:
                 continue
-            if self._safety.overlaps(path, resource):
+            owned = self._safety.configuredPath(resource)
+            if self._safety.overlaps(candidate, owned):
                 raise ApiError(
                     400,
                     "The library path overlaps the configuration, state, logs or "
-                    "authentication resources",
+                    "Agent resources",
                 )
+
+    def _ownedResources(self, config: Config) -> tuple[Path | None, ...]:
+        return (
+            config.configFile,
+            config.getPath("state"),
+            config.getPath("logs"),
+            config.getPath("temporary"),
+            config.getPath("artifacts"),
+            config.getPath("workspace"),
+            self._agent.directory,
+        )
 
     def validateChange(self, current: Config, candidate: Config) -> None:
         rawOld = current.toDict()["paths"]["library"]
@@ -107,14 +120,16 @@ class LibraryPathPolicy:
             if oldPath is None:
                 return
             raise ApiError(422, "paths.library must not be null")
-        rawNew = self._safety.configuredPath(candidate, rawValue)
-        self.assertOverlap(candidate, newPath)
+        rawNew = self._safety.configuredPath(rawValue)
+        self.assertOverlap(candidate, rawNew)
         if rawOld == rawValue:
             return
         self._safety.assertNoSymlink(rawNew)
-        self._safety.assertDedicatedLibrary(newPath)
-        if oldPath is not None and self._safety.overlaps(newPath, oldPath):
-            raise ApiError(400, "The new and old library paths overlap")
+        self._safety.assertDedicatedLibrary(rawNew)
+        if oldPath is not None:
+            rawOldPath = self._safety.configuredPath(rawOld)
+            if self._safety.overlaps(rawNew, rawOldPath):
+                raise ApiError(400, "The new and old library paths overlap")
 
 
 class LibraryLifecycle:
@@ -151,19 +166,17 @@ class LibraryLifecycle:
                 if libraryPath is None:
                     raise ApiError(422, "paths.library is not configured")
                 rawValue = config.toDict()["paths"]["library"]
-                self._safety.assertNoSymlink(
-                    self._safety.configuredPath(config, rawValue),
-                )
+                libraryRoot = self._safety.configuredPath(rawValue)
+                self._safety.assertNoSymlink(libraryRoot)
                 if confirmation:
                     expected = body.get("confirmation")
                     if not isinstance(expected, str) or expected != str(libraryPath):
                         raise ApiError(
                             400,
-                            "confirmation must equal the resolved current library path",
+                            "confirmation must equal the configured current library path",
                         )
-                self._safety.assertNoSymlink(libraryPath)
-                self._safety.assertDedicatedLibrary(libraryPath)
-                self._path_policy.assertOverlap(config, libraryPath)
+                self._safety.assertDedicatedLibrary(libraryRoot)
+                self._path_policy.assertOverlap(config, libraryRoot)
                 try:
                     with RunLog.maintenance(config):
                         if confirmation:

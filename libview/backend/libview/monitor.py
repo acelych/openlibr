@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -345,10 +344,14 @@ class MonitorService:
         if binding.config is None or binding.libraryPath is None:
             return "Checkpoint libraryRoot cannot be matched to the configured library"
         try:
-            actual = binding.config.resolvePath(libraryRoot)
+            configured = binding.resolvedLibraryPath
+            actual = Path(libraryRoot).expanduser()
+            if configured is None or not actual.is_absolute():
+                raise ValueError("library root must be absolute")
+            actual = actual.resolve()
         except (OSError, TypeError, ValueError):
             return "Checkpoint libraryRoot is invalid; its knowledge is not used"
-        if actual != binding.libraryPath:
+        if actual != configured:
             return "Checkpoint belongs to a different library root; its knowledge is not used"
         return None
 

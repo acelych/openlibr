@@ -1,12 +1,14 @@
-"""Workflow policies declare the host resources an Agent must never see."""
+"""Workflow client paths declare the whitelist and protected static paths."""
+
+import os
+from pathlib import Path
 
 import pytest
 
 from openlibr import Config
-from openlibr.agent import AgentConfig, HarnessConfig
-from openlibr.agent.harness.entry import OpenCodeHarness
-from openlibr.assembly.protection import WorkflowPolicyAssembler
-from openlibr.assembly.target import WorkflowTarget
+from openlibr.agent import AgentConfig
+from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
+from openlibr.workflows.client import ClientResources
 from openlibr.pipeline import validateWorkflowResources
 
 
@@ -18,17 +20,20 @@ def agentHome(monkeypatch, tmp_path):
     monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
 
 
-def writeAgentConfig(tmp_path):
-    directory = AgentConfig.adapterDirectory()
-    AgentConfig(HarnessConfig(OpenCodeHarness)).saveTo(directory)
-    return directory
+def agentDirectory() -> Path:
+    return Path(os.environ[AgentConfig.ENVIRONMENT])
+
+
+def writeAgentConfig():
+    AgentConfig.createFrom(agentDirectory(), {}, impl=OpenCodeHarness)
+    return agentDirectory()
 
 
 def configured(tmp_path):
     config = Config.load(tmp_path / "config.json")
-    config.update({"paths": {"library": "library"}})
+    config.update({"paths": {"library": str(tmp_path / "library")}})
     config.save()
-    writeAgentConfig(tmp_path)
+    writeAgentConfig()
     return config
 
 
@@ -36,41 +41,42 @@ def splitHostResources(tmp_path):
     config = Config.load(tmp_path / "host" / "config.json")
     config.update({
         "paths": {
-            "library": "../knowledge",
-            "state": "../state.json",
-            "logs": "../logs",
+            "library": str(tmp_path / "knowledge"),
+            "state": str(tmp_path / "state.json"),
+            "logs": str(tmp_path / "logs"),
+            "artifacts": str(tmp_path / "artifacts"),
         },
     })
     config.save()
-    writeAgentConfig(tmp_path)
+    writeAgentConfig()
     return config
 
 
-def test_workflow_policy_marks_host_resources_as_protected_execution_roots(tmp_path):
+def test_client_runtime_declares_only_interpreter_libraries_and_packages(tmp_path):
     config = configured(tmp_path)
-    agentConfig = AgentConfig.loadFrom(
-        AgentConfig.adapterDirectory(), impl=OpenCodeHarness,
-    )
-    policy = WorkflowPolicyAssembler(
-        configFile=config.configFile,
-        statePath=config.getPath("state"),
-        logsPath=config.getPath("logs"),
-        artifactPath=config.getPath("artifacts"),
-        agentConfig=agentConfig,
-        agentDirectory=AgentConfig.adapterDirectory(),
-    ).assemble(WorkflowTarget(libraryRoot=config.getPath("library")))
-    assert {
-        config.getPath("library").resolve(),
-        config.configFile.resolve(),
-        config.getPath("state").resolve(),
-        config.getPath("logs").resolve(),
-        config.getPath("artifacts").resolve(),
-        AgentConfig.adapterDirectory(),
-    } <= set(policy.protected_roots)
+    material = tmp_path / "material"
+    material.mkdir()
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    task = tmp_path / "task"
+    task.mkdir()
+    entries = ClientResources().runtimePaths(NativeHarness, {})
+    declared = {path for path, _ in entries}
+    for name in ("openlibr", "openlibr.agent", "yaml"):
+        module = __import__(name, fromlist=["__file__"])
+        assert Path(module.__file__).resolve().parent in declared
+    assert material not in declared and task not in declared
+    assert material.parent not in declared
+    assert workspace not in declared
+    for protected in (
+        config.getPath("library"), config.configFile, config.getPath("state"),
+        config.getPath("logs"), config.getPath("artifacts"), agentDirectory(),
+    ):
+        assert protected not in declared
 
 
-@pytest.mark.parametrize("resource", ["state", "logs", "config", "agent"])
-def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, resource):
+@pytest.mark.parametrize("resource", ["state", "logs", "artifacts", "config", "agent"])
+def test_material_cannot_cover_non_material_host_resources(tmp_path, resource):
     config = splitHostResources(tmp_path)
     material = tmp_path / "material"
     material.mkdir()
@@ -78,8 +84,10 @@ def test_material_and_mounts_cannot_cover_non_material_host_resources(tmp_path, 
         config.update({"paths": {"state": str(material / "state.json")}})
     elif resource == "logs":
         config.update({"paths": {"logs": str(material / "logs")}})
+    elif resource == "artifacts":
+        config.update({"paths": {"artifacts": str(material / "artifacts")}})
     elif resource == "agent":
-        material = AgentConfig.adapterDirectory()
+        material = agentDirectory()
     else:
         material = config.configFile.parent
     with pytest.raises(ValueError, match="protected resource"):

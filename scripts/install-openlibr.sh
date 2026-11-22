@@ -32,12 +32,13 @@ command -v git >/dev/null 2>&1 || fail 'Git is required for knowledge versioning
 git --version
 [[ -f "$ROOT_DIR/pyproject.toml" && -f "$ROOT_DIR/openlibr/config.py" ]] || fail 'OpenLibr source files are missing'
 "$PYTHON_BIN" - <<'PY'
+import re
 import shutil
 import subprocess
 import sys
 print("Python: " + sys.executable)
 print("Shared environment: " + sys.prefix)
-for name, expected in (("opencode", "1.19.4"), ("bwrap", None)):
+for name, minimum in (("opencode", (1, 19, 4)), ("bwrap", None)):
     executable = shutil.which(name)
     if executable is None:
         print(f"Agent not ready: {name} not found; installation and deterministic CLI remain available")
@@ -45,10 +46,18 @@ for name, expected in (("opencode", "1.19.4"), ("bwrap", None)):
     try:
         probe = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10)
         version = probe.stdout.strip()
-        if probe.returncode or (expected is not None and version != expected):
-            print(f"Agent not ready: {name} version check failed" + (f" (requires {expected})" if expected else ""))
-        else:
+        if probe.returncode:
+            print(f"Agent not ready: {name} version check failed" + (" (requires >= 1.19.4)" if minimum else ""))
+        elif minimum is None:
             print(f"{name}: {version}")
+        else:
+            match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+            if match is None:
+                print(f"Agent not ready: {name} returned an unrecognized version: {version!r} (requires >= 1.19.4)")
+            elif tuple(int(part) for part in match.groups()) < minimum:
+                print(f"Agent not ready: {name} version {version} is too old (requires >= 1.19.4)")
+            else:
+                print(f"{name}: {version}")
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         print(f"Agent not ready: unable to check {name} version")
 PY
@@ -137,9 +146,9 @@ else:
 
 from openlibr.agent import AgentConfig
 
-agentConfigFile = AgentConfig.configPath()
+agentConfigFile = AgentConfig.adapterDirectory() / "config.json"
 try:
-    AgentConfig.loadFrom()
+    AgentConfig.open()
 except FileNotFoundError:
     print(
         "Agent configuration missing: create it in LibView -> Agent 配置 "

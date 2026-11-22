@@ -5,10 +5,8 @@ from threading import Event, Thread
 
 import pytest
 
-from openlibr.agent.harness import Harness
-from openlibr.agent.exec import EnvironmentPolicy
-from openlibr.agent.utils import (
-    AgentConfig, AgentContext, AgentRuntime, HarnessConfig, PathConfig,
+from openlibr.agent import (
+    AgentConfigBuilder, AgentContext, Harness, ModelSpec,
 )
 
 
@@ -26,61 +24,44 @@ class ProbeHarness(Harness):
 
     features = tuple(FEATURES)
 
-    def __init__(self, config, runtime):
-        super().__init__(config, runtime)
+    def __init__(self, config):
+        super().__init__(config)
         self.action = lambda instance: None
-        self.roots = []
 
     def listModels(self):
         return []
 
     def execute(self):
-        self.roots.append(self.runEnvironment.root)
         self.action(self)
 
 
-def config(tmp_path):
-    return AgentConfig(HarnessConfig(ProbeHarness))
-
-
-def runtime(tmp_path, **policy):
+def config(tmp_path, harness=ProbeHarness):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
-    execution = EnvironmentPolicy(
-        mode="host",
-        temp_root=tmp_path / "tmp",
-        artifact_directory=tmp_path / "artifacts",
-        workspace_access="read-write",
-        **policy,
-    )
-    return AgentRuntime(
-        PathConfig(work, tmp_path / "adapter"), {}, execution,
-    )
+    builder = AgentConfigBuilder()
+    builder.harness(harness)
+    builder.env.workspace(work)
+    builder.env.mode("host")
+    return builder.build()
 
 
-def probe(tmp_path, **policy):
-    return ProbeHarness(config(tmp_path), runtime(tmp_path, **policy))
+def probe(tmp_path):
+    return ProbeHarness(config(tmp_path))
 
 
 def context(tmp_path, *alwaysOn):
-    value = AgentContext("probe-context", tmp_path / "work")
+    value = AgentContext("probe-context")
     for item in alwaysOn:
         value.setAlwaysOnText(item)
     return value
 
 
 def pythonStep(instance, code: str):
-    scope = instance.runEnvironment
     process = instance.runner.run(
         [sys.executable, "-u", "-c", code],
-        cwd=scope.work_directory,
-        environment=scope.environment(
-            instance.runtime.environment, instance.runInputs,
-        ),
         input="",
         cancellation=instance.cancellationRequested,
         onLine=lambda line: instance.emit("text", line.rstrip("\n")),
-        runEnvironment=scope,
     )
     text = process.stdout.strip()
     if process.status == "cancelled":
@@ -95,10 +76,12 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
     instance = probe(tmp_path)
     loaded = context(tmp_path, "Context")
     events = []
+    markers = []
 
     def action(harness):
-        result = harness.runEnvironment.tmp / "result.txt"
+        result = harness._contextPath("result.txt")
         result.write_text("result")
+        markers.append(result)
         harness.complete("answer", artifacts={"result": result})
         harness.emit("text", "answer")
 
@@ -108,12 +91,9 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
         onEvent=lambda kind, value: events.append((kind, value)),
     ) is None
     assert instance.succeeded and instance.text == "answer"
-    assert instance.artifacts["result"].read_text() == "result"
+    assert instance.artifacts == {"result": markers[0]}
+    assert not markers[0].exists()
     assert events == [("text", "answer")]
-    firstRoot = instance.roots[0]
-    assert not firstRoot.exists()
-    with pytest.raises(RuntimeError, match="run environment"):
-        instance.runEnvironment
     assert instance.runInputs == {}
 
     snapshot = instance.artifacts
@@ -123,42 +103,44 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
     instance.action = lambda harness: harness.complete("second")
     instance._runInContext(loaded)
     assert instance.status == "succeeded" and instance.text == "second"
-    assert instance.roots[1] != firstRoot and not instance.roots[1].exists()
-    assert not firstRoot.exists()
     assert instance.context is loaded
 
 
 def test_construction_and_configuration_are_validated(tmp_path):
     with pytest.raises(TypeError, match="AgentConfig"):
-        ProbeHarness(object(), runtime(tmp_path))
-    with pytest.raises(TypeError):
-        ProbeHarness(config(tmp_path))
-    single = ProbeHarness(
-        AgentConfig(HarnessConfig(ProbeHarness)), runtime(tmp_path),
-    )
+        ProbeHarness(object())
+    single = ProbeHarness(config(tmp_path))
     assert single.cfg.harness.impl is ProbeHarness
-    with pytest.raises(TypeError, match="AgentRuntime"):
-        ProbeHarness(config(tmp_path), object())
+    assert single.cfg.env.workspace == (tmp_path / "work")
 
 
-def test_default_requirements_see_the_configured_workspace(tmp_path):
+def test_processes_use_the_configured_workspace(tmp_path):
+    instance = probe(tmp_path)
+    process = instance.runner.run(
+        [sys.executable, "-c", "import os; print(os.getcwd())"],
+        input="", timeout=10,
+    )
+    assert process.status == "exited" and process.returncode == 0
+    assert process.stdout.strip() == str(tmp_path / "work")
+    instance.close()
+
+
+def test_run_inputs_override_the_configuration_for_that_run_only(tmp_path):
     instance = probe(tmp_path)
 
-    assert instance.requirements().workDirectory == (tmp_path / "work")
+    def action(harness):
+        process = harness.runner.run(
+            [sys.executable, "-c", "import os; print(os.getenv('RUN_ONLY'))"],
+            input="", timeout=10,
+        )
+        harness.complete(process.stdout.strip())
 
-
-def test_model_environment_holds_the_execution_slot(tmp_path):
-    instance = probe(tmp_path)
-    instance.action = lambda harness: harness.complete("done")
-    with instance.modelEnvironment() as scope:
-        assert scope is instance.runEnvironment
-        assert scope.work_directory == (tmp_path / "work")
-        with pytest.raises(RuntimeError, match="already running"):
-            instance._runInContext(context(tmp_path))
-    with pytest.raises(RuntimeError, match="run environment"):
-        instance.runEnvironment
-    assert instance._runInContext(context(tmp_path)) is None
-    assert instance.status == "succeeded"
+    instance.action = action
+    instance._runInContext(
+        context(tmp_path), environment={"RUN_ONLY": "value"},
+    )
+    assert instance.succeeded and instance.text == "value"
+    assert instance.runInputs == {}
 
 
 def test_run_requires_a_loaded_context_and_matching_types(tmp_path):
@@ -178,23 +160,23 @@ def test_run_requires_a_loaded_context_and_matching_types(tmp_path):
         instance._runInContext(loaded, environment={"KEY": 1})
 
 
-def test_unsupported_and_precancelled_runs_never_open_a_scope(tmp_path):
+def test_unsupported_and_precancelled_runs_never_execute(tmp_path):
     instance = probe(tmp_path)
     instance.features = ()
+    instance.action = lambda harness: pytest.fail("unsupported run executed")
     instance._runInContext(context(tmp_path, "Context"))
-    assert instance.status == "unsupported" and instance.roots == []
+    assert instance.status == "unsupported"
     assert "alwaysOn" in instance.error
-    assert not (tmp_path / "tmp").exists()
 
     cancelled = probe(tmp_path)
+    cancelled.action = lambda harness: pytest.fail("cancelled run executed")
     signal = Event()
     signal.set()
     cancelledContext = context(tmp_path)
     cancelled._runInContext(
         cancelledContext, cancellation=signal,
     )
-    assert cancelled.status == "cancelled" and cancelled.roots == []
-    assert not (tmp_path / "tmp").exists()
+    assert cancelled.status == "cancelled"
 
     for feature in ("promptMode", "timeout"):
         with pytest.raises(ValueError, match="Unknown harness feature"):
@@ -239,10 +221,184 @@ def test_running_rejects_second_run_until_cancelled(
     assert not thread.is_alive() and errors == []
     assert instance.status == "cancelled"
     assert instance.text == "ready"
-    assert not instance.roots[0].exists()
-    with pytest.raises(RuntimeError, match="run environment"):
-        instance.runEnvironment
     assert instance.runInputs == {}
+
+
+class GatedDiscoveryHarness(ProbeHarness):
+    name = "gated-discovery"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.discoveryStarted = Event()
+        self.discoveryRelease = Event()
+
+    def listModels(self):
+        self.discoveryStarted.set()
+        self.discoveryRelease.wait(5)
+        return [ModelSpec("probe", "model")]
+
+
+class LayeredDiscoveryHarness(ProbeHarness):
+    name = "layered-discovery"
+
+    def listModels(self):
+        return [*super().listModels(), ModelSpec("probe", "second")]
+
+
+class FailingDiscoveryHarness(ProbeHarness):
+    name = "failing-discovery"
+
+    def listModels(self):
+        raise RuntimeError("discovery failed")
+
+
+class RecordingDiscoveryHarness(ProbeHarness):
+    name = "recording-discovery"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.discovered = False
+
+    def listModels(self):
+        self.discovered = True
+        return []
+
+
+def test_model_discovery_waits_for_an_active_run(tmp_path):
+    instance = GatedDiscoveryHarness(config(tmp_path, GatedDiscoveryHarness))
+    runStarted, runRelease = Event(), Event()
+    runErrors = []
+
+    def action(harness):
+        runStarted.set()
+        runRelease.wait(5)
+        harness.complete("done")
+
+    instance.action = action
+
+    def run():
+        try:
+            instance._runInContext(context(tmp_path))
+        except BaseException as error:
+            runErrors.append(error)
+
+    discovery = None
+    thread = Thread(target=run)
+    thread.start()
+    try:
+        assert runStarted.wait(5)
+        discovery = Thread(target=instance.listModels)
+        discovery.start()
+        assert not instance.discoveryStarted.wait(0.2)
+        runRelease.set()
+        thread.join(5)
+        assert instance.discoveryStarted.wait(5)
+    finally:
+        runRelease.set()
+        instance.discoveryRelease.set()
+        thread.join(5)
+        if discovery is not None:
+            discovery.join(5)
+    assert runErrors == []
+    assert instance.status == "succeeded"
+    assert discovery is not None and not discovery.is_alive()
+    assert instance.discoveryStarted.is_set()
+
+
+def test_run_is_rejected_while_model_discovery_is_active(tmp_path):
+    instance = GatedDiscoveryHarness(config(tmp_path, GatedDiscoveryHarness))
+    discoveryErrors = []
+
+    def discover():
+        try:
+            instance.listModels()
+        except BaseException as error:
+            discoveryErrors.append(error)
+
+    thread = Thread(target=discover)
+    thread.start()
+    try:
+        assert instance.discoveryStarted.wait(5)
+        with pytest.raises(RuntimeError, match="already running"):
+            instance._runInContext(context(tmp_path))
+    finally:
+        instance.discoveryRelease.set()
+        thread.join(5)
+    assert discoveryErrors == [] and not thread.is_alive()
+    assert instance.status == "created"
+    assert instance._run_lock.acquire(blocking=False)
+    instance._run_lock.release()
+
+
+def test_subclass_super_list_models_reenters_the_shared_guard(tmp_path):
+    instance = LayeredDiscoveryHarness(config(tmp_path, LayeredDiscoveryHarness))
+    assert instance.listModels() == [ModelSpec("probe", "second")]
+    assert instance.listModels() == [ModelSpec("probe", "second")]
+    assert instance._run_lock.acquire(blocking=False)
+    instance._run_lock.release()
+
+
+def test_failed_discovery_releases_the_shared_guard(tmp_path):
+    instance = FailingDiscoveryHarness(config(tmp_path, FailingDiscoveryHarness))
+    with pytest.raises(RuntimeError, match="discovery failed"):
+        instance.listModels()
+    assert instance._run_lock.acquire(blocking=False)
+    instance._run_lock.release()
+    instance.action = lambda harness: harness.complete("after")
+    instance._runInContext(context(tmp_path))
+    assert instance.succeeded and instance.text == "after"
+
+
+def test_execute_cannot_start_discovery_during_its_own_run(tmp_path):
+    instance = RecordingDiscoveryHarness(
+        config(tmp_path, RecordingDiscoveryHarness)
+    )
+
+    def action(harness):
+        with pytest.raises(RuntimeError, match="already executing"):
+            harness.listModels()
+        harness.complete("blocked")
+
+    instance.action = action
+    instance._runInContext(context(tmp_path))
+    assert instance.succeeded and instance.text == "blocked"
+    assert instance.discovered is False
+
+
+def test_close_rejects_active_operations_and_discovery_fails_closed(tmp_path):
+    discovery = GatedDiscoveryHarness(config(tmp_path, GatedDiscoveryHarness))
+    thread = Thread(target=lambda: discovery.listModels())
+    thread.start()
+    try:
+        assert discovery.discoveryStarted.wait(5)
+        with pytest.raises(RuntimeError, match="running"):
+            discovery.close()
+    finally:
+        discovery.discoveryRelease.set()
+        thread.join(5)
+    discovery.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        discovery.listModels()
+
+    running = probe(tmp_path)
+    started, release = Event(), Event()
+
+    def action(harness):
+        started.set()
+        release.wait(5)
+        harness.complete("done")
+
+    running.action = action
+    thread = Thread(target=lambda: running._runInContext(context(tmp_path)))
+    thread.start()
+    try:
+        assert started.wait(5)
+        with pytest.raises(RuntimeError, match="running"):
+            running.close()
+    finally:
+        release.set()
+        thread.join(5)
+    running.close()
 
 
 @pytest.mark.parametrize(
@@ -264,7 +420,6 @@ def test_native_exceptions_use_the_shared_exit_path(
     instance._runInContext(context(tmp_path))
     assert instance.status == status and instance.error == message
     assert instance.errorKind == "harness"
-    assert not instance.roots[0].exists()
 
 
 def test_keyboard_interrupt_cancels_while_system_exit_is_not_swallowed(tmp_path):
@@ -273,29 +428,24 @@ def test_keyboard_interrupt_cancels_while_system_exit_is_not_swallowed(tmp_path)
     interrupted._runInContext(context(tmp_path))
     assert interrupted.status == "cancelled"
     assert interrupted.errorKind == "cancelled"
-    assert not interrupted.roots[0].exists()
 
     exited = probe(tmp_path)
     exited.action = lambda harness: (_ for _ in ()).throw(SystemExit("stop"))
     with pytest.raises(SystemExit, match="stop"):
         exited._runInContext(context(tmp_path))
-    assert exited.status == "failed" and not exited.roots[0].exists()
+    assert exited.status == "failed"
 
 
-def test_artifact_preservation_failure_is_reported_without_host_leak(tmp_path):
-    outside = tmp_path / "outside.txt"
-    outside.write_text("secret")
+def test_reported_artifacts_are_recorded_without_copying(tmp_path):
+    missing = tmp_path / "not-created.txt"
     instance = probe(tmp_path)
     instance.action = lambda harness: harness.complete(
-        "", artifacts={"secret": outside},
+        "done", artifacts={"report": missing},
     )
     instance._runInContext(context(tmp_path))
-    assert instance.status == "failed"
-    assert instance.errorKind == "artifact"
-    assert "Artifact preservation" in instance.error
-    assert instance.artifacts == {}
-    assert not instance.roots[0].exists()
-    assert outside.read_text() == "secret"
+    assert instance.succeeded
+    assert instance.artifacts == {"report": missing}
+    assert not missing.exists()
 
 
 def test_observer_failure_stops_execution_and_reclaims_the_scope(tmp_path):
@@ -310,7 +460,6 @@ def test_observer_failure_stops_execution_and_reclaims_the_scope(tmp_path):
     instance._runInContext(context(tmp_path), onEvent=observer)
     assert instance.status == "failed"
     assert "observer failed" in instance.error
-    assert not instance.roots[0].exists()
 
 
 def test_terminal_methods_require_a_running_state(tmp_path):
@@ -322,3 +471,16 @@ def test_terminal_methods_require_a_running_state(tmp_path):
     ):
         with pytest.raises(RuntimeError, match="only valid during a run"):
             call()
+
+
+def test_close_only_releases_execution_not_the_caller_owned_config(tmp_path):
+    builder = AgentConfigBuilder()
+    builder.harness(ProbeHarness)
+    cfg = builder.build()
+    owned = cfg.env.workspace
+    assert owned.is_dir()
+    instance = ProbeHarness(cfg)
+    instance.close()
+    assert owned.is_dir()
+    cfg._releaseResources()
+    assert not owned.exists()

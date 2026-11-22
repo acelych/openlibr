@@ -23,8 +23,8 @@ class OpenLibrAdminService:
 
     Agent-owned configuration, the model cache and contexts are managed by the
     separate :class:`AgentSettingsService`; this service only reads the Agent
-    boundary when it must validate an OpenLibr model selection or resolve
-    protected resources.
+    boundary when it must validate an OpenLibr model selection or resolve the
+    Agent-owned directory for library overlap checks.
     """
 
     def __init__(

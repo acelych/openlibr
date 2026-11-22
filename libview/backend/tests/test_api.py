@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import time
 
 from fastapi.testclient import TestClient
 import pytest
 
+from openlibr.config import Config
 from openlibr.storage.library import KnowledgeLibrary
 
 from libview.app import create_app
@@ -736,3 +736,30 @@ def test_monitor_endpoints_return_business_events_only(tmp_path):
         "run_finished", "workflow_state_completed", "workflow_work_completed",
     ]
     assert not any(event["trigger"] == "checkpoint_updated" for event in detail["events"])
+
+
+def test_relative_library_matches_an_absolute_checkpoint_root(
+    tmp_path, monkeypatch,
+):
+    library = tmp_path / "library"
+    before, after, _, _ = buildContents()
+    writeLibrary(library, after)
+    values = Config.defaults()
+    values["paths"].update({
+        "library": "library",
+        "logs": str(tmp_path / "logs"),
+        "state": str(tmp_path / "state.json"),
+    })
+    config = Config(tmp_path / "config.json", values)
+    config.save()
+    makeCheckpoint(
+        tmp_path, config, after, before,
+        libraryRoot=str(library.resolve()),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    payload = TestClient(create_app(config.configFile)).get("/api/overview").json()
+
+    assert not any("different library root" in issue for issue in payload["issues"])
+    assert payload["source"]["library"] == "library"
+    assert payload["snapshotId"]

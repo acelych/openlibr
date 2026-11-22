@@ -82,13 +82,12 @@ def test_list_models_rejects_invalid_model_ids(tmp_path, identifier):
         harness.listModels()
 
 
-def test_list_models_uses_static_environment_without_run_state(tmp_path):
+def test_list_models_defers_environment_and_cwd_to_the_runner(tmp_path):
     harness = nativeHarness(
         tmp_path,
         provider=nativeProvider("http://127.0.0.1:9/v1"),
         environment={"STATIC": "value"},
     )
-    harness._variables = {"RUN_ONLY": "value"}
     runner = FakeTransportRunner()
     harness._runner = runner
 
@@ -96,8 +95,8 @@ def test_list_models_uses_static_environment_without_run_state(tmp_path):
 
     call = runner.calls[0]
     assert call["cancellation"] is None
-    assert call["environment"].get("STATIC") == "value"
-    assert "RUN_ONLY" not in call["environment"]
+    assert "environment" not in call
+    assert "cwd" not in call
 
 
 @pytest.mark.parametrize(
@@ -133,3 +132,25 @@ def test_list_models_reports_worker_failure_and_timeout(tmp_path):
     )
     with pytest.raises(RuntimeError, match="timed out after 2.5 seconds"):
         timedOut.listModels()
+
+
+def test_provider_models_are_discovered_without_a_default_model(tmp_path):
+    from openlibr.agent.utils import ModelEntry, ProviderConfig, ProviderEntry
+
+    provider = ProviderConfig({
+        "native": ProviderEntry(
+            "http://127.0.0.1:9/v1", "secret",
+            (ModelEntry("alpha"), ModelEntry("beta")),
+        ),
+    })
+    harness = nativeHarness(tmp_path, model=None, provider=provider)
+    harness._runner = FakeTransportRunner(stdout={
+        "ok": True,
+        "body": {"data": [{"id": "alpha"}, {"id": "beta"}]},
+    })
+
+    models = harness.listModels()
+
+    assert [(model.provider, model.name) for model in models] == [
+        ("native", "alpha"), ("native", "beta"),
+    ]
