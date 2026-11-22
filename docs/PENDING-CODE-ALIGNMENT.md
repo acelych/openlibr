@@ -6,6 +6,14 @@
 
 `add`／`ask` 的预检、按状态创建 Agent 和业务收尾位于 `openlibr/workflows/invocation.py`。代码入口和对象关系见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。
 
+### 业务入口终审决策与待对齐（基线 `6ac81d7` + 工作树）
+
+终审认可上游配置方向，同时发现业务入口的生命周期仍由调用方拼装：当前 `WorkflowInvocation(config, request, run=None)` 可不带 RunLog 执行 add，controller 的持久化因此可为空；CLI 另算 requestKey、打开 RunLog、bind 并 finish。现有 `prepare()` 还可能在没有 state 文件时提前检查 Agent，导致首次安装／配置／工具失败发生在业务状态建立之前。这里记录设计决策与代码差距，不把目标行为记成已实现。
+
+决定复用 `WorkflowInvocation` 承担公开整轮：`WorkflowInvocation(config, request).runAdd()`／`.runAsk()` 内部依次做无库副作用的请求／材料／受保护路径预检和身份计算、打开运行锁及恢复作用域、校验库基线、建立或恢复 controller，再按剩余业务工作准备 Agent 并执行，最后按结果 finish 和释放作用域。新 add 必须在 Agent 检查或知识写入前发布初始业务 checkpoint；已知 Agent 安装、配置、必需工具和构造失败带当前 activity／action 返回 failed 并保留 checkpoint。只有纯 Git 收尾无需 Agent；finish-only 需要 Agent。只读 ask 保留既有业务状态与日志，不增加写知识 checkpoint 的承诺。公开入口不保留可选 run／手动 bind 的绕过；受控内部内存 controller／runner 不作为生产入口。锁、checkpoint 发布或基线自身失败按现有错误规则处理，不虚报可恢复现场。
+
+代码交接验收：直接 Python 入口和 CLI 分别验证首次 add 的 Agent 安装、配置及必需工具失败均带初始阶段并保留可恢复 checkpoint；修复后同请求恢复，材料改变、不同请求及损坏 checkpoint 被拒绝；预检失败不创建或修改库；在纯 Git 收尾移除 Agent 配置仍可完成，finish-only 则实际检查并构造 Agent；ask 不写知识、不覆盖遗留 add checkpoint；记录／初始 checkpoint 发布失败不能继续写知识或报告成功。验证 CLI 不再持有 requestKey／RunLog／bind／finish，公开入口不能以空 run 绕过；保留受控内部测试边界。相关代码和调用方对齐并经定向验证前，本项保持待完成。
+
 `AgentConfig` 统一管理运行资源，sandbox 按 `(Path, bool)` 在原位置授权。`AgentResult` 记录运行事实；导出临时工作区由调用方显式发起。默认模型留空时的发现行为另议。
 
 ### 未通过：静态配置的读写依赖动态 cfg（`f165504`）

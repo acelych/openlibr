@@ -171,7 +171,8 @@ CRUD 指允许对象与范围内的操作，不取消事实不可整体删除的
 ```mermaid
 flowchart TB
     S((更新或整理请求)) --> CONFIG["加载或创建 Config<br/>取得资源位置与环境设置"]
-    CONFIG --> INPUT["取得项目位置与处理范围<br/>加载经验与 graph"]
+    CONFIG --> PREFLIGHT["纯请求、材料与受保护路径预检<br/>计算请求身份"]
+    PREFLIGHT --> INPUT["打开运行作用域与库锁<br/>恢复或校验基线并建立业务 checkpoint"]
     INPUT --> INIT[["初始化经验：同一 Agent<br/>整理输入事实并贴暂定标签<br/>已有事实跳过创建；派生禁读"]]
     INIT -->|本状态工作完成且会话正常结束| CURRENT["固定旧组织，将入口事实作为当前项"]
     CURRENT --> QUESTION[["经验质疑：同一 Agent<br/>查询当前经验并提交判断；派生禁读"]]
@@ -215,9 +216,12 @@ sequenceDiagram
     participant G as graph／经验存储
     U->>P: 已准备事实或迭代材料
     Note over P,A: A 表示当前状态 Agent；切换业务状态才启动下一 Agent
-    P->>P: 校验材料为普通文件并计算相对 path／size／sha256；清单参与请求 key
+    P->>P: 纯安全预检请求、材料与受保护路径；清单参与请求 key
+    P->>P: 打开 RunLog 并取得运行锁，核验恢复身份
     P->>G: 非阻塞取得库锁；取得后 reload 并确定知识原文与基线
     G-->>P: 当前版本与知识快照；锁被占用则 LibraryBusyError 停止
+    P->>P: 建立或恢复 controller，先持久化初始业务 checkpoint
+    P->>P: 按剩余工作检查 Agent 资源并构造；失败记录当前阶段
     P->>A: 初始化经验：整理输入并贴暂定标签；派生禁读
     A->>C: task --get 与 seek 查询任务、允许材料与提交格式
     C-->>A: 任务定位、阶段过滤后的数据或不可见说明
@@ -411,9 +415,9 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 | WorkflowController | library、request、当前 task、entry／pending 队列、checked／marked 及理由、completed 与回执缓存、checkpoint 状态、faulted | 构造时调用私有 `_start`（没有公开 `start`）、`task`、`submit`、`confirmStateEnd`、`advanceState`、`checkpoint`、`recover`、`prepareFinalize`、`recordCommit`、`query`、`expectedDerivedVisible`、`validateStagePermissions`、`validateTaskPrompt` | 唯一业务状态持有者；只经 KnowledgeLibrary 公开接口读写，scope 校验使用 `parseContents` 返回图的公开方法，不自行解析 JSONL；负责队列、权限、校验、消费和 checkpoint，不打印、不保存终端文本 |
 | WorkflowRunner | controller、task_directory、materials_file、material_paths、workspace、python_path | `run(agentFactory, run)` 按 activity 创建 Agent；`_invoke` 建立任务通道、准备上下文和启动消息，`_RunObserver` 记录计时与推进事件 | 同一状态的 action、任务和 finish-only 收尾复用 Agent；执行成功且 `stateComplete` 与 `stateEndConfirmed` 均成立后推进到下一状态。 |
 | WorkflowChannel | invocation_id、controller、cancellation、私有 `_token`／`_lock`／`_query_encoder`；只读属性 `taskFile`、`fatalReason` | `environment`、GET／POST task、POST query、fatal 处理；错误分类由 channel 方法持有，查询结果编码由 `_QueryEncoder` 持有 | 单次 invocation 的本机回环路由；转发 controller 并只编码 HTTP JSON，不持有业务状态、不缓存终端排版、不写 checkpoint；token 私有，不成为公开字段 |
-| WorkflowResult | status、activity、action、answer、counts、reason | 构造时校验结果形状并复制 counts，无持久化操作 | runner 返回给 CLI；只汇总实际运行结果，不写 graph／checkpoint，也不替代 AgentResult |
+| WorkflowResult | status、activity、action、answer、counts、reason | 构造时校验结果形状并复制 counts，无持久化操作 | 业务入口返回给调用方；只汇总实际运行结果，不写 graph／checkpoint，也不替代 AgentResult |
 
-`add` 入口只负责装配和启动本轮；当前任务、队列、阶段权限、提交 JSON 示例和校验由 controller 持有，CLI 只通过统一终端出口渲染 YAML，不保存这些业务数据。命令行分为两类：查询命令不改变状态；任务命令通过传输 taskId 定位主程序内存中的任务。新提交必须匹配当前任务，旧任务的相同提交只重放缓存回执，不消费当前任务。二者都通过本次调用的本机回环通道访问主程序，并使用现有调用凭据。查询的“静态”指不改状态，不是绕过阶段权限；实现上 `seek` 是只读路由，`task` 是状态路由。workflow 使用独立的 WorkflowChannel 提供这些路由，复用 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 的环境变量命名。跨状态成功由 Runtime status 为 succeeded、`stateComplete` 和 `stateEndConfirmed` 共同检查。
+`WorkflowInvocation(config, request).runAdd()`／`.runAsk()` 是自持整轮生命周期的公开业务入口；CLI 只交输入并消费结果。当前任务、队列、阶段权限、提交 JSON 示例和校验由 controller 持有，CLI 只通过统一终端出口渲染 YAML，不保存这些业务数据。命令行分为两类：查询命令不改变状态；任务命令通过传输 taskId 定位主程序内存中的任务。新提交必须匹配当前任务，旧任务的相同提交只重放缓存回执，不消费当前任务。二者都通过本次调用的本机回环通道访问主程序，并使用现有调用凭据。查询的“静态”指不改状态，不是绕过阶段权限；实现上 `seek` 是只读路由，`task` 是状态路由。workflow 使用独立的 WorkflowChannel 提供这些路由，复用 `OPENLIBR_SUBMISSION_URL`、`OPENLIBR_SUBMISSION_TOKEN`、`OPENLIBR_INVOCATION_ID` 的环境变量命名。跨状态成功由 Runtime status 为 succeeded、`stateComplete` 和 `stateEndConfirmed` 共同检查。
 
 | 命令 | 性质 | 用途 | 返回 |
 | --- | --- | --- | --- |
@@ -427,7 +431,7 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 
 CLI 的终端输出只由一个统一出口负责：handler 返回现有的 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、Config 等实例，不自行 print、safe_dump 或组织排版；查询链的 `@` 把实例传给下游，没有下游时由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途任一段失败都写 stderr 并以非零退出，信息带命令段索引、命令和具体问题，stdout 不保留部分成功结果。channel 只把实际对象编码为 HTTP JSON，runner／controller 不导入 YAML、不拼终端文本；服务端的查询链在段间保持同一批实例，不经过 YAML／JSON 往返。命令行业务输出不做 JSON：`config`、`chat`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 采用规整缩进。JSON 只用于明确标注的提交格式说明；`task --get` 的示例必须以明确的 JSON 字符串声明，示例对象不得呈现为命令输出。提交答案仍为 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 内部仍是 JSON。`ask` 的 `abstract`／`reference` 以 YAML 输出，内部 `compose_answer` 的提交使用相同字段结构的 JSON。复用现有类型，不新增通用 Command 基类／框架、命令注册表、执行框架、根目录输出模块或临时业务属性；PyYAML 为正式运行时依赖，只在终端出口使用。
 
-CLI 由有界协作者承担，不建立命令类族或执行框架：`CliApplication` 持有本次 argv／环境快照、显式分派、退出／错误翻译、命令编排及版本／banner 呈现；`CliParser` 持有 argparse 树、材料路径校验回调、全局选项拆分、查询链语法／校验、链式帮助与错误段定位及命令推断；私有 `_Parser` 只实现 argparse 帮助／错误和按命令懒加载的 epilog 来源，不写终端流；`TerminalOutlet` 是唯一 stdout／stderr 出口，只做 YAML／文本投影并在序列化失败时抛出 CLI 自有异常，不做业务判断；`WorkflowClient` 持有 task／查询的环境快照、HTTP 访问和 taskId 绑定；`WorkflowInvocation` 持有 add／ask 的 prepare／bind 生命周期，在打开 RunLog 前校验材料并缓存请求 key，在校验 checkpoint 后按剩余工作检查 Agent 资源，再与 controller、runner、finalize 协作；`ChatInvocation` 持有 chat 的上下文装配、Agent 调用、作用域内 RunLog 阶段发布和结果收尾。`CliApplication` 在 Config.load 后打开并关闭顶层 chat RunLog，`ChatInvocation` 不建立该作用域。`openlibr/cli` 不保留模块级私有 `def _xxx()`，模块级只允许 `main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery` 这些稳定的薄入口／适配函数。查询链在进程内以 `list[dict]` 段描述传递，不包装成 QueryChain 对象。CLI 仍是薄客户端，业务状态、队列、权限和提交校验归控制面，终端只经唯一出口输出。
+CLI 由有界协作者承担，不建立命令类族或执行框架：`CliApplication` 持有本次 argv／环境快照、显式分派、退出／错误翻译、命令编排及版本／banner 呈现；`CliParser` 持有 argparse 树、材料路径校验回调、全局选项拆分、查询链语法／校验、链式帮助与错误段定位及命令推断；私有 `_Parser` 只实现 argparse 帮助／错误和按命令懒加载的 epilog 来源，不写终端流；`TerminalOutlet` 是唯一 stdout／stderr 出口，只做 YAML／文本投影并在序列化失败时抛出 CLI 自有异常，不做业务判断；`WorkflowClient` 持有 task／查询的环境快照、HTTP 访问和 taskId 绑定；`WorkflowInvocation` 自持 add／ask 的纯安全预检、请求身份、RunLog、恢复、controller、按需 Agent 和业务结果收尾，顺序及失败边界见 WORKFLOW 2.1；`ChatInvocation` 持有 chat 的上下文装配、Agent 调用、作用域内 RunLog 阶段发布和结果收尾。`CliApplication` 在 Config.load 后打开并关闭顶层 chat RunLog，`ChatInvocation` 不建立该作用域。`openlibr/cli` 不保留模块级私有 `def _xxx()`，模块级只允许 `main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery` 这些稳定的薄入口／适配函数。查询链在进程内以 `list[dict]` 段描述传递，不包装成 QueryChain 对象。CLI 仍是薄客户端，业务状态、队列、权限和提交校验归控制面，终端只经唯一出口输出。
 
 检索复用同一控制面：`task --get` 返回 `answer_question / compose_answer`；`seek` 只读；`task --set` 只提交一次最终 `abstract`／`reference` 回答。`locate_entry`、`explore`、`compose_answer` 表示同一 Agent 的认知方法顺序，不是三个可分别提交的控制面任务，也不要求中间提交。检索没有队列，完成一次有效提交后即告知任务完成。
 
@@ -928,7 +932,7 @@ DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成
 
 - operation 说明顶层入口，例如 add、merge、ask、chat。activity 对应同一 Agent 承担的业务状态，action 记录其中的任务阶段；status 是运行及结束情况的描述值，不能代替 activity，也不对应业务状态图中的节点。尚未进入业务状态时 activity 为 null，结束时保留最后的业务状态。
 - current 为业务控制器提供的工作项 JSON 元数据，RunLog 不解释业务含义。invocationId 关联当前状态的 Agent；同一 Agent 换经验不换此 ID，当前经验通过 itemId 及循环计数区分。`state_advanced` 记录发生在下一状态 Agent 启动前，此时 invocationId 为空；实际会话启动后才分配新的 invocation ID。运行状态和是否已消费当前项来自实际处理记录，不能由会话曾经收到过回执推断。
-- 更新收尾由 CLI 编排在动作前发布 `status=finalizing`，`current.processingStage` 依次为 `preparing_commit`（固定收尾 checkpoint 前）、`committing_knowledge`（提交或核验已有 Git 版本前）、`confirming_commit`（登记版本凭据前）；trigger 使用同名值。activity／action 保留最后业务位置，progress 保留本轮计数，current 不沿用已结束 Agent 的 invocation、对象或时钟。只补提交的恢复在请求、材料清单、checkpoint、库身份和知识基线校验后直接进入 committing_knowledge，再进入 confirming_commit，不依赖 Agent 配置、产品安装、模型发现或运行资源；Git 仍核验版本和提交身份。RunLog 允许 finalizing 内继续发布阶段元数据，但不允许回到 running；任何阶段发布失败都阻止随后动作。
+- 更新收尾由 WorkflowInvocation 编排在动作前发布 `status=finalizing`，`current.processingStage` 依次为 `preparing_commit`（固定收尾 checkpoint 前）、`committing_knowledge`（提交或核验已有 Git 版本前）、`confirming_commit`（登记版本凭据前）；trigger 使用同名值。activity／action 保留最后业务位置，progress 保留本轮计数，current 不沿用已结束 Agent 的 invocation、对象或时钟。只补提交的恢复在请求、材料清单、checkpoint、库身份和知识基线校验后直接进入 committing_knowledge，再进入 confirming_commit，不依赖 Agent 配置、产品安装、模型发现或运行资源；Git 仍核验版本和提交身份。RunLog 允许 finalizing 内继续发布阶段元数据，但不允许回到 running；任何阶段发布失败都阻止随后动作。
 - stateEnteredAt、actionStartedAt、itemStartedAt、processingStage 和 scopeIteration 由业务控制面和 runner 提供，不是 RunLog 自动推断的字段。current.elapsed 的 state、action、item 分别为对应状态、阶段和当前对象区间自开始以来的秒数，使用程序单调时钟计算，时间戳用于展示与关联；itemId 为空时，item 计时对应没有当前对象的区间，不表示某条经验的处理耗时。重放回执不重置时钟。
 - scopeIteration 是本次成功消费的质疑判断数，等于 checkedFactCount，不是遍历轮次。pendingFactCount 只计仍在队列中的待查项，不含 CLI 已返回给 Agent 的当前项；checkedFactCount 在该项经校验且成功消费后增加，不等整个 Agent 会话结束，仅收到格式合法的提交仍不足以增加计数。任务消费由 CLI 请求路径实时写入日志。
 - progress 只记录适用入口的统计；不保存完整标签、队列、材料或 payload。检索／chat 没有事实队列时使用空对象，不把活动编号换算成完成百分比。
@@ -969,7 +973,7 @@ state.json 的发布是单文件原子替换：先在同目录写临时文件、
 
 | 接入位置 | 职责与实现状态 |
 | --- | --- |
-| 顶层 CLI／Python 业务入口 | `CliApplication` 持有 argv／环境快照并编排命令，输出只经 `TerminalOutlet`；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层 RunLog，`ChatInvocation` 只在该作用域内发布阶段、调用 Agent，并根据 AgentResult 请求结束、返回相应结果；Python 调用方显式建立作用域。配置加载前的错误输出 stderr |
+| 顶层 CLI／Python 业务入口 | add／ask 的 `WorkflowInvocation` 拥有 RunLog 和完整业务结果收尾；`CliApplication` 持有 argv／环境快照并交付输入、消费结果，输出只经 `TerminalOutlet`。chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层 RunLog，`ChatInvocation` 在该作用域内运行；独立 chat 的 Python 调用方显式建立作用域。配置加载前的错误输出 stderr |
 | 业务控制流 | 已由 `workflows/runner.py` 依据活动图发布 activity、action、当前工作项与进度；在 CLI 请求路径消费任务后实时记录，确认实际应用后才推进，不用读取日志来调度。controller 的 checkpoint 经 `run.setCheckpoint` 写入 state.json |
 | 知识库存储与收尾 | `storage/library.py` 用非阻塞仓库内锁串行写入，竞争时立即 LibraryBusyError；取得锁后重新读取再确定基线。阶段 save 只改工作区，未变文件保留原始字节；整轮成功由 `finalizeIteration` 核对基线和自身仓库根后提交一次 Git 版本。失败不提交、不 reset；已有匹配提交时在有限祖先中按 message、parent 和 Git clean／filter blob oid 只验证不重建。工作区外变检测仍比较原始文本；提交验证使用 Git clean／filter 结果，支持 autocrlf 和 gitattributes。Git 尊重用户 hooks／GPG／全局配置，身份只在单次命令参数中提供 |
 | Agent | 内部事件尚未接入；接入时只记录调用元数据。workflow 的任务消费由 runner 观察 WorkflowChannel 的提交并写日志 |

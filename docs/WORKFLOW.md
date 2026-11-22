@@ -2,7 +2,7 @@
 
 本文独立描述 OpenLibr workflow 模块如何持有业务任务与进度、装配上游 Agent、在运行期间消费判断并交付后续工作，以及如何恢复和收尾。CLI 提供业务工具的交互入口。系统业务原则及活动／状态转换以 [DESIGN.md](DESIGN.md) 为基线；通用执行包的 UML 见 [AGENT.md](AGENT.md)，知识模型与存储见 [DATA.md](DATA.md)。
 
-**实现状态：** controller、channel 与 checkpoint 业务控制已实现；AgentConfig/AgentContext/Harness 接入已实现。执行实现可选 opencode 和 native，默认 opencode。具体产品的验证范围见第 6 节。
+**实现状态：** controller、channel 与 checkpoint 业务控制已实现；AgentConfig/AgentContext/Harness 接入已实现。下述 `WorkflowInvocation` 自持整轮生命周期是目标设计，当前公开入口和 CLI 尚待对齐，差距见 [PENDING](PENDING-CODE-ALIGNMENT.md)。执行实现可选 opencode 和 native，默认 opencode。具体产品的验证范围见第 6 节。
 
 阅读顺序：第 1 节看模块职责与 UML，第 2 节看执行装配，第 3 节看上下文和任务分发，第 4 节看运行期间的工具协议，第 5 节看恢复，第 6 节看接入证据。应用 pipeline 装配 Builder，runner 通过工厂为每个业务状态创建 Agent 和独立 AgentContext；业务状态由 controller 持有。静态配置归属及 adapter 声明以 AGENT 的目标设计为准，现有代码尚待对齐。
 
@@ -27,7 +27,7 @@
 
 Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr；上游执行包通过显式参数和资源声明工作。当前路径、默认 JSON、环境规则与日志生命周期见 DESIGN 8。
 
-顶层业务入口拥有 `RunLog`；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层运行作用域，`ChatInvocation` 只在该作用域内发布阶段、调用 Agent 和请求结果收尾；Python 调用方显式建立。一次 runId 可以包含多个 runner invocationId。Agent 与 Harness 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Harness／exec 内部事件尚未接入日志。
+`WorkflowInvocation` 为公开 add／ask 调用拥有 `RunLog` 作用域；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层运行作用域，`ChatInvocation` 只在该作用域内发布阶段、调用 Agent 和请求结果收尾；独立 chat 的 Python 调用方显式建立作用域。一次 runId 可以包含多个 runner invocationId。Agent 与 Harness 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Harness／exec 内部事件尚未接入日志。
 
 配置 GET 的 sourceRevision 绑定读取的原始字节。PUT 先检查 binding／请求 revision、验证候选 Config，再进入 `RunLog.maintenance` 的真实 state 锁，拒绝保留 checkpoint；`Config.save(expectedRevision)` 自行取得配置锁并在锁内复核，调用方不重复嵌套配置锁。库初始化／重置在外层配置锁内复核 revision，再取 maintenance 与同一 `.openlibr.lock`。maintenance 不创建运行、日志或 state，只允许建立锁及其父目录；活性采样不能代替真实锁。
 
@@ -146,12 +146,23 @@ controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供
 | --- | --- | --- |
 | `openlibr.agent.Agent(builder)` | 从 AgentConfigBuilder 构建设置并成为 AgentConfig 唯一所有者，构造所选 Harness 并完成模型发现；配置模型必须是发现结果成员；子类校验 residual options，运行资源由 Harness 内部运行入口在调用时打开 | 上游执行入口 |
 | `openlibr.pipeline.createAgent(config, *, implementations=None, ...) -> Agent` | 从已保存的设置派生 Builder，应用工作区、模型和本次覆盖项，构造独立 Agent | OpenLibr 应用入口 |
-| `validateWorkflowResources(config, materialPaths, libraryRoot, *, workspace=None, implementations=None, environment=None)` | 按本次请求的工作区、材料和客户端资源校验 Builder | 工作流预检入口 |
+| `validateWorkflowResources(config, materialPaths, libraryRoot, *, workspace=None, implementations=None, environment=None)` | 按本次请求的工作区、材料和客户端资源校验 Builder | Agent 资源检查；不能作为 RunLog 前的纯安全预检 |
 | `createWorkflowAgent(config, workspace, materialPaths, taskDirectory, libraryRoot, *, implementations=None, environment=None) -> Agent` | 为一个业务状态创建 sandbox Agent。工作区可读写，额外路径按文件或目录授权 | 工作流创建入口 |
 
 `environment` 是本次 workflow 的完整装配环境；两个入口省略时都在应用边界取进程环境，作为 `EnvConfig.env_vals` 的覆盖来源，不参与运行可见范围。
 
-CLI 将 `add`／`ask` 请求交给 [`WorkflowInvocation`](../openlibr/workflows/invocation.py)。`prepare()` 先校验请求材料并计算请求标识，再打开 `RunLog` 校验 checkpoint；只有确定仍需执行 Agent 工作时才检查 Agent 配置与运行资源。恢复到纯 Git 收尾时不加载 Agent 配置、不探测产品或模型，但仍执行请求、材料、checkpoint 和知识库基线校验。
+CLI 和 Python 调用方均以 `WorkflowInvocation(config, request).runAdd()` 或 `.runAsk()` 发起整轮，接收 `WorkflowResult`。调用方不计算 requestKey、不打开或绑定 RunLog，也不负责 finish；公开构造不接受可选 run 或其他绕过持久化的入口。方法与请求操作须一致，错误请求失败关闭。
+
+调用的顺序和失败边界由同一个 `WorkflowInvocation` 负责：
+
+1. 尚无 RunLog 时只做纯业务安全预检：校验请求、材料及其清单并计算 requestKey，检查材料、临时位置和受保护路径的安全关系。不得加载或创建知识库、写知识、创建库内文件或探测 Agent 安装、配置、必需工具及模型；失败直接报错，不承诺运行记录或 checkpoint。
+2. 打开 RunLog，非阻塞取得运行锁并核验已有 checkpoint 的身份和完整性。add 在其作用域内非阻塞取得库写锁，锁内 reload，核验知识原文和版本基线；新运行检查起始基线，恢复使用已保存基线。冲突、锁竞争或基线错误停止，不覆盖现场。
+3. 新 add 建立 controller 的初始业务状态并持久发布初始 checkpoint；恢复则恢复并验证 controller 与 checkpoint。任何可能需要重试的 add 在 Agent 准备或知识写入前已有可恢复 checkpoint；初始 checkpoint 发布失败时停止，不执行 Agent 或知识写入。只有此后按剩余工作检查 Agent 安装、配置、资源和必需工具并构造 Agent；已知失败形成含当前 activity／action 和安全原因的 failed 业务结果，保留 checkpoint 与已消费工作。持久化或记录本身失败仍按既有错误协议报告，不假称已保存。
+4. runner 执行业务状态，controller 负责提交事务、checkpoint 和进度；成功后完成必要 Git 收尾、版本确认，再根据实际业务结果请求 RunLog.finish 并退出作用域，释放资源和锁后返回结果。异常、取消及收尾失败按既有记录与保留现场规则处理，不提前报告成功。
+
+纯 Git 收尾先核验请求、材料、checkpoint、库身份和知识基线，直接提交或确认版本，不加载 Agent 配置、不探测产品、工具或模型；状态工作已完成但会话结束未确认的 finish-only 仍构造 Agent。只读 ask 同样由入口建立运行作用域、校验冲突并建立 `answer_question / compose_answer` 业务状态，再检查 Agent 资源，失败记录当前阶段；ask 的日志和状态遵循既有只读检索约定，不写知识，也不承诺写知识 checkpoint。已有未完成 add checkpoint 不得被 ask 覆盖。
+
+受控内部测试或控制面可以使用内存 controller／runner 验证领域行为；这不是公开生产入口，不通过可选 RunLog 或手动 bind 混入 `WorkflowInvocation`，也不宣称具备持久恢复保证。
 
 需要 Agent 时应用按业务配置映射出 `impl`，以 `AgentConfigBuilder.loadFrom(root=None, *, impl=None)` 直接读取静态 Builder；一次请求固定该种子及来源，补入 sandbox、环境、模型和业务授权。每次进入新的业务状态，`WorkflowRunner` 调用工厂复制种子，设置实际工作区，为材料授予只读权限，为任务目录授予读写权限，并通过 `ClientResources` 声明客户端所需文件。工作流核对路径范围后以该 Builder 调用 `Agent(builder)`，由其构建该状态实际使用的 cfg；不得先构造运行 cfg 再 `toBuilder()`。静态配置后来改变不追改本次种子或已创建 Agent。不同 root 可在同一进程独立使用。
 
@@ -163,8 +174,7 @@ Agent 构造时通过 Harness 实时发现模型；LibView 用 `models.json` 展
 classDiagram
     direction LR
     class WorkflowInvocation {
-        +prepare() WorkflowInvocation
-        +bind(run) WorkflowInvocation
+        +WorkflowInvocation(config, request)
         +runAdd() WorkflowResult
         +runAsk() WorkflowResult
     }
@@ -176,6 +186,8 @@ classDiagram
         +runtimePaths(impl, environment)
     }
     WorkflowInvocation --> Config : 业务设置
+    WorkflowInvocation --> RunLog : 拥有运行作用域与结果收尾
+    WorkflowInvocation --> WorkflowController : 建立或恢复业务状态
     WorkflowInvocation --> AgentConfigBuilder : 本次请求的构建输入
     WorkflowInvocation ..> ClientResources : 客户端资源
     WorkflowInvocation ..> Harness : 能力／options／实际路径声明
@@ -348,7 +360,7 @@ CLI 的输入解析、分派和调用生命周期由 CliApplication、CliParser�
 - `_Parser`：只实现 argparse 帮助／错误行为，并按命令懒加载 epilog 来源；add／ask 的调用方指导由对应子 parser 实例持有，仅在该命令格式化帮助时读取。它不写 stdout／stderr。
 - `TerminalOutlet`：唯一 stdout／stderr 出口，只把已有 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、Config 等实例投影为 YAML／文本，并把 YAML 序列化失败转换为 CLI 自有异常；不做业务判断、不推进队列、不改写回执。
 - `WorkflowClient`：持有 task／query 的环境快照、HTTP 访问和 taskId 绑定行为；`taskGet()` 返回 WorkflowTask 或已完成 SubmissionResult，`taskSet(payload)` 返回 SubmissionResult，`runQuery(chain)` 的 chain 是 `list[dict]` 段描述、返回查询结果 dict，不返回 QueryChain 对象。
-- `WorkflowInvocation`：持有 add／ask 的 config／request／run 与 prepare／bind 生命周期；`prepare()` 在打开 RunLog 前校验材料并缓存请求 key，`bind(run)` 接收顶层运行，检查 checkpoint 后按剩余工作决定是否校验 Agent 资源；之后由 `runAdd()`／`runAsk()` 与 controller／runner／finalize 协作并返回 WorkflowResult。
+- `WorkflowInvocation`：持有 add／ask 的 config／request 和整轮运行作用域；`runAdd()`／`runAsk()` 自行完成纯安全预检、身份、RunLog、业务状态、按需 Agent、收尾与结果返回。CLI 只提供输入并消费结果。
 - `ChatInvocation`：持有 chat 的配置、上下文装配、Agent 调用和结果收尾，并在 `CliApplication` 已打开的 RunLog 作用域内发布阶段，返回 AgentResult。
 
 `openlibr/cli` 不保留模块级私有 `def _xxx()`；稳定的公开模块级名字仅限 `main`（main.py）、`runAdd`／`runAsk`（workflows.py）、`taskGet`／`taskSet`／`runQuery`（knowledge.py），它们只做薄委托或适配。
@@ -412,11 +424,9 @@ classDiagram
     class WorkflowInvocation {
         +config : Config
         +request : WorkflowRequest
-        +run : Optional~RunLog~
-        +materials : Tuple~Path~
-        +requestKey : str
-        +prepare() WorkflowInvocation
-        +bind(run) WorkflowInvocation
+        -run : RunLog
+        -materials : Tuple~Path~
+        -requestKey : str
         +runAdd() WorkflowResult
         +runAsk() WorkflowResult
         -_runUpdate() WorkflowResult
@@ -458,14 +468,14 @@ classDiagram
     CliApplication --> TerminalOutlet : 所有输出
     TerminalOutlet ..> TerminalSerializationError : 序列化失败
     CliApplication --> WorkflowClient : task／seek／hist／trace
-    CliApplication --> WorkflowInvocation : prepare／bind／add／ask
+    CliApplication --> WorkflowInvocation : 输入请求／消费结果
     CliApplication --> ChatInvocation : chat
     CliApplication ..> RunLog : 打开／关闭 chat 作用域
     CliParser o-- _Parser : 构造子 parser
     CliParser ..> _Parser : 构建／复用
     WorkflowClient ..> WorkflowTask : task --get
     WorkflowClient ..> SubmissionResult : task --set／完成回执
-    WorkflowInvocation --> RunLog : checkpoint／阶段发布
+    WorkflowInvocation --> RunLog : 打开／checkpoint／finish／关闭
     WorkflowInvocation ..> WorkflowResult : 返回实际业务结果
     ChatInvocation --> RunLog : 作用域内阶段／收尾
     ChatInvocation ..> AgentResult : 通用调用结果
@@ -487,7 +497,8 @@ WorkflowChannel 由 runner 在 run 前建立。Agent 构造时持有 Harness 并
 
 ```mermaid
 sequenceDiagram
-    participant U as OpenLibr 业务入口
+    actor Caller as 调用方／CLI
+    participant U as WorkflowInvocation
     participant R as WorkflowRunner
     participant C as WorkflowController
     participant W as WorkflowChannel
@@ -495,8 +506,12 @@ sequenceDiagram
     participant N as Harness 本次运行内模型与工具
     participant T as Agent 侧 OpenLibr CLI
     participant K as KnowledgeLibrary
-    U->>U: 校验请求与材料，取得运行锁并校验 checkpoint
-    U->>U: 取得库锁，核验知识基线；按剩余工作决定是否检查 Agent 资源
+    Caller->>U: config、request；runAdd 或 runAsk
+    U->>U: 纯安全预检请求、材料及受保护路径，计算请求身份
+    U->>U: 打开 RunLog、取得运行锁并校验 checkpoint
+    U->>U: add 锁内核验知识基线，建立或恢复 controller 并发布初始 checkpoint
+    Note over U,C: ask 建立只读业务状态与日志，不承诺写知识 checkpoint
+    U->>U: 按剩余工作检查 Agent 资源；已知失败返回当前阶段
     U->>R: 需要业务工作时加载 Builder 种子，传入 controller 与 Agent 工厂
     loop controller 尚未 finished
         R->>C: 取得任务、阶段授权及状态完成记录
@@ -557,6 +572,8 @@ sequenceDiagram
         U->>U: 发布 confirming_commit，再登记版本凭据
         U->>U: 版本确认后发布成功，再清理 checkpoint
     end
+    U->>U: 按实际结果 finish，退出运行作用域并释放资源
+    U-->>Caller: WorkflowResult 或既有错误协议
 ```
 
 失败分支立即结束本轮编排，不进入下一次循环；图中的循环只表达成功推进。模型正常退出不自动使状态完成，通道致命错误不得因通用运行成功而被忽略。恢复到 stateComplete 但未 stateEndConfirmed 时，本次重新构造该状态 Agent 并选择 finish-only，不重做已消费工作；它仍依赖产品和实时模型发现。恢复到业务结束、只剩 Git 收尾则无需 Agent，二者的业务意图和前置条件不同。纯确认／推进的持久化失败恢复写前内存，不进入知识安装的 faulted 状态。Harness 的模型与工具循环、逐次作用域回收见 AGENT 5—6；查询对象管道规则见 4.7。
