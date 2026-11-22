@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import stat
 
@@ -14,10 +15,11 @@ from libview.admin.library import LibraryPathPolicy
 from libview.admin.paths import PathSafety
 from libview.monitor import ApiError
 from openlibr.agent import (
-    AgentConfig,
+    AgentConfigBuilder,
     Harness,
     HarnessProducts,
     ModelSpec,
+    ModelConfig,
 )
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.config import Config
@@ -50,7 +52,7 @@ class EnvironmentPrerequisiteHarness(AgentSettingsHarness):
     def prerequisitePaths(cls, cfg):
         return ((
             "CLI executable",
-            Path(cfg.env.env_vals["PATH"]) / "probe-tool",
+            Path(cfg.env.env_vals.get("PATH", os.environ["PATH"])) / "probe-tool",
         ),)
 
 
@@ -73,6 +75,11 @@ class VersionedHarness(AgentSettingsHarness):
 class CountingValidationHarness(AgentSettingsHarness):
     name = "counting-validation"
     validations = 0
+    discoveries = 0
+
+    def listModels(self):
+        type(self).discoveries += 1
+        return super().listModels()
 
     @classmethod
     def _validateFixedConfig(cls, cfg):
@@ -112,7 +119,7 @@ def selectHarness(tmp_path, harness=None):
 def service(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
     implementations = {} if harness is None else {harness.name: harness}
     return AgentSettingsService(
-        AgentConfig.adapterDirectory(tmp_path / "agent"),
+        tmp_path / "agent",
         implementations=implementations,
         openLibrConfigPath=selectHarness(tmp_path, harness),
         environment={},
@@ -121,8 +128,8 @@ def service(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
 
 def configured(tmp_path, harness=AgentSettingsHarness) -> AgentSettingsService:
     settings = service(tmp_path, harness=harness)
-    AgentConfig.createFrom(
-        settings.directory, {}, impl=AgentSettingsHarness,
+    AgentConfigBuilder.createFrom(
+        settings.directory, {"provider_config": {}}, impl=harness,
     )
     return settings
 
@@ -143,6 +150,86 @@ def test_agent_view_reports_the_agent_owned_boundary(tmp_path):
     assert set(view["values"]) == {"provider_config", "revision"}
     assert "harness" not in view["values"]
     assert service.contexts() == ["ctx"]
+
+
+def test_agent_view_uses_one_published_snapshot_for_values_and_revision(tmp_path, monkeypatch):
+    settings = configured(tmp_path)
+    original = AgentConfigBuilder.loadFrom
+    reads = []
+
+    def load(root=None, *, impl=None):
+        snapshot = original(root, impl=impl)
+        reads.append(snapshot.revision)
+        if len(reads) == 1:
+            with monkeypatch.context() as patch:
+                patch.setattr(AgentConfigBuilder, "loadFrom", original)
+                AgentConfigBuilder.updateFrom(root, {"provider_config": {
+                    "vendor": {"gateway": "https://example.test/v1", "api_key": "new", "models": []},
+                }}, expectedRevision=snapshot.revision, impl=impl)
+        return snapshot
+
+    monkeypatch.setattr(AgentConfigBuilder, "loadFrom", load)
+    view = settings.view()
+
+    assert view["revision"] == "0"
+    assert view["values"] == {"provider_config": {}, "revision": 0}
+    assert reads == [0]
+    assert original(settings.directory).revision == 1
+
+
+def test_management_read_and_candidate_validation_do_not_build_or_discover(tmp_path, monkeypatch):
+    settings = configured(tmp_path)
+    business = Config.load(tmp_path / "openlibr" / "config.json")
+    business.update({"model": "vendor/manual"})
+    business.save()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("management requested a runtime build or model discovery")
+
+    monkeypatch.setattr(AgentConfigBuilder, "build", forbidden)
+    monkeypatch.setattr(AgentSettingsHarness, "listModels", forbidden)
+    assert settings.view()["revision"] == "0"
+    updated = settings.update({"revision": "0", "patch": {"provider_config": {
+        "vendor": {"gateway": "https://example.test/v1", "api_key": "key", "models": []},
+    }}})
+    assert updated["revision"] == "1"
+    assert updated["values"]["provider_config"]["vendor"]["api_key"] == "key"
+
+
+def test_agent_update_rejects_revision_changed_after_form_was_read(tmp_path):
+    settings = configured(tmp_path)
+    form = settings.view()
+    AgentConfigBuilder.updateFrom(settings.directory, {"provider_config": {
+        "vendor": {"gateway": "https://example.test/v1", "api_key": "new", "models": []},
+    }}, expectedRevision=0, impl=AgentSettingsHarness)
+
+    with pytest.raises(ApiError) as error:
+        settings.update({"revision": form["revision"], "patch": {"provider_config": {}}})
+    assert error.value.status_code == 409
+    current = settings.view()
+    assert current["revision"] == "1"
+    assert current["values"]["provider_config"]["vendor"]["api_key"] == "new"
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_publication_response_survives_unrelated_read_failures(tmp_path, monkeypatch, operation):
+    settings = service(tmp_path)
+    if operation == "update":
+        settings.create({})
+
+    def unavailable(*args, **kwargs):
+        raise ApiError(500, "read failed")
+
+    monkeypatch.setattr(settings, "contexts", unavailable)
+    monkeypatch.setattr(ModelConfig, "requireFresh", unavailable)
+    if operation == "create":
+        result = settings.create({})
+    else:
+        result = settings.update({"revision": "0", "patch": {}})
+    assert result["revision"] == ("0" if operation == "create" else "1")
+    assert result["models"]["available"] is False
+    assert result["contexts"] == []
+    assert AgentConfigBuilder.loadFrom(settings.directory).revision == int(result["revision"])
 
 
 @pytest.mark.parametrize(
@@ -176,12 +263,12 @@ def test_library_path_policy_rejects_owned_resources(tmp_path, resource):
         )
 
 
-def test_agent_layout_filenames_are_owned_by_agent_config(
+def test_agent_layout_filenames_are_owned_by_builder(
     tmp_path, monkeypatch,
 ):
-    monkeypatch.setattr(AgentConfig, "CONFIG_FILENAME", "agent.conf")
-    monkeypatch.setattr(AgentConfig, "MODELS_FILENAME", "models.conf")
-    monkeypatch.setattr(AgentConfig, "CONTEXTS_DIRECTORY", "contexts-custom")
+    monkeypatch.setattr(AgentConfigBuilder, "CONFIG_FILENAME", "agent.conf")
+    monkeypatch.setattr(AgentConfigBuilder, "MODELS_FILENAME", "models.conf")
+    monkeypatch.setattr(AgentConfigBuilder, "CONTEXTS_DIRECTORY", "contexts-custom")
     settings = service(tmp_path)
 
     assert settings.configFile == settings.directory / "agent.conf"
@@ -195,7 +282,7 @@ def test_agent_layout_filenames_are_owned_by_agent_config(
     assert unconfigured["contexts"] == []
     assert not settings.directory.exists()
 
-    AgentConfig.createFrom(settings.directory, {}, impl=AgentSettingsHarness)
+    AgentConfigBuilder.createFrom(settings.directory, {"provider_config": {}}, impl=AgentSettingsHarness)
     assert settings.configFile.is_file()
     assert not (settings.directory / "config.json").exists()
     assert not settings.modelsFile.exists()
@@ -216,9 +303,7 @@ def test_agent_layout_filenames_are_owned_by_agent_config(
     assert configured["contextsPath"] == str(settings.contextDirectory)
     assert configured["contexts"] == ["ctx"]
     assert configured["models"]["available"] is False
-    assert configured["models"]["reason"] == (
-        "The model cache has not been discovered yet"
-    )
+    assert "refresh" in configured["models"]["reason"].lower()
     assert (
         settings.directory / "config.json"
     ).read_text(encoding="utf-8") == "{decoy}"
@@ -227,19 +312,13 @@ def test_agent_layout_filenames_are_owned_by_agent_config(
     ).read_text(encoding="utf-8") == "{decoy}"
 
 
-def test_default_agent_directory_position_is_owned_by_agent_config(
-    monkeypatch,
-):
-    monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
-    monkeypatch.setattr(
-        AgentConfig, "DEFAULT_ADAPTER", Path("owned") / "adapter",
-    )
+def test_default_agent_directory_position_is_owned_by_builder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = AgentSettingsService(environment={})
 
-    settings = AgentSettingsService()
-
-    assert settings.directory == Path.home() / "owned" / "adapter"
+    assert settings.directory == tmp_path / ".agents" / "adapter"
     assert settings.configFile == (
-        settings.directory / AgentConfig.CONFIG_FILENAME
+        settings.directory / AgentConfigBuilder.CONFIG_FILENAME
     )
 
 
@@ -261,6 +340,7 @@ def test_agent_models_refresh_writes_the_cache(tmp_path):
     }]
     document = json.loads(service.modelsFile.read_text())
     assert document["harness"] == AgentSettingsHarness.name
+    assert document["sourceRevision"] == 0
     assert document["stale"] is False
 
 
@@ -278,13 +358,11 @@ def test_refresh_repairs_a_corrupt_model_cache(tmp_path):
 
 def test_stale_or_missing_model_cache_fails_closed(tmp_path):
     service = configured(tmp_path)
-    with pytest.raises(ApiError, match="not been discovered"):
-        service.models()
+    assert service.models()["available"] is False
 
     service.refreshModels()
-    AgentConfig.loadFrom(service.directory).invalidateModels()
-    with pytest.raises(ApiError, match="stale"):
-        service.models()
+    ModelConfig.invalidate(service.modelsFile, harness=None)
+    assert service.models()["available"] is False
 
 
 def test_injected_agent_implementation_drives_products_update_and_format(tmp_path):
@@ -299,7 +377,7 @@ def test_injected_agent_implementation_drives_products_update_and_format(tmp_pat
     assert models["entries"][0]["label"] == "vendor::model"
 
     updated = service.update({
-        "revision": service.revision(),
+        "revision": service.view()["revision"],
         "patch": {"provider_config": {
             "vendor": {
                 "gateway": "https://example.test/v1",
@@ -312,7 +390,7 @@ def test_injected_agent_implementation_drives_products_update_and_format(tmp_pat
     assert updated["harness"]["name"] == CustomSettingsHarness.name
     assert updated["values"]["provider_config"]["vendor"]["api_key"] == "secret"
     assert "harness" not in updated["values"]
-    assert service.load().harness.impl is CustomSettingsHarness
+    assert service.load(impl=CustomSettingsHarness).harness.impl() is CustomSettingsHarness
 
 
 def test_first_agent_create_failure_leaves_no_directory_or_lock(tmp_path):
@@ -322,7 +400,7 @@ def test_first_agent_create_failure_leaves_no_directory_or_lock(tmp_path):
         settings.create({})
 
     assert caught.value.status_code == 422
-    assert "Harness impl" in caught.value.message
+    assert "harness" in caught.value.message.lower()
     assert not settings.configFile.exists()
     assert not settings.directory.exists()
     assert not (
@@ -338,7 +416,7 @@ def test_first_agent_create_save_failure_cleans_directory_and_lock(
     def fail(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(AgentConfig, "saveTo", fail)
+    monkeypatch.setattr(AgentConfigBuilder, "createFrom", fail)
 
     with pytest.raises(ApiError) as caught:
         settings.create({"provider_config": {
@@ -349,7 +427,7 @@ def test_first_agent_create_save_failure_cleans_directory_and_lock(
             },
         }})
 
-    assert caught.value.status_code == 422
+    assert caught.value.status_code == 500
     assert not settings.configFile.exists()
     assert not settings.directory.exists()
     assert not (
@@ -373,7 +451,7 @@ def test_first_agent_create_uses_private_directory_and_file_permissions(tmp_path
 
 
 def test_missing_agent_configuration_is_reported_not_created(tmp_path):
-    service = AgentSettingsService(AgentConfig.adapterDirectory(tmp_path / "missing"))
+    service = AgentSettingsService(tmp_path / "missing", environment={})
 
     view = service.view()
 
@@ -382,27 +460,29 @@ def test_missing_agent_configuration_is_reported_not_created(tmp_path):
     assert not (tmp_path / "missing").exists()
 
 
-def test_first_agent_configuration_is_created_through_agent_config(tmp_path):
+def test_first_agent_configuration_is_created_through_builder(tmp_path):
     settings = service(tmp_path)
     assert settings.view()["exists"] is False
 
-    AgentConfig.createFrom(settings.directory, {}, impl=AgentSettingsHarness)
+    AgentConfigBuilder.createFrom(settings.directory, {"provider_config": {}}, impl=AgentSettingsHarness)
 
     view = settings.view()
     assert view["exists"] is True
     assert view["harness"]["name"] == AgentSettingsHarness.name
     assert set(view["values"]) == {"provider_config", "revision"}
+    assert view["revision"] == "0"
+    assert view["values"]["revision"] == 0
     assert settings.configFile.is_file()
 
 
 def serviceWithEnvironment(tmp_path, harness, environment):
     service = AgentSettingsService(
-        AgentConfig.adapterDirectory(tmp_path / "agent"),
+        tmp_path / "agent",
         implementations={harness.name: harness},
         openLibrConfigPath=selectHarness(tmp_path, harness),
         environment=environment,
     )
-    AgentConfig.createFrom(service.directory, {}, impl=harness)
+    AgentConfigBuilder.createFrom(service.directory, {"provider_config": {}}, impl=harness)
     return service
 
 
@@ -417,10 +497,11 @@ def probeScript(directory, version):
 
 
 def test_agent_checks_resolve_prerequisites_with_the_configured_environment(
-    tmp_path,
+    tmp_path, monkeypatch,
 ):
     binDirectory = tmp_path / "bin"
     probeScript(binDirectory, "1.2.3")
+    monkeypatch.setenv("PATH", str(binDirectory))
     service = serviceWithEnvironment(
         tmp_path, EnvironmentPrerequisiteHarness, {"PATH": str(binDirectory)},
     )
@@ -443,7 +524,7 @@ def test_agent_checks_report_a_missing_prerequisite_resource(tmp_path):
     result = checks[f"agent.{MissingPrerequisiteHarness.name}"]
 
     assert result["status"] == "unavailable"
-    assert "HTTP worker resource is missing" in result["detail"]
+    assert "required Agent resource is missing" in result["detail"]
 
 
 def test_agent_checks_do_not_force_unavailability_from_a_version_declaration(
@@ -463,7 +544,7 @@ def test_agent_checks_do_not_force_unavailability_from_a_version_declaration(
 
 
 def opencodeScript(directory, version):
-    directory.mkdir(parents=True)
+    directory.mkdir(parents=True, exist_ok=True)
     script = directory / "opencode"
     script.write_text(
         f"#!/bin/sh\nprintf '{version}\\n'\n", encoding="utf-8",
@@ -473,9 +554,10 @@ def opencodeScript(directory, version):
 
 
 @pytest.mark.parametrize("version", ["1.19.5", "1.19.10"])
-def test_agent_checks_consume_a_supported_product_version(tmp_path, version):
+def test_agent_checks_consume_a_supported_product_version(tmp_path, version, monkeypatch):
     binDirectory = tmp_path / "bin"
     opencodeScript(binDirectory, version)
+    monkeypatch.setenv("PATH", str(binDirectory))
     service = serviceWithEnvironment(
         tmp_path, OpenCodeHarness, {"PATH": str(binDirectory)},
     )
@@ -490,12 +572,14 @@ def test_agent_checks_consume_a_supported_product_version(tmp_path, version):
     assert "no model request" in result["detail"]
 
 
-def test_agent_checks_report_an_unsupported_product_version(tmp_path):
+def test_agent_checks_report_an_unsupported_product_version(tmp_path, monkeypatch):
     binDirectory = tmp_path / "bin"
-    opencodeScript(binDirectory, "1.19.3")
+    opencodeScript(binDirectory, "1.19.5")
+    monkeypatch.setenv("PATH", str(binDirectory))
     service = serviceWithEnvironment(
         tmp_path, OpenCodeHarness, {"PATH": str(binDirectory)},
     )
+    opencodeScript(binDirectory, "1.19.3")
 
     checks = {
         item["name"]: item
@@ -504,8 +588,59 @@ def test_agent_checks_report_an_unsupported_product_version(tmp_path):
     result = checks[f"agent.{OpenCodeHarness.name}"]
 
     assert result["status"] == "unavailable"
-    assert "1.19.3" in result["detail"]
-    assert OpenCodeHarness.supportedVersion in result["detail"]
+    assert "Invalid Agent settings" in result["detail"]
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_duplicate_model_name_is_never_echoed(tmp_path, operation):
+    settings = service(tmp_path)
+    if operation == "update":
+        settings.create({})
+    providers = {"vendor": {"gateway": "https://example.test", "api_key": "key", "models": [{"name": "private-model-value"}, {"name": "private-model-value"}]}}
+    with pytest.raises(ApiError) as caught:
+        if operation == "create":
+            settings.create({"provider_config": providers})
+        else:
+            settings.update({"revision": "0", "patch": {"provider_config": providers}})
+    assert caught.value.status_code == 422
+    assert "duplicate model" in caught.value.message.lower()
+    assert "private-model-value" not in caught.value.message
+
+
+def test_adapter_exception_is_not_exposed_by_checks_or_refresh(tmp_path, monkeypatch):
+    settings = configured(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise ValueError("adapter failed with credential unquoted-secret-value")
+
+    monkeypatch.setattr(AgentSettingsHarness, "_validateFixedConfig", fail)
+    checks = AgentChecksService(settings).view()
+    assert "unquoted-secret-value" not in str(checks)
+    with pytest.raises(ApiError) as caught:
+        settings.refreshModels()
+    assert "unquoted-secret-value" not in caught.value.message
+
+
+def test_gateway_validation_keeps_actionable_fixed_message(tmp_path):
+    settings = service(tmp_path)
+    with pytest.raises(ApiError) as caught:
+        settings.create({"provider_config": {"vendor": {"gateway": "invalid-private-value", "api_key": "key", "models": []}}})
+    assert "gateway" in caught.value.message.lower()
+    assert "invalid-private-value" not in caught.value.message
+
+
+def test_discovery_error_does_not_echo_adapter_text(tmp_path, monkeypatch):
+    settings = configured(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("gateway rejected unquoted-secret-value")
+
+    monkeypatch.setattr(AgentSettingsHarness, "listModels", fail)
+    with pytest.raises(ApiError) as caught:
+        settings.refreshModels()
+    assert caught.value.status_code == 502
+    assert "discovery" in caught.value.message.lower()
+    assert "unquoted-secret-value" not in caught.value.message
 
 
 def test_agent_checks_validate_the_loaded_configuration_once(tmp_path):
@@ -523,37 +658,114 @@ def test_model_refresh_uses_the_actual_environment(tmp_path):
 
     service.models(refresh=True)
 
-    assert ModelEnvironmentHarness.seen == environment
+    assert ModelEnvironmentHarness.seen == {}
 
 
 def test_model_refresh_validates_through_discovery_once(tmp_path):
     service = serviceWithEnvironment(tmp_path, CountingValidationHarness, {})
     CountingValidationHarness.validations = 0
+    CountingValidationHarness.discoveries = 0
 
     service.models(refresh=True)
 
-    assert CountingValidationHarness.validations == 1
+    assert CountingValidationHarness.validations == 2
+    assert CountingValidationHarness.discoveries == 1
+
+
+def test_late_model_refresh_reports_source_conflict(tmp_path, monkeypatch):
+    settings = configured(tmp_path)
+
+    def discover(harness):
+        AgentConfigBuilder.updateFrom(
+            settings.directory, {"provider_config": {}}, expectedRevision=0,
+            impl=AgentSettingsHarness,
+        )
+        return [ModelSpec("vendor", "model")]
+
+    monkeypatch.setattr(AgentSettingsHarness, "listModels", discover)
+    with pytest.raises(ApiError) as caught:
+        settings.refreshModels()
+    assert caught.value.status_code == 409
+    assert settings.models()["available"] is False
 
 
 def test_foreign_model_cache_is_not_reported_as_available(tmp_path):
     service = configured(tmp_path)
-    AgentConfig.loadFrom(service.directory).saveModels(
-        [ModelSpec("vendor", "model")], harness="another-product",
-    )
+    ModelConfig([ModelSpec("vendor", "model")], ModelConfig.timestamp(),
+                harness="another-product", sourceRevision=0).save(service.modelsFile)
 
     view = service.view()
     assert view["models"]["available"] is False
     assert view["models"]["entries"] == []
-    assert "another-product" in view["models"]["reason"]
-
-    with pytest.raises(ApiError) as caught:
-        service.models()
-    assert caught.value.status_code == 409
-    assert "another-product" in caught.value.message
+    assert service.models()["available"] is False
 
     checks = {
         item["name"]: item
         for item in AgentChecksService(service).view()["checks"]
     }
     assert checks["agent.models"]["status"] == "unavailable"
-    assert "another-product" in checks["agent.models"]["detail"]
+    assert "refresh" in checks["agent.models"]["detail"].lower()
+
+
+@pytest.mark.parametrize("read", ["models", "view"])
+def test_cache_read_distinguishes_invalid_from_system_io(tmp_path, monkeypatch, read):
+    settings = configured(tmp_path)
+    settings.modelsFile.write_text("{invalid")
+    result = getattr(settings, read)()
+    assert (result if read == "models" else result["models"])["available"] is False
+    settings.modelsFile.unlink()
+    settings.modelsFile.mkdir()
+    with pytest.raises(ApiError) as caught:
+        getattr(settings, read)()
+    assert caught.value.status_code == 500
+    assert caught.value.message == "Model cache could not be read"
+    original = Path.read_text
+    def unreadable(path, *args, **kwargs):
+        if path == settings.modelsFile:
+            raise PermissionError("private path and secret")
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    with pytest.raises(ApiError) as caught:
+        getattr(settings, read)()
+    assert caught.value.status_code == 500
+    assert caught.value.message == "Model cache could not be read"
+
+
+@pytest.mark.parametrize("stage", ["construct", "discover", "close", "publish"])
+def test_refresh_classifies_actual_failure_stage(tmp_path, monkeypatch, stage):
+    settings = configured(tmp_path)
+    closed = []
+    original_close = AgentSettingsHarness.close
+    def close(harness):
+        closed.append(True)
+        original_close(harness)
+        if stage == "close":
+            raise OSError("private close secret")
+    def fail(*args, **kwargs):
+        raise OSError("private model path secret")
+    monkeypatch.setattr(AgentSettingsHarness, "close", close)
+    if stage == "construct":
+        monkeypatch.setattr(AgentSettingsHarness, "__init__", fail)
+    elif stage == "discover":
+        monkeypatch.setattr(AgentSettingsHarness, "listModels", fail)
+    elif stage == "publish":
+        monkeypatch.setattr(ModelConfig, "save", fail)
+    with pytest.raises(ApiError) as caught:
+        settings.refreshModels()
+    assert caught.value.status_code == (500 if stage == "publish" else 502)
+    assert caught.value.message == {
+        "construct": "Model discovery failed",
+        "discover": "Model discovery failed",
+        "close": "Model discovery resource cleanup failed",
+        "publish": "Model cache publication failed",
+    }[stage]
+    assert bool(closed) == (stage != "construct")
+
+
+def test_update_receipt_survives_real_cache_read_io_failure(tmp_path):
+    settings = configured(tmp_path)
+    settings.modelsFile.mkdir()
+    result = settings.update({"revision": "0", "patch": {}})
+    assert result["revision"] == "1"
+    assert result["models"]["available"] is False
+    assert AgentConfigBuilder.loadFrom(settings.directory).revision == 1

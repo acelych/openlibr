@@ -60,8 +60,15 @@ classDiagram
             +submit(payload, taskId) SubmissionResult
             +query(steps)
             +confirmStateEnd()
-            +advanceState()
-            +checkpoint()
+        +advanceState()
+        +checkpoint()
+        +validateCheckpointStructure(checkpoint, libraryRoot) void
+        }
+        class _RestoredState {
+            -_base_graph : KnowledgeGraph
+            -_current_graph : KnowledgeGraph
+            -解析后的任务、队列、权限与回执
+            +applyTo(controller) void
         }
         class WorkflowRunner {
             +controller : WorkflowController
@@ -124,6 +131,7 @@ classDiagram
     }
     class KnowledgeLibrary {
         <<external>>
+        +verifyCommittedIteration(finalize, marker) bool
     }
     WorkflowRunner --> WorkflowController : 当前业务控制面
     WorkflowRunner ..> Agent : 每个业务状态由工厂创建独立实例
@@ -135,10 +143,14 @@ classDiagram
     WorkflowController --> WorkflowTask : 冻结当前任务
     WorkflowController --> SubmissionResult : 缓存已消费回执
     WorkflowController --> KnowledgeLibrary : 公开知识与历史接口
+    WorkflowController ..> _RestoredState : 预检、恢复与回滚时构造
+    _RestoredState ..> KnowledgeLibrary : 纯解析知识快照
     SubmissionResult --> WorkflowTask : 可选 nextTask 快照
 ```
 
 controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供的工具入口交付，Agent 执行任务并返回通用结果；业务工具的控制面、客户端资源、授权和状态都由 OpenLibr 管理。`run(context, message)` 只接收 context 与 message；单次运行输入由 AgentContext 承载。AgentContext 由 runner 持有，与 Agent 是依赖关系而非组合或从属；Agent.close 不删除、不失效该实例，也不删除 contexts 文件。runner 为通道与日志生成自己的 invocationId；Agent/Harness 执行层不持有运行 id。
+
+私有 `_RestoredState` 在内存中解析并校验一组 controller 状态与 base／current 知识快照；管理预检只构造该模型，不创建库或控制器，也不执行 IO。恢复和回滚将已验证字段显式交给实际 controller，模型不持有运行中的服务。
 
 ## 2. 应用配置与执行装配
 
@@ -626,6 +638,8 @@ checkpoint 在 state.json，同时包含观测和恢复数据。请求 key 含�
 当前 controller、runner、channel、storage 和 CLI 已实现这些业务职责；三 JSONL 跨文件原子事务仍未实现。成功后 Git 只跟踪 tag.jsonl、fact.jsonl、deriv.jsonl，有变化提交一次，无变化不空提交；恢复按 Git clean／filter 后 blob oid 核验已有版本，支持 autocrlf 和 gitattributes。提交失败只补提交，已提交未清理的现场不重复造提交。完整字段和转换见 DESIGN 3.7、8。
 
 CLI 的正常及恢复收尾使用同一状态发布入口：实际动作前发布 `finalizing` 与 `current.processingStage`，正常路径为 preparing_commit／committing_knowledge／confirming_commit，已有 finalize checkpoint 的恢复路径为 committing_knowledge／confirming_commit。后者从已校验请求的 finalize.result 取得最后业务位置和计数，不虚构初始化任务，也不要求 Agent 配置、安装、模型发现或执行资源；仍须核对请求身份、材料清单、checkpoint 完整性、库身份、知识原文和 Git 版本。发布失败不执行随后动作；提交或确认失败保留实际 phase 与 checkpoint。该元数据不传入已结束 Agent，不更改业务 activity／action 或知识读取权限。
+
+已有 commit marker 时，恢复只调用 KnowledgeLibrary.verifyCommittedIteration 读取并核验已登记的 Git 事实，不能先暂存或提交；无 marker 才能调用 finalizeIteration。提交 marker 须在 HEAD 的有限祖先内匹配父版本、消息、树、文件和 clean 后快照；HEAD 回到基线或目标不存在均拒绝。无变化 marker 要求 HEAD 仍为基线且快照经 Git clean 后与基线一致；无基线时原始快照须等于初始知识。
 
 ### 4.7 只读查询的 `@` 对象管道与历史视图
 

@@ -7,9 +7,8 @@ from pathlib import Path
 
 from openlibr.agent import (
     Agent,
-    AgentConfig,
-    EnvConfig,
-    HarnessConfig,
+    AgentConfigBuilder,
+    ModelConfig,
     ModelSpec,
 )
 
@@ -19,8 +18,6 @@ from .workflows.invocation import createWorkflowAgent, validateWorkflowResources
 
 
 __all__ = [
-    "agentConfigFromConfig",
-    "assembleHarnessConfig",
     "clientPythonPath",
     "createAgent",
     "createWorkflowAgent",
@@ -45,7 +42,7 @@ def createAgent(
         raise TypeError("environment overrides must be a mapping")
 
     impl = config.harnessImplementation(implementations)
-    builder = AgentConfig.open(impl=impl).toBuilder()
+    builder = AgentConfigBuilder.loadFrom(Config.agentDirectory(), impl=impl)
     builder.env.workspace(projectDirectory if projectDirectory is not None else workspace)
     if environment:
         builder.env.env_vals.update(environment)
@@ -56,45 +53,19 @@ def createAgent(
     return Agent(builder)
 
 
-def assembleHarnessConfig(
-    config: Config,
-    implementations: Mapping[str, type] | None = None,
-) -> HarnessConfig:
-    """Return the single adapter loaded from the Agent configuration."""
-    group = agentConfigFromConfig(config, implementations).harness
-    if group is None:
-        raise ValueError(
-            "Agent configuration must contain one harness implementation"
-        )
-    return group
-
-
-def agentConfigFromConfig(
-    config: Config,
-    implementations: Mapping[str, type] | None = None,
-) -> AgentConfig:
-    """Return the Agent-owned static configuration.
-
-    The result carries no discovered model catalog and opens no execution
-    resources.  OpenLibr's default model selection is not written back.
-    """
-    return AgentConfig.open(impl=config.harnessImplementation(implementations))
-
-
 def listHarnessModels(
     config: Config,
     *,
     implementations: Mapping[str, type] | None = None,
-    environment: EnvConfig | None = None,
 ) -> list[ModelSpec]:
-    """Discover the Agent configuration catalog and refresh its cache.
-
-    ``environment`` is the complete explicit EnvConfig used for discovery;
-    omitting it keeps the configuration's own environment. OpenLibr's default
-    model selection is not written back.
-    """
-    settings = agentConfigFromConfig(config, implementations)
-    return list(settings.refreshModels(environment).specs)
+    """Validate the business model and refresh the management catalog."""
+    impl = config.harnessImplementation(implementations)
+    builder = AgentConfigBuilder.loadFrom(Config.agentDirectory(), impl=impl)
+    candidate = AgentConfigBuilder(builder)
+    if config.model is not None:
+        candidate.model(impl.parseModel(config.model))
+    candidate.validate()
+    return list(ModelConfig.refresh(builder.directory() / "models.json", builder).specs)
 
 
 def clientPythonPath() -> str:

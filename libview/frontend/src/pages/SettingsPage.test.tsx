@@ -31,6 +31,7 @@ function makeValues(
   overrides: Partial<AdminSettingsValues> = {},
 ): AdminSettingsValues {
   return {
+    harness: 'opencode',
     model: null,
     paths: {
       library: 'library',
@@ -64,6 +65,7 @@ function makeView(overrides: Partial<SettingsView> = {}): SettingsView {
     },
     writable: true,
     blockedReason: null,
+    editableFields: ['harness', 'model', 'paths', 'logging'],
     ...overrides,
   };
 }
@@ -83,6 +85,7 @@ const checks: AdminChecks = {
 
 const models: AdminModels = {
   harness: 'opencode',
+  sourceRevision: 1,
   available: true,
   stale: false,
   discoveredAt: '2026-01-01T00:00:00Z',
@@ -161,6 +164,67 @@ afterEach(() => {
 });
 
 describe('OpenLibr configuration page', () => {
+  it('allows model and harness repair with a retained checkpoint', async () => {
+    const view = makeView({
+      editableFields: ['harness', 'model'],
+      library: { ...makeView().library, checkpointPresent: true, writable: false, blockedReason: '保留 checkpoint' },
+    });
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(view);
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(view);
+    renderPage();
+    const harness = await screen.findByLabelText(/^Harness/);
+    await screen.findByRole('option', { name: 'native' });
+    expect(harness).toBeEnabled();
+    expect(screen.getByLabelText(/^默认 model/)).toBeEnabled();
+    expect(screen.getByLabelText(/^历史发现候选/)).toBeEnabled();
+    expect(screen.getByLabelText(/^日志等级/)).toBeDisabled();
+    expect(screen.getByLabelText(/^知识库路径/)).toBeDisabled();
+    expect(screen.getByText('保留 checkpoint')).toBeVisible();
+    fireEvent.change(harness, { target: { value: 'native' } });
+    fireEvent.change(screen.getByLabelText(/^默认 model/), { target: { value: 'native/manual' } });
+    fireEvent.click(screen.getAllByRole('button', { name: /^保存更改/ })[0]);
+    await waitFor(() => expect(save).toHaveBeenCalledWith('rev-1', { harness: 'native', model: 'native/manual' }));
+  });
+
+  it('retains mixed drafts when permissions change and requires explicit removal', async () => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(makeView());
+    const { client } = renderPage();
+    fireEvent.change(await screen.findByLabelText(/^日志等级/), { target: { value: 'DEBUG' } });
+    fireEvent.change(screen.getByLabelText(/^默认 model/), { target: { value: 'custom/model' } });
+    client.setQueryData(['adminSettings'], makeView({ editableFields: ['harness', 'model'] }));
+    expect(await screen.findByText(/当前不能保存：logging/)).toBeVisible();
+    expect(screen.getByLabelText(/^日志等级/)).toHaveValue('DEBUG');
+    expect(screen.getAllByRole('button', { name: /^保存更改/ })[0]).toBeDisabled();
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '移除受限字段的修改' }));
+    expect(screen.getByLabelText(/^日志等级/)).toHaveValue('INFO');
+    fireEvent.click(screen.getAllByRole('button', { name: /^保存更改/ })[0]);
+    await waitFor(() => expect(save).toHaveBeenCalledWith('rev-1', { model: 'custom/model' }));
+  });
+
+  it('keeps the draft after a PUT conflict and refreshes restrictions without discarding it', async () => {
+    const get = vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const save = vi.spyOn(api, 'adminSaveSettings').mockRejectedValue(new ApiError(409, '运行状态已变化'));
+    renderPage();
+    fireEvent.change(await screen.findByLabelText(/^日志等级/), { target: { value: 'DEBUG' } });
+    fireEvent.click(screen.getAllByRole('button', { name: /^保存更改/ })[0]);
+    expect(await screen.findByText('运行状态已变化')).toBeVisible();
+    get.mockResolvedValue(makeView({ editableFields: ['harness', 'model'] }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新状态并保留草稿' }));
+    expect(await screen.findByText(/当前不能保存：logging/)).toBeVisible();
+    expect(screen.getByLabelText(/^日志等级/)).toHaveValue('DEBUG');
+    expect(save).toHaveBeenCalledTimes(1);
+  });
   it('creates the default business configuration only after explicit action', async () => {
     const missing = makeView({
       exists: false,
@@ -252,9 +316,7 @@ describe('OpenLibr configuration page', () => {
     const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(saved);
 
     renderPage();
-    expect(
-      await screen.findByText(/模型下拉选项来自 Agent 模型缓存/),
-    ).toBeVisible();
+    expect(await screen.findByText(/手工输入模型 selector/)).toBeVisible();
     expect(screen.queryByText(/adapter 契约/)).toBeNull();
     expect(screen.queryByText(/reasoning 仅展示/)).toBeNull();
     const select = await screen.findByLabelText(/^默认 model/);
@@ -283,7 +345,7 @@ describe('OpenLibr configuration page', () => {
     const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(saved);
 
     renderPage();
-    const select = await screen.findByLabelText(/^默认 model/);
+    const select = await screen.findByLabelText(/^历史发现候选/);
     const option = await within(select).findByRole('option', { name: 'GLM-5' });
     expect(option).toHaveValue('cannbot/GLM-5');
     fireEvent.change(select, { target: { value: 'cannbot/GLM-5' } });
@@ -340,6 +402,45 @@ describe('OpenLibr configuration page', () => {
     expect(save.mock.calls[0][1]).toEqual({ harness: 'native' });
     expect(save.mock.calls[0][1]).not.toHaveProperty('model');
     expect(save.mock.calls[0][1]).not.toHaveProperty('environment');
+  });
+
+  it.each([
+    { available: false, stale: false, sourceRevision: null, reason: '缓存损坏' },
+    { available: false, stale: true, sourceRevision: 1, reason: '缓存已过期' },
+    { available: true, stale: false, sourceRevision: null, reason: '来源未知' },
+  ])('allows a manual model when the cache has no valid source: $reason', async (cache) => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView());
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue({ ...models, ...cache });
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const save = vi.spyOn(api, 'adminSaveSettings').mockResolvedValue(makeView({ values: makeValues({ model: 'custom/model' }) }));
+    renderPage();
+    expect(await screen.findByText(cache.reason)).toBeVisible();
+    expect(screen.queryByLabelText(/^历史发现候选/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/^默认 model/), { target: { value: 'custom/model' } });
+    fireEvent.click(screen.getAllByRole('button', { name: /^保存更改/ })[0]);
+    await waitFor(() => expect(save).toHaveBeenCalledWith('rev-1', { model: 'custom/model' }));
+    expect(await screen.findByText(/模型在实际运行环境中尚未验证/)).toBeVisible();
+  });
+
+  it('retains the model on harness change, hides old candidates, and shows the static validation error', async () => {
+    vi.spyOn(api, 'adminSettings').mockResolvedValue(makeView({ values: makeValues({ model: 'openai/gpt-5' }) }));
+    vi.spyOn(api, 'adminChecks').mockResolvedValue(checks);
+    vi.spyOn(api, 'adminModels').mockResolvedValue(models);
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeAgentView());
+    const save = vi.spyOn(api, 'adminSaveSettings').mockRejectedValue(new ApiError(422, '模型与所选 harness 不兼容'));
+    renderPage();
+    const harness = await screen.findByLabelText(/^Harness/);
+    await screen.findByLabelText(/^历史发现候选/);
+    fireEvent.change(harness, { target: { value: 'native' } });
+    expect(screen.queryByLabelText(/^历史发现候选/)).toBeNull();
+    expect(screen.getByLabelText(/^默认 model/)).toHaveValue('openai/gpt-5');
+    fireEvent.click(screen.getAllByRole('button', { name: /^保存更改/ })[0]);
+    await waitFor(() => expect(save).toHaveBeenCalledWith('rev-1', { harness: 'native' }));
+    expect(await screen.findByText('模型与所选 harness 不兼容')).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/^默认 model/), { target: { value: '' } });
+    fireEvent.click(screen.getAllByRole('button', { name: /^保存更改/ })[0]);
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith('rev-1', { harness: 'native', model: null }));
   });
 
   it('shows model-cache failure as a pointer to the Agent area without faking options', async () => {

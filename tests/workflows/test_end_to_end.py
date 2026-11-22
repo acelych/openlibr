@@ -12,9 +12,11 @@ import pytest
 import yaml
 
 from openlibr import Config
-from openlibr.agent import AgentConfig, AgentContext, AgentResult
+from openlibr.agent import AgentConfigBuilder, AgentContext, AgentResult
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.cli.main import main
+from openlibr.workflows.invocation import WorkflowInvocation
+from openlibr.workflows.controller import WorkflowRequest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,12 +32,12 @@ def runFromTemporaryDirectory(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def writeAgentConfig(tmp_path):
-    directory = Path(os.environ[AgentConfig.ENVIRONMENT])
-    AgentConfig.createFrom(directory, {}, impl=OpenCodeHarness)
+    directory = Path(os.environ["OPENLIBR_AGENT_DIR"])
+    AgentConfigBuilder.createFrom(directory, {"provider_config": {}}, impl=OpenCodeHarness)
     return directory
 
 
@@ -353,6 +355,18 @@ def test_retry_after_agent_failure_reopens_finish_only_without_duplicate_work(
     assert checkpoint["controller"]["stateComplete"] is True
     assert checkpoint["controller"]["stateEndConfirmed"] is False
 
+    agentFile = Path(os.environ["OPENLIBR_AGENT_DIR"]) / "config.json"
+    agentDocument = agentFile.read_bytes()
+    agentFile.unlink()
+    assert main(["--config", str(config.configFile), "add", "raw material"]) == 1
+    missing = capsys.readouterr()
+    assert "Agent configuration not found" in missing.err
+    assert config.getPath("state").exists()
+    resumed = json.loads(config.getPath("state").read_text())["checkpoint"]
+    assert resumed["controller"]["stateComplete"] is True
+    assert resumed["controller"]["stateEndConfirmed"] is False
+    agentFile.write_bytes(agentDocument)
+
     retry = CliDrivingAgent(tmp_path / "work")
     monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args, **kwargs: retry)
     assert main(["--config", str(config.configFile), "add", "raw material"]) == 0
@@ -398,3 +412,29 @@ def test_ask_chat_and_different_add_do_not_overwrite_an_unfinished_checkpoint(
     assert not (config.getPath("library") / "fact.jsonl").exists() or (
         failing.factualId in (config.getPath("library") / "fact.jsonl").read_text()
     )
+
+
+@pytest.mark.e2e
+@pytest.mark.fake_model
+def test_python_and_cli_ask_return_same_answer_without_writing_knowledge(
+    tmp_path, monkeypatch, capsys,
+):
+    from openlibr.storage.library import KnowledgeLibrary
+
+    config = configured(tmp_path)
+    library = KnowledgeLibrary(config.getPath("library"))
+    library.graph.createExperienceBuilder().createFactual("factual-1", {
+        "environment": [], "background": "b", "process": "p", "results": [],
+    }, {"title": "T", "cue": "C", "conclusion": "X"})
+    library.save()
+    before = library.contents()
+    shared = {"factualId": "factual-1"}
+    monkeypatch.setattr(
+        "openlibr.workflows.invocation.Agent",
+        lambda *args, **kwargs: CliDrivingAgent(tmp_path / "work", shared=shared),
+    )
+    direct = WorkflowInvocation(config, WorkflowRequest("ask", question="what applies?")).runAsk()
+    assert direct.status == "succeeded"
+    assert main(["--config", str(config.configFile), "ask", "what applies?"]) == 0
+    assert yaml.safe_load(capsys.readouterr().out) == direct.answer
+    assert KnowledgeLibrary(config.getPath("library")).contents() == before

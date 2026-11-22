@@ -57,7 +57,7 @@ class Harness(ABC):
 
     _class_hook_names = (
         "parseModel", "modelSelector", "formatModel",
-        "prerequisitePaths", "_validateOptions", "_validateFixedConfig",
+        "prerequisitePaths", "commandOptions", "runtimePaths", "_validateOptions", "_validateFixedConfig",
         "validateExecutionPolicy", "default", "_configure",
     )
 
@@ -268,6 +268,18 @@ class Harness(ABC):
         return ()
 
     @classmethod
+    def commandOptions(cls) -> Mapping[str, object] | None:
+        """Declare the options needed for a native command tool, if supported."""
+        return None
+
+    @classmethod
+    def runtimePaths(
+        cls, environment: Mapping[str, str],
+    ) -> tuple[tuple[Path, bool], ...]:
+        """Declare product resources; the caller decides whether to grant them."""
+        return ()
+
+    @classmethod
     def validateExecutionPolicy(cls, env: object) -> None:
         """Reject an execution environment the adapter cannot honour."""
         return None
@@ -306,6 +318,7 @@ class Harness(ABC):
             self._error_kind: str | None = None
             self._artifacts: dict[str, Path] = {}
             self._closed = False
+            self._closing = False
         except BaseException:
             self._execution.close()
             raise
@@ -349,6 +362,7 @@ class Harness(ABC):
         try:
             if self._closed:
                 return
+            self._closing = True
             self._execution.close()
             self._closed = True
         finally:
@@ -532,12 +546,15 @@ class Harness(ABC):
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Harness is already running")
         try:
+            if self._closed or self._closing:
+                raise RuntimeError("Cannot run a closed harness")
             self._thread_state.running = True
             self._context = context
             self._runLocked(
                 variables, cancellation, requiredFeatures, onEvent,
             )
         finally:
+            self._context = None
             self._thread_state.running = False
             self._run_lock.release()
 
@@ -675,7 +692,7 @@ class Harness(ABC):
         if getattr(self._thread_state, "running", False):
             raise RuntimeError("Harness is already executing a run")
         with self._run_lock:
-            if self._closed:
+            if self._closed or self._closing:
                 raise RuntimeError(
                     "Cannot discover models on a closed harness"
                 )

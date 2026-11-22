@@ -23,7 +23,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from openlibr import Config
-from openlibr.agent import Agent, AgentConfig
+from openlibr.agent import Agent, AgentConfigBuilder
 from openlibr.cli.knowledge import WorkflowClientError, taskGet, taskSet
 from openlibr.pipeline import createWorkflowAgent
 from openlibr.workflows.controller import (
@@ -230,8 +230,8 @@ class WorkflowStatesExample:
         self._work = work
         implementations = {_ChannelHarness.name: _ChannelHarness}
         self._implementations = implementations
-        AgentConfig.createFrom(
-            root / "agent", {}, impl=_ChannelHarness,
+        AgentConfigBuilder.createFrom(
+            root / "agent", {"provider_config": {}}, impl=_ChannelHarness,
         )
         self._config = Config.load(
             root / "config.json", implementations=implementations,
@@ -268,15 +268,15 @@ class WorkflowStatesExample:
 def main() -> None:
     with TemporaryDirectory(prefix="openlibr-workflow-states-") as root:
         rootPath = Path(root)
-        previousAdapter = os.environ.get(AgentConfig.ENVIRONMENT)
-        os.environ[AgentConfig.ENVIRONMENT] = str(rootPath / "agent")
+        previousAdapter = os.environ.get("OPENLIBR_AGENT_DIR")
+        os.environ["OPENLIBR_AGENT_DIR"] = str(rootPath / "agent")
         try:
             WorkflowStatesExample(rootPath).run()
         finally:
             if previousAdapter is None:
-                os.environ.pop(AgentConfig.ENVIRONMENT, None)
+                os.environ.pop("OPENLIBR_AGENT_DIR", None)
             else:
-                os.environ[AgentConfig.ENVIRONMENT] = previousAdapter
+                os.environ["OPENLIBR_AGENT_DIR"] = previousAdapter
 
 
 if __name__ == "__main__":

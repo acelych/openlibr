@@ -2,7 +2,7 @@
 
 OpenLibr 的本机监控与管理应用。观测页面保持只读；设置区按所有权拆成 Agent 配置与 OpenLibr 配置两个独立页面，通过显式写接口分别管理 Agent 自有配置、模型缓存、上下文目录和 OpenLibr 业务配置／知识库生命周期。前端与后端独立运行，Python 后端直接依赖 OpenLibr 的公开配置、图、快照和历史能力。
 
-配置管理的目标边界见 [DESIGN.md](DESIGN.md)；现有实现尚需与该目标对齐。
+配置管理边界见 [DESIGN.md](DESIGN.md) 和 [API.md](API.md)；当前交付证据与 checkpoint 结构专项的待验证事项见 [PENDING](../docs/PENDING-CODE-ALIGNMENT.md)。
 
 ## 功能
 

@@ -18,6 +18,10 @@ class DummyHarness(Harness):
     )
 
     @classmethod
+    def commandOptions(cls):
+        return {}
+
+    @classmethod
     def parseModel(cls, value):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("model must be a nonempty string")

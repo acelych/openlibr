@@ -15,7 +15,7 @@ import pytest
 
 from openlibr.core import RelationType, Tag, TagAssociation
 from openlibr.agent import (
-    AgentConfig, AgentContext, AgentResult, ExecutionEnvironment, ProcessRunner,
+    AgentConfigBuilder, AgentContext, AgentResult, ExecutionEnvironment, ProcessRunner,
 )
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.storage.library import KnowledgeLibrary
@@ -531,7 +531,7 @@ def test_fatal_channel_error_cancels_real_process_without_deadline(tmp_path):
         worker.start()
         started = monotonic()
         cfg = (
-            AgentConfig.builder()
+            AgentConfigBuilder()
             .harness.impl(OpenCodeHarness)
             .env.workspace(tmp_path)
             .build()

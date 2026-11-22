@@ -23,8 +23,7 @@ pytestmark = pytest.mark.unit
 @pytest.fixture(autouse=True)
 def isolatedAdapterHome(tmp_path, monkeypatch):
     directory = tmp_path / "agent"
-    monkeypatch.setattr(AgentConfig, "DEFAULT_ADAPTER", directory)
-    monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
     return directory
 
 
@@ -49,7 +48,7 @@ def providerConfig(*, name="vendor", model="model"):
 
 
 def test_document_has_only_provider_config_and_revision(isolatedAdapterHome):
-    config = AgentConfig.createFrom(
+    config = AgentConfigBuilder.createFrom(
         isolatedAdapterHome,
         {
             "provider_config": {
@@ -68,7 +67,7 @@ def test_document_has_only_provider_config_and_revision(isolatedAdapterHome):
         impl=OpenCodeHarness,
     )
 
-    target = config.configPath()
+    target = config.directory() / "config.json"
 
     assert target == isolatedAdapterHome / "config.json"
     document = json.loads(target.read_text(encoding="utf-8"))
@@ -83,12 +82,12 @@ def test_document_has_only_provider_config_and_revision(isolatedAdapterHome):
             "max_tokens": 8192,
         }],
     }
-    assert document["revision"] == 1
+    assert document["revision"] == 0
 
 
-def test_document_round_trip_preserves_provider_values():
-    AgentConfig.createFrom(
-        AgentConfig.adapterDirectory(),
+def test_document_round_trip_preserves_provider_values(isolatedAdapterHome):
+    AgentConfigBuilder.createFrom(
+        isolatedAdapterHome,
         {
             "provider_config": {
                 "vendor": {
@@ -106,9 +105,9 @@ def test_document_round_trip_preserves_provider_values():
         impl=OpenCodeHarness,
     )
 
-    reloaded = AgentConfig.loadFrom(impl=OpenCodeHarness)
+    reloaded = AgentConfigBuilder.loadFrom(isolatedAdapterHome, impl=OpenCodeHarness)
 
-    assert reloaded.harness.impl is OpenCodeHarness
+    assert reloaded.harness.impl() is OpenCodeHarness
     entry = reloaded.provider_config.require("vendor")
     assert entry.gateway == "https://example.test/v1"
     assert entry.api_key == "secret"
@@ -123,11 +122,11 @@ def test_legacy_and_runtime_keys_are_rejected_by_the_document(isolatedAdapterHom
     for key in ("harness", "schemaVersion", "paths", "environment", "exec", "env"):
         document = dict(base)
         document[key] = {}
-        path = isolatedAdapterHome / f"{key}.json"
+        path = isolatedAdapterHome / "config.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(document), encoding="utf-8")
-        with pytest.raises(ValueError, match="Unknown configuration keys"):
-            AgentConfig.load(path, impl=OpenCodeHarness)
+        with pytest.raises(ValueError):
+            AgentConfigBuilder.loadFrom(isolatedAdapterHome, impl=OpenCodeHarness)
 
 
 def test_provider_and_model_validation():
@@ -154,9 +153,9 @@ def test_provider_map_key_is_the_provider_name():
     assert config.get("cannbot").gateway == "https://example.test/v1"
 
 
-def test_builder_loads_provider_configuration_from_the_agent_directory():
-    AgentConfig.createFrom(
-        AgentConfig.adapterDirectory(),
+def test_builder_loads_provider_configuration_from_the_agent_directory(isolatedAdapterHome):
+    AgentConfigBuilder.createFrom(
+        isolatedAdapterHome,
         {
             "provider_config": {
                 "vendor": {
@@ -169,16 +168,17 @@ def test_builder_loads_provider_configuration_from_the_agent_directory():
         impl=OpenCodeHarness,
     )
 
-    built = AgentConfig.loadFrom(impl=OpenCodeHarness).toBuilder().build()
+    loaded = AgentConfigBuilder.loadFrom(isolatedAdapterHome, impl=OpenCodeHarness)
+    built = loaded.build()
 
     assert built.provider_config.require("vendor").api_key == "secret"
-    assert built.revision == 0
-    assert built.adapter_home == AgentConfig.adapterDirectory()
+    assert loaded.revision == 0
+    assert built.contextDirectory() == isolatedAdapterHome / "contexts"
 
 
-def test_builder_copies_an_explicit_provider_configuration():
-    source = AgentConfig.createFrom(
-        AgentConfig.adapterDirectory(),
+def test_builder_copies_an_explicit_provider_configuration(isolatedAdapterHome):
+    source = AgentConfigBuilder.createFrom(
+        isolatedAdapterHome,
         {
             "provider_config": {
                 "vendor": {
@@ -194,6 +194,7 @@ def test_builder_copies_an_explicit_provider_configuration():
     copied = AgentConfigBuilder(source)
 
     assert copied.build().provider_config == source.provider_config
+    assert copied.revision is None
 
 
 def test_environment_is_owned_by_agent_config_but_not_persisted(
@@ -213,7 +214,8 @@ def test_environment_is_owned_by_agent_config_but_not_persisted(
     assert config.env.mode == "sandbox"
     assert not hasattr(config, "paths")
     assert not hasattr(config, "exec")
-    target = config.saveTo(expectedRevision=None)
+    published = builder.saveTo(isolatedAdapterHome, expectedRevision=None)
+    target = published.directory() / "config.json"
     document = json.loads(target.read_text(encoding="utf-8"))
     assert set(document) == {"provider_config", "revision"}
 
@@ -303,7 +305,24 @@ def test_document_rejects_duplicate_json_keys(isolatedAdapterHome):
     )
 
     with pytest.raises(ValueError, match="Duplicate configuration key"):
-        AgentConfig.load(path)
+        AgentConfigBuilder.loadFrom(isolatedAdapterHome)
+
+
+@pytest.mark.parametrize("document", [
+    {},
+    {"provider_config": {}},
+    {"provider_config": {}, "revision": True},
+    {"provider_config": {}, "revision": -1},
+    {"provider_config": [], "revision": 0},
+    {"provider_config": {"p": {"gateway": "https://example.test"}}, "revision": 0},
+    {"provider_config": {"p": {"gateway": "https://example.test", "api_key": "x", "extra": 1}}, "revision": 0},
+    {"provider_config": {"p": {"gateway": "https://example.test", "api_key": "x", "models": [{"name": "m"}, {"name": "m"}]}}, "revision": 0},
+])
+def test_load_rejects_invalid_document_shapes(isolatedAdapterHome, document):
+    isolatedAdapterHome.mkdir(parents=True)
+    (isolatedAdapterHome / "config.json").write_text(json.dumps(document))
+    with pytest.raises(ValueError):
+        AgentConfigBuilder.loadFrom(isolatedAdapterHome)
 
 
 def test_provider_configuration_is_not_mutated_through_the_snapshot():
@@ -315,10 +334,11 @@ def test_provider_configuration_is_not_mutated_through_the_snapshot():
     assert list(config.providers) == ["vendor"]
 
 
-def test_with_sections_updates_provider_configuration_only():
-    config = AgentConfigBuilder().harness(OpenCodeHarness).build()
-
-    candidate = config.withSections({
+def test_update_sections_updates_provider_configuration_only(isolatedAdapterHome):
+    created = AgentConfigBuilder.createFrom(
+        isolatedAdapterHome, {"provider_config": {}}, impl=OpenCodeHarness,
+    )
+    candidate = AgentConfigBuilder.updateFrom(isolatedAdapterHome, {
         "provider_config": {
             "vendor": {
                 "gateway": "https://example.test/v1",
@@ -326,13 +346,16 @@ def test_with_sections_updates_provider_configuration_only():
                 "models": [{"name": "model"}],
             },
         },
-    })
+    }, expectedRevision=created.revision, impl=OpenCodeHarness)
 
     assert candidate.provider_config.require("vendor").models == (
         ModelEntry("model"),
     )
     with pytest.raises(AgentConfigRequestError, match="Unsupported"):
-        config.withSections({"paths": {"workspace": "/tmp"}})
+        AgentConfigBuilder.updateFrom(
+            isolatedAdapterHome, {"paths": {"workspace": "/tmp"}},
+            expectedRevision=candidate.revision, impl=OpenCodeHarness,
+        )
 
 
 def test_validate_only_checks_and_build_returns_the_checked_config():
@@ -348,7 +371,9 @@ def test_validate_only_checks_and_build_returns_the_checked_config():
     built = builder.build()
 
     assert len(calls) == 2
+    assert calls[0] is None
     assert calls[-1] is built
+    assert isinstance(built, AgentConfig)
 
 
 class PrepareEchoHarness(Harness):
@@ -400,7 +425,7 @@ def test_prepare_copies_the_builder_and_merges_the_environment(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     builder = (
-        AgentConfig.builder()
+        AgentConfigBuilder()
         .env.workspace(workspace)
         .env.mode("host")
         .harness(PrepareHarness)

@@ -743,7 +743,7 @@ libview/
 
 ## 11. 配置与知识库管理
 
-观测页面只读，配置和知识库管理使用显式写入口。以下 Agent 配置管理和 checkpoint 期间受限修复是目标设计，代码尚需对齐；初始化和 reset 是库级生命周期操作。
+观测页面只读，配置和知识库管理使用显式写入口。Agent 配置管理和 checkpoint 期间受限修复已在当前工作树接入；checkpoint 结构两项专项仍待验证，证据边界见 [PENDING](../docs/PENDING-CODE-ALIGNMENT.md)。初始化和 reset 是库级生命周期操作。
 
 ### 11.1 页面与能力
 
@@ -786,7 +786,7 @@ OpenLibr 保存改变后的非空 model 或切换 harness 后保留非空 model 
 - 用户显式把已配置的库路径改为 null 或空字符串仍拒绝；原本为 null 且本次未编辑库路径时，通用设置保存允许。未配置库只使库操作保持禁用，并提示先在应用分区填写并保存路径。
 - OpenLibr 区与 Agent 区使用独立 patch，分别保存业务配置和 provider 配置。Agent 保存以前述候选回调核对默认 model，发布成功后由 Builder best-effort 失效模型缓存；失败不回滚已发布配置。模型缓存缺失或损坏不阻止模型及其他业务设置保存。
 - GET 稳定读取原始配置字节并绑定 `sourceRevision`；`SettingsView` 只投影 OpenLibr 业务 `harness`、默认 `model`、业务 `paths` 与 `logging`，不内嵌 Agent 配置；凭据类字段按既有设置投影返回 null 并列入脱敏字段。PUT 基于该读取结果构造候选配置，只替换明确提交的字段；改变为非空 model 或切换 harness 后保留非空 model 时按上述快照静态校验。
-- 目标保存次序是：`ConfigurationEditor.update` 接收原始 patch，先比较 binding／请求 revision 并验证候选 Config，再自行非阻塞取得与运行相同的 state 锁；锁内按 WORKFLOW 1.1 判定真实 checkpoint、状态与归属，有 checkpoint 时只接受顶层键非空且全为 model／harness 的原始 patch，任何夹带字段均不可部分保存。最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核 revision，state 锁持有到保存结束。共用保护锁和读取可由所属对象的私有原语提供，不提供宽松的公开上下文；普通 `RunLog.maintenance` 始终拒绝 checkpoint。调用方不得在 `save` 外再嵌套 `Config.lockFile`，避免同一 flock 自冲突。库操作顺序相反，但锁均非阻塞，竞争直接失败。运行锁竞争和不可信状态失败关闭；修复不改变 state、库、请求、材料或路径。
+- 保存次序是：`ConfigurationEditor.update` 接收原始 patch，先比较 binding／请求 revision，再自行非阻塞取得与运行相同的 state 锁；锁内按 WORKFLOW 1.1 判定真实 checkpoint、状态与归属，有 checkpoint 时只接受顶层键非空且全为 model／harness 的原始 patch，任何夹带字段均不可部分保存，再验证候选 Config。最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核 revision，state 锁持有到保存结束。共用保护锁和读取可由所属对象的私有原语提供，不提供宽松的公开上下文；普通 `RunLog.maintenance` 始终拒绝 checkpoint。调用方不得在 `save` 外再嵌套 `Config.lockFile`，避免同一 flock 自冲突。库操作顺序相反，但锁均非阻塞，竞争直接失败。运行锁竞争和不可信状态失败关闭；修复不改变 state、库、请求、材料或路径。checkpoint 结构专项仍待验证。
 - GET 只做只读观测，不解锁、不授予写入；观测不足以确认时禁用，最终以后端锁内判定为准。前端按 `editableFields` 禁用路径、日志和库操作，同时允许编辑 model／harness；保存只发送用户改动且属于允许集合的字段，若现有草稿含被禁止字段则提示移除或另存，不能静默丢弃后提交。409 保留草稿并要求刷新；保存成功提示用原请求及材料、重新加载的配置创建新 invocation 重试。
 - 配置保存影响后续调用，不在线更换当前 Agent 的 harness、model 或权限。锁竞争、revision 不符或文件被外部改写都明确失败并保留原文件。
 - 观测页面仍保持只读；管理操作走显式写入口。同源保存成功后重新读取实际配置、失效相关采样／图／历史缓存并返回最新 `SettingsView`。
@@ -811,7 +811,7 @@ OpenLibr 保存改变后的非空 model 或切换 harness 后保留非空 model 
 
 验证按边界选择：配置合并／脱敏／选项映射、revision 与锁冲突、默认 model 的 provider/model 一致性、Provider 按 harness 的可选／必填与部分填写提示、reasoning 不参与默认选择、分区字段投影（Agent 页只出现 provider_config、模型缓存与上下文，`harness`／默认 model／业务 paths／知识库只在 OpenLibr 区，原生 config／environment／transport 选项不出现在 Agent 页）用单元测试；真实配置保存、外部改写冲突、CLI 互斥、checkpoint 保护、库操作可写性分区、坏库／未配置库不阻断无关设置保存、路径变更范围校验及初始化／重置失败保留用隔离目录集成测试；最后通过浏览器验证编辑—保存—重新读取及监控刷新。还要验证通用 CLI 的产品运行选项仍可使用。模型静态列表与替身连通测试不作为真实模型就绪验收。页面字段分区已收敛并通过前端定向测试、构建及主代理浏览器验收，记录见 [VERIFICATION.md](VERIFICATION.md)。
 
-配置目标对齐时还须覆盖同次快照的内容与 revision、整体替换到逐 provider patch 的转换和并发冲突、不同 adapter root 的隔离、发布与缓存失效的失败边界、实际 Harness 刷新及关闭，以及仅剩 Git 收尾时无需 Agent 配置的恢复路径。历史验收不代表这些目标已经实现。
+配置验收须覆盖同次快照的内容与 revision、整体替换到逐 provider patch 的转换和并发冲突、不同 adapter root 的隔离、发布与缓存失效的失败边界、实际 Harness 刷新及关闭，以及仅剩 Git 收尾时无需 Agent 配置的恢复路径。历史验收不能代替本轮证据；当前结果及待验证事项见 [PENDING](../docs/PENDING-CODE-ALIGNMENT.md)。
 
 ### 11.5 已实现的公开管理契约
 
@@ -820,9 +820,9 @@ OpenLibr 保存改变后的非空 model 或切换 harness 后保留非空 model 
 | `Config.revision(configFile)` | 返回原始文件字节的 sha256；文件不存在返回 None |
 | `Config.lockFile(configFile)` | 在 `.<config 文件名>.lock` 上非阻塞独占；竞争以 `ConfigBusyError` 失败 |
 | `Config.save(*, expectedRevision=未传)` | 始终在配置锁内以 0600 原子替换；给定 revision 时在入锁和发布前两次比较原始文件，不符抛 ValueError 并保留原文件；None 使用 createOnly 链接语义要求文件仍不存在 |
-| `RunLog.maintenance(config)` | 取得与 CLI 相同的 `.<state 文件名>.lock`，锁内拒绝任何保留 checkpoint（损坏也拒绝）；可创建锁文件及父目录作为互斥设施，但不创建运行、日志或 state，退出只释放锁。恢复修复由 `ConfigurationEditor.update` 受控执行，目标规则见 WORKFLOW 1.1；尚未实现 |
+| `RunLog.maintenance(config)` | 取得与 CLI 相同的 `.<state 文件名>.lock`，锁内拒绝任何保留 checkpoint（损坏也拒绝）；可创建锁文件及父目录作为互斥设施，但不创建运行、日志或 state，退出只释放锁。恢复修复由 `ConfigurationEditor.update` 受控执行，规则见 WORKFLOW 1.1；结构专项待验证 |
 | `KnowledgeLibrary.initialize(root)` | 只接受不存在或仅含锁文件的空目录，创建三份空 JSONL，不建 Git；返回 `{path, status:"initialized", counts:{facts:0,derived:0,tags:0}, git:false}` |
 | `KnowledgeLibrary.reset(root)` | 保留库根与 `.openlibr.lock` inode，删除旧三份 JSONL 和库自身 `.git`，建立新空库；返回 `status:"reset"` 的同形结果 |
 | `KnowledgeLibrary.lockRoot(root)` | 不加载 graph 的公开库锁；实例 `lock()` 复用同一实现 |
 
-当前实现的配置 PUT 对任何 checkpoint 均拒绝；目标受限修复次序见 11.2。库操作仍在外层 `Config.lockFile(boundConfigPath)` 内重新读取配置并匹配 revision，随后进入严格的 `RunLog.maintenance(config)`，最后调用 `KnowledgeLibrary.initialize`／`reset`，由库方法取得同一 `.openlibr.lock`。库操作的 checkpoint 保护和锁竞争都直接失败，不排队、不覆写。无效目标、已有库或不安全目录抛 ValueError（后端映射为拒绝），删除或新库写入失败抛 OSError 并附实际剩余现场。管理与日常 CRUD 分开，初始化／reset 不进入普通经验编辑接口。
+配置 PUT 的受限修复次序见 11.2；checkpoint 结构专项仍待验证。库操作仍在外层 `Config.lockFile(boundConfigPath)` 内重新读取配置并匹配 revision，随后进入严格的 `RunLog.maintenance(config)`，最后调用 `KnowledgeLibrary.initialize`／`reset`，由库方法取得同一 `.openlibr.lock`。库操作的 checkpoint 保护和锁竞争都直接失败，不排队、不覆写。无效目标、已有库或不安全目录抛 ValueError（后端映射为拒绝），删除或新库写入失败抛 OSError 并附实际剩余现场。管理与日常 CRUD 分开，初始化／reset 不进入普通经验编辑接口。

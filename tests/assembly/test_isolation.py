@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from openlibr import Config
-from openlibr.agent import AgentConfig, AgentContext, AgentResult
+from openlibr.agent import AgentConfigBuilder, AgentContext, AgentResult
 from openlibr.agent.harness.entry import OpenCodeHarness
 from openlibr.cli.main import main
 from openlibr.cli.workflows import runAdd
@@ -18,14 +18,15 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def writeAgentConfig():
     from os import environ
 
-    directory = Path(environ[AgentConfig.ENVIRONMENT])
-    AgentConfig.createFrom(directory, {}, impl=OpenCodeHarness)
+    directory = Path(environ["OPENLIBR_AGENT_DIR"])
+    AgentConfigBuilder.createFrom(directory, {"provider_config": {}}, impl=OpenCodeHarness)
     return directory
 
 
@@ -54,7 +55,7 @@ def test_workflow_rejects_resource_paths_overlapping_the_library(
     library = config.getPath("library")
     config.update({"paths": {resource: str(library / resource)}})
     with pytest.raises(ValueError, match="must not overlap the knowledge library"):
-        runAdd(config, WorkflowRequest("add", text="raw"), None)
+        runAdd(config, WorkflowRequest("add", text="raw"))
 
 
 def test_workflow_rejects_relative_workspace(tmp_path):
@@ -147,6 +148,7 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
     config.update({"paths": {"temporary": str(tmp_path / "scratch")}})
     materials = tmp_path / "scratch" / "materials"
     materials.mkdir(parents=True)
+    workspaces = []
 
     class StoppedAgent:
         def newContext(self):
@@ -158,13 +160,37 @@ def test_material_below_temporary_root_can_be_sibling_of_private_work(tmp_path, 
         def close(self):
             return None
 
-    monkeypatch.setattr(
-        "openlibr.workflows.invocation.Agent", lambda *args, **kwargs: StoppedAgent(),
-    )
+    def stoppedAgent(builder):
+        workspaces.append(builder.env.workspace())
+        return StoppedAgent()
+
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", stoppedAgent)
     result = runAdd(
-        config, WorkflowRequest("add", text="raw", materials=(str(materials),)), None,
+        config, WorkflowRequest("add", text="raw", materials=(str(materials),)),
     )
     assert result.status == "failed"
+    assert len(workspaces) == 1
+    assert workspaces[0].parent == materials.parent
+    assert workspaces[0] != materials
+
+
+def test_material_containing_temporary_root_is_rejected_before_writes(tmp_path, capsys):
+    config = configured(tmp_path)
+    materials = tmp_path / "materials"
+    materials.mkdir()
+    config.update({"paths": {
+        "temporary": str(materials / "scratch"),
+        "logs": str(tmp_path / "logs"),
+        "state": str(tmp_path / "state.json"),
+    }})
+    config.save()
+
+    assert main(["--config", str(config.configFile), "add", "raw", str(materials)]) == 1
+    assert "Temporary directory must not overlap material" in capsys.readouterr().err
+    assert list(materials.iterdir()) == []
+    assert not config.getPath("library").exists()
+    assert not config.getPath("state").exists()
+    assert not config.getPath("logs").exists()
 
 
 @pytest.mark.parametrize("library_exists", [False, True])

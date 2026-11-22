@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import ssl
 from collections.abc import Mapping
 from pathlib import Path
+import platform
 import sys
+import sysconfig
 from typing import TYPE_CHECKING
 
 from ..base import Harness
@@ -65,6 +68,50 @@ class NativeHarness(Harness):
         cls, cfg: AgentConfig,
     ) -> tuple[tuple[str, Path], ...]:
         return (("HTTP worker", cls.transportPath()),)
+
+    @classmethod
+    def commandOptions(cls) -> Mapping[str, object]:
+        return {"allowedTools": [NativeTools.RUN_COMMAND]}
+
+    @classmethod
+    def runtimePaths(
+        cls, environment: Mapping[str, str],
+    ) -> tuple[tuple[Path, bool], ...]:
+        executable = Path(sys.executable)
+        candidates = [executable, executable.resolve(), cls.transportPath()]
+        for name in ("stdlib", "platstdlib", "purelib", "platlib"):
+            value = sysconfig.get_path(name)
+            if value:
+                candidates.append(Path(value))
+        for name in ("LIBDIR", "LIBPL"):
+            value = sysconfig.get_config_var(name)
+            if isinstance(value, str) and value:
+                candidates.append(Path(value))
+        multiarch = sysconfig.get_config_var("MULTIARCH")
+        if isinstance(multiarch, str) and multiarch:
+            candidates.append(Path("/lib") / multiarch)
+        loader = {
+            "x86_64": "ld-linux-x86-64.so.2", "aarch64": "ld-linux-aarch64.so.1",
+            "armv7l": "ld-linux-armhf.so.3", "armv6l": "ld-linux-armhf.so.3",
+            "i386": "ld-linux.so.2", "i686": "ld-linux.so.2",
+            "ppc64le": "ld64.so.2", "s390x": "ld64.so.2",
+            "riscv64": "ld-linux-riscv64-lp64d.so.1",
+        }.get(platform.machine())
+        if loader:
+            candidates.extend((Path("/lib64") / loader, Path("/lib") / loader))
+            if isinstance(multiarch, str) and multiarch:
+                candidates.append(Path("/lib") / multiarch / loader)
+        verify = ssl.get_default_verify_paths()
+        candidates.extend(Path(value) for value in (verify.cafile, verify.capath) if value)
+        candidates.extend(Path(value) for value in (
+            "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/gai.conf",
+        ))
+        paths: list[tuple[Path, bool]] = []
+        for path in candidates:
+            entry = (path, False)
+            if path.exists() and entry not in paths:
+                paths.append(entry)
+        return tuple(paths)
 
     @classmethod
     def _validateOptions(cls, options: object) -> None:

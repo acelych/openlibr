@@ -6,16 +6,16 @@ from collections.abc import Iterable, Mapping
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 
-from openlibr.agent import Agent, AgentConfig, AgentConfigBuilder
-from openlibr.agent.harness.entry import NativeHarness
+from openlibr.agent import Agent, AgentConfigBuilder
 
 from ..config import Config
 from ..logging import RunLog
 from ..storage.library import KnowledgeLibrary, LibraryGitError
 from .client import ClientResources
 from .controller import (
-    WorkflowController, WorkflowError, WorkflowRequest, requestKey,
+    WorkflowController, WorkflowError, WorkflowRequest, _RequestIdentity, requestKey,
 )
 from .runner import WorkflowResult, WorkflowRunner
 
@@ -30,55 +30,98 @@ class WorkflowInvocation:
 
     config: Config
     request: WorkflowRequest
-    run: RunLog | None
+    _runlog: RunLog
     materials: tuple[Path, ...]
-    _seed: AgentConfigBuilder
+    _seed: AgentConfigBuilder | None
     _locations: dict[str, Path]
     _request_key: str | None
+    _consumed: bool
 
     def __init__(
-        self, config: Config, request: WorkflowRequest, run: RunLog | None = None,
+        self, config: Config, request: WorkflowRequest,
         *, environment: dict[str, str] | None = None,
         implementations: Mapping[str, type] | None = None,
     ) -> None:
         self.config = config
         self.request = request
-        self.run = run
-        self._seed, self._locations = self._settingsForRequest(
-            config, environment, implementations, None,
-        )
+        self._environment = dict(os.environ if environment is None else environment)
+        self._implementations = implementations
+        self._seed = None
+        self._locations = {}
         self.materials = tuple(
             self._path(path, "material path") for path in request.materials
         )
         self._request_key = None
+        self._consumed = False
+        self._entry_lock = Lock()
 
-    @property
-    def requestKey(self) -> str:
-        self.prepare()
-        assert self._request_key is not None
-        return self._request_key
-
-    def prepare(self) -> "WorkflowInvocation":
+    def _prepare(self) -> None:
         if self._request_key is None:
-            builder = AgentConfigBuilder(self._seed)
-            builder.env.paths(
-                self._grants(builder, self.materials, self._locations)
-            )
-            builder.validate()
-            self._request_key = requestKey(self.request)
-        return self
+            key = requestKey(self.request)
+            library = self.config.getPath("library")
+            temporary = self.config.getPath("temporary")
+            if library is None or temporary is None:
+                raise ValueError("Workflow requires configured library and temporary paths")
+            locations = {
+                name: path for name in self.config.toDict()["paths"]
+                if (path := self.config.getPath(name)) is not None
+            }
+            locations.update(config=self.config.configFile, library=library,
+                             agent=Config.agentDirectory(self._environment))
+            protected = self._protect(locations, self._resolved(library))
+            self._assertProtected("Temporary directory", temporary, protected, self._resolved(library))
+            for material in self.materials:
+                self._assertInput("Material path", material, rejectSymlink=True)
+                self._assertProtected("Material path", material, protected, self._resolved(library))
+                if self._resolved(temporary).is_relative_to(self._resolved(material)):
+                    raise ValueError(
+                        f"Temporary directory must not overlap material directory: {temporary}"
+                    )
+            self._request_key = key
 
-    def bind(self, run: RunLog | None) -> "WorkflowInvocation":
-        self.run = run
-        return self
+    def _prepareAgent(self) -> None:
+        if self._seed is None:
+            seed, locations = self._settingsForRequest(
+                self.config, self._environment, self._implementations, None,
+            )
+            self._seed, self._locations = seed, locations
 
     def runAdd(self) -> WorkflowResult:
-        self.prepare()
-        return self._runUpdate()
+        self._consume()
+        if self.request.operation not in {"add", "merge"}:
+            raise ValueError("runAdd requires an add or merge request")
+        return self._execute()
 
     def runAsk(self) -> WorkflowResult:
-        self.prepare()
-        return self._run()
+        self._consume()
+        if self.request.operation != "ask":
+            raise ValueError("runAsk requires an ask request")
+        return self._execute()
+
+    def _consume(self) -> None:
+        with self._entry_lock:
+            if self._consumed:
+                raise RuntimeError("WorkflowInvocation has already been consumed")
+            self._consumed = True
+
+    def _execute(self) -> WorkflowResult:
+        self._prepare()
+        with RunLog.open(
+            self.config, self.request.operation,
+            checkpointKey=self._request_key if self.request.operation != "ask" else None,
+        ) as run:
+            self._runlog = run
+            result = self._run() if self.request.operation == "ask" else self._runUpdate()
+            if self.request.operation == "ask" and result.status == "succeeded" and result.answer is None:
+                result = WorkflowResult(
+                    "incomplete", result.activity, result.action, counts=result.counts,
+                    reason="ask incomplete: no answer submitted",
+                )
+            run.finish(
+                result.status,
+                reason=None if result.status == "succeeded" else {"code": f"workflow_{result.status}"},
+            )
+        return result
 
     def _runController(self, controller: WorkflowController) -> WorkflowResult:
         request = controller.request
@@ -94,6 +137,7 @@ class WorkflowInvocation:
                 materialsFile.write_text(request.text, encoding="utf-8")
 
             def newAgent() -> Agent:
+                self._prepareAgent()
                 builder = AgentConfigBuilder(self._seed)
                 builder.env.workspace(work)
                 builder.env.paths(
@@ -106,7 +150,7 @@ class WorkflowInvocation:
             return WorkflowRunner(
                 controller, taskDirectory=taskDirectory, materialsFile=materialsFile,
                 materialPaths=self.materials, workspace=work,
-            ).run(newAgent, self.run)
+            ).run(newAgent, self._runlog)
 
     def _runUpdate(self) -> WorkflowResult:
         library = KnowledgeLibrary.load(self.config)
@@ -115,22 +159,28 @@ class WorkflowInvocation:
             # have committed in between, so refresh both raw files, graph and base
             # version only after the lock is held.
             library.reload()
-            checkpoint = self.run.previousCheckpoint if self.run is not None else None
+            checkpoint = self._runlog.previousCheckpoint
             if checkpoint is not None and checkpoint.get("finalize"):
                 return self._finishCheckpoint(library, checkpoint)
             if checkpoint is not None:
                 controller = WorkflowController.recover(
                     library, self.request, checkpoint,
-                    persist=self.run.setCheckpoint if self.run is not None else None,
-                    checkpointKey=self.run.checkpointKey if self.run is not None else None,
+                    persist=self._runlog.setCheckpoint,
+                    checkpointKey=self._runlog.checkpointKey,
                 )
             else:
                 library.assertIterationStart()
                 controller = WorkflowController(
                     library, self.request,
-                    persist=self.run.setCheckpoint if self.run is not None else None,
+                    persist=self._runlog.setCheckpoint,
                     baseVersion=library.version(),
+                    checkpointKey=self._runlog.checkpointKey,
                 )
+                self._runlog.publish(
+                    "running", activity=controller.activity, action=controller.action,
+                    progress=controller.counts(), trigger="workflow_started",
+                )
+                self._runlog.setCheckpoint(controller.checkpoint())
             result = (
                 self._resultFromController(controller)
                 if controller.finished
@@ -173,18 +223,32 @@ class WorkflowInvocation:
     def _run(self) -> WorkflowResult:
         library = KnowledgeLibrary.load(self.config)
         controller = WorkflowController(library, self.request)
+        self._runlog.publish("running", activity=controller.activity, action=controller.action,
+                             progress=controller.counts(), trigger="workflow_started")
         return self._runController(controller)
 
     def _finishCheckpoint(
         self, library: KnowledgeLibrary, checkpoint: dict,
     ) -> WorkflowResult:
+        WorkflowController.validateCheckpointStructure(checkpoint, library.root)
         if checkpoint.get("libraryRoot") != str(library.root):
             raise WorkflowError("Checkpoint belongs to a different knowledge library")
         if checkpoint.get("request") != self.request.toDict():
             raise WorkflowError(
                 "A different request has an unfinished checkpoint; refusing to overwrite it"
             )
+        identity = _RequestIdentity(self.request)
+        if (checkpoint.get("key") != identity.key
+                or checkpoint.get("materialManifest") != identity.manifest):
+            raise WorkflowError("Checkpoint material inputs changed; refusing to recover")
+        if self._runlog.checkpointKey != checkpoint.get("key"):
+            raise WorkflowError("Checkpoint belongs to a different request identity")
         finalize = checkpoint["finalize"]
+        if (not isinstance(finalize, dict)
+                or checkpoint.get("pending") is not None
+                or checkpoint.get("knowledge") != finalize.get("snapshot")
+                or library.contents() != finalize.get("snapshot")):
+            raise WorkflowError("Checkpoint knowledge baseline is invalid or changed")
         result = finalize.get("result") if isinstance(finalize, dict) else None
         if not isinstance(result, dict):
             return WorkflowResult(
@@ -198,7 +262,13 @@ class WorkflowInvocation:
                 _COMMITTING_KNOWLEDGE,
                 activity=activity, action=action, counts=counts,
             )
-            marker = library.finalizeIteration(finalize)
+            recorded = checkpoint.get("commit")
+            if recorded is None:
+                marker = library.finalizeIteration(finalize)
+            else:
+                if not library.verifyCommittedIteration(finalize, recorded):
+                    raise WorkflowError("Checkpoint commit marker does not match Git")
+                marker = {key: value for key, value in recorded.items() if key != "committed"}
             self._publishFinalizing(
                 _CONFIRMING_COMMIT,
                 activity=activity, action=action, counts=counts,
@@ -208,9 +278,8 @@ class WorkflowInvocation:
                 "failed", activity, action,
                 result.get("answer"), counts, str(error),
             )
-        if self.run is not None:
-            marked = {**checkpoint, "commit": {**marker, "committed": True}}
-            self.run.setCheckpoint(marked)
+        marked = {**checkpoint, "commit": {**marker, "committed": True}}
+        self._runlog.setCheckpoint(marked)
         return WorkflowResult(
             "succeeded", activity, action,
             result.get("answer"), counts, None,
@@ -226,9 +295,7 @@ class WorkflowInvocation:
         self, phase: str, *, activity, action, counts,
     ) -> None:
         """Publish the real closing phase before its business action starts."""
-        if self.run is None:
-            return
-        self.run.publish(
+        self._runlog.publish(
             "finalizing",
             activity=activity,
             action=action,
@@ -242,10 +309,11 @@ class WorkflowInvocation:
         cls, config: Config, environment, implementations, library,
     ):
         """Open the Agent archive once and return its builder seed and paths."""
-        settings = AgentConfig.open(
+        environment = dict(os.environ if environment is None else environment)
+        settings = AgentConfigBuilder.loadFrom(
+            Config.agentDirectory(environment),
             impl=config.harnessImplementation(implementations),
         )
-        environment = dict(os.environ if environment is None else environment)
         library = (
             config.getPath("library") if library is None
             else cls._path(library, "library root")
@@ -260,21 +328,28 @@ class WorkflowInvocation:
         )
 
     @staticmethod
-    def _seedFor(config: Config, settings: AgentConfig, environment) -> AgentConfigBuilder:
+    def _seedFor(config: Config, settings: AgentConfigBuilder, environment) -> AgentConfigBuilder:
         """The OpenLibr-owned sandbox, environment, model and tool policy."""
-        builder = settings.toBuilder()
+        builder = AgentConfigBuilder(settings)
         impl = builder.harness.impl()
         builder.env.mode("sandbox")
         builder.env.env_vals.update(environment)
         if config.model is not None:
             builder.model(impl.parseModel(config.model))
-        if impl is NativeHarness:
-            builder.harness.options({"allowedTools": ["run_command"]})
+        options = impl.commandOptions()
+        if options is None:
+            raise ValueError("Selected harness does not support the required command tool")
+        current = dict(builder.harness.options())
+        for key, value in options.items():
+            if key in current and current[key] != value:
+                raise ValueError(f"Conflicting harness command option: {key}")
+            current[key] = value
+        builder.harness.options(current)
         return builder
 
     @staticmethod
     def _businessPaths(
-        config: Config, settings: AgentConfig, library: Path,
+        config: Config, settings: AgentConfigBuilder, library: Path,
     ) -> dict[str, Path]:
         """The configured resources and real owners used only for isolation checks."""
         locations = {
@@ -282,7 +357,7 @@ class WorkflowInvocation:
             if (path := config.getPath(name)) is not None
         }
         locations["config"] = config.configFile
-        locations["agent"] = settings.adapter_home
+        locations["agent"] = settings.directory()
         locations["library"] = library
         return locations
 
@@ -448,7 +523,7 @@ def validateWorkflowResources(
     implementations: Mapping[str, type] | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> None:
-    """Check the workflow inputs before opening the run log and library."""
+    """Check the Agent resources required for workflow execution."""
     builder, locations = WorkflowInvocation._settingsForRequest(
         config, environment, implementations, libraryRoot,
     )

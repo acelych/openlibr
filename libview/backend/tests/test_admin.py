@@ -3,16 +3,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import fcntl
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
 
 from openlibr.agent import (
-    AgentConfig,
+    AgentConfigBuilder,
     Harness,
     HarnessProducts,
     ModelEntry,
+    ModelConfig,
     ModelSpec,
     ProviderConfig,
     ProviderEntry,
@@ -82,7 +85,7 @@ def providerConfig(name="vendor", gateway="http://127.0.0.1:8080/v1"):
 
 def providerSections(provider: ProviderConfig | None) -> dict:
     if provider is None:
-        return {}
+        return {"provider_config": {}}
     return {"provider_config": {
         name: {
             "gateway": entry.gateway,
@@ -106,11 +109,17 @@ def writeAgent(
             openLibr.update({"harness": harness})
             openLibr.save()
     settings = AgentSettingsService(openLibrConfigPath=openLibrPath)
-    AgentConfig.createFrom(
+    AgentConfigBuilder.createFrom(
         settings.directory, providerSections(provider),
         impl=HarnessProducts.mapping()[harness],
     )
     return settings
+
+
+def saveModelHistory(settings, specs, harness):
+    revision = AgentConfigBuilder.loadFrom(settings.directory).revision
+    ModelConfig(specs, ModelConfig.timestamp(), harness=harness,
+                sourceRevision=revision).save(settings.modelsFile)
 
 
 def _settings(client: TestClient) -> dict:
@@ -129,6 +138,28 @@ def _revision(client: TestClient) -> str:
     revision = _settings(client)["revision"]
     assert isinstance(revision, str) and revision
     return revision
+
+
+def test_model_cache_io_failure_reaches_http_as_sanitized_error(tmp_path, monkeypatch):
+    products = HarnessProducts.mapping()
+    products[SelectorHarness.name] = SelectorHarness
+    monkeypatch.setattr(HarnessProducts, "_products", products)
+    config = writeConfig(tmp_path, tmp_path / "library")
+    config.update({"harness": SelectorHarness.name})
+    config.save()
+    agent = writeAgent(tmp_path, harness=SelectorHarness.name)
+    agent.modelsFile.mkdir()
+    client = TestClient(create_app(config.configFile))
+    for url in ("/api/admin/models", "/api/admin/agent"):
+        response = client.get(url)
+        assert response.status_code == 500
+        assert response.json() == {"error": "Model cache could not be read"}
+    def fail(*args, **kwargs):
+        raise OSError("private gateway and model")
+    monkeypatch.setattr(SelectorHarness, "listModels", fail)
+    response = client.post("/api/admin/agent/models/refresh")
+    assert response.status_code == 502
+    assert response.json() == {"error": "Model discovery failed"}
 
 
 def test_agent_and_openlibr_configuration_are_independent_files(tmp_path):
@@ -183,7 +214,7 @@ def test_agent_configuration_rejects_stale_revision_and_invalid_patches(tmp_path
     original = agent.configFile.read_bytes()
 
     stale = client.put("/api/admin/agent", json={
-        "revision": "not-the-current-revision",
+        "revision": str(int(view["revision"]) + 1),
         "patch": {"provider_config": {
             "vendor": {
                 "gateway": "http://127.0.0.1:8080/v1",
@@ -208,7 +239,7 @@ def test_agent_configuration_rejects_stale_revision_and_invalid_patches(tmp_path
         "patch": {"model": "openai/gpt-5"},
     })
     assert unknown.status_code == 400
-    assert "Unsupported Agent configuration fields" in unknown.text
+    assert "patch" in unknown.text.lower()
 
 
 def test_agent_configuration_save_validates_adapter_fields(tmp_path):
@@ -247,8 +278,10 @@ def test_agent_configuration_lock_conflicts_return_409(tmp_path):
     settings = AgentSettingsService()
     directory = settings.directory
 
-    with Config.lockFile(settings.configFile):
-        created = client.post("/api/admin/agent", json={
+    directory.mkdir(parents=True)
+    with (directory / ".config.lock").open("a+") as lock, ThreadPoolExecutor() as pool:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = pool.submit(client.post, "/api/admin/agent", json={
             "provider_config": {
                 "vendor": {
                     "gateway": "http://127.0.0.1:8080/v1",
@@ -257,6 +290,12 @@ def test_agent_configuration_lock_conflicts_return_409(tmp_path):
                 },
             },
         })
+        try:
+            created = pending.result(timeout=2)
+        except TimeoutError:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            pending.result(timeout=10)
+            pytest.fail("Builder publication blocks on the directory lock instead of returning 409")
 
     assert created.status_code == 409
     assert "another writer" in created.json()["error"]
@@ -266,8 +305,9 @@ def test_agent_configuration_lock_conflicts_return_409(tmp_path):
     view = _agent(client)
     original = agent.configFile.read_bytes()
 
-    with Config.lockFile(agent.configFile):
-        updated = client.put("/api/admin/agent", json={
+    with (agent.directory / ".config.lock").open("a+") as lock, ThreadPoolExecutor() as pool:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = pool.submit(client.put, "/api/admin/agent", json={
             "revision": view["revision"],
             "patch": {"provider_config": {
                 "vendor": {
@@ -277,6 +317,12 @@ def test_agent_configuration_lock_conflicts_return_409(tmp_path):
                 },
             }},
         })
+        try:
+            updated = pending.result(timeout=2)
+        except TimeoutError:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            pending.result(timeout=10)
+            pytest.fail("Builder publication blocks on the directory lock instead of returning 409")
 
     assert updated.status_code == 409
     assert "another writer" in updated.json()["error"]
@@ -304,6 +350,8 @@ def test_missing_agent_configuration_can_be_created_explicitly(tmp_path):
     settings = AgentSettingsService()
     document = json.loads(settings.configFile.read_text(encoding="utf-8"))
     assert set(document) == {"provider_config", "revision"}
+    assert view["revision"] == "0"
+    assert document["revision"] == 0
     assert document["provider_config"]["vendor"]["gateway"] == (
         "http://127.0.0.1:8080/v1"
     )
@@ -357,7 +405,7 @@ def test_agent_provider_update_must_match_the_openlibr_default_model(tmp_path):
         },
     })
     assert rejected.status_code == 422
-    assert "default model provider" in rejected.json()["error"]
+    assert "provider" in rejected.json()["error"].lower()
     assert agent.configFile.read_bytes() == original
 
     saved = client.put("/api/admin/agent", json={
@@ -388,7 +436,7 @@ def test_agent_configuration_creation_fails_closed_without_writing(tmp_path):
 
     missingHarness = client.post("/api/admin/agent", json={})
     assert missingHarness.status_code == 422
-    assert "Harness impl" in missingHarness.json()["error"]
+    assert "harness" in missingHarness.json()["error"].lower()
     assert not settings.configFile.exists()
 
     config.update({"harness": "native"})
@@ -426,7 +474,7 @@ def test_agent_creation_must_match_the_openlibr_default_model(tmp_path):
         },
     })
     assert rejected.status_code == 422
-    assert "default model provider" in rejected.json()["error"]
+    assert "provider" in rejected.json()["error"].lower()
     assert not settings.configFile.exists()
 
 
@@ -436,10 +484,11 @@ def test_agent_model_cache_display_refresh_and_stale(tmp_path, monkeypatch):
     client = TestClient(create_app(config.configFile))
 
     missing = client.get("/api/admin/models")
-    assert missing.status_code == 422
-    assert "not been discovered" in missing.json()["error"]
+    assert missing.status_code == 200
+    assert missing.json()["available"] is False
+    assert missing.json()["entries"] == []
 
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5")], harness="opencode",
     )
     cached = client.get("/api/admin/models")
@@ -456,10 +505,10 @@ def test_agent_model_cache_display_refresh_and_stale(tmp_path, monkeypatch):
     assert cached.json()["stale"] is False
     assert cached.json()["harness"] == "opencode"
 
-    AgentConfig.loadFrom(agent.directory).invalidateModels()
+    ModelConfig.invalidate(agent.modelsFile, harness=None)
     stale = client.get("/api/admin/models")
-    assert stale.status_code == 409
-    assert "stale" in stale.json()["error"]
+    assert stale.status_code == 200
+    assert stale.json()["available"] is False
 
     from openlibr.agent.harness.entry import OpenCodeHarness
     monkeypatch.setattr(
@@ -472,29 +521,30 @@ def test_agent_model_cache_display_refresh_and_stale(tmp_path, monkeypatch):
     assert refreshed.json()["stale"] is False
     document = json.loads(agent.modelsFile.read_text(encoding="utf-8"))
     assert document["models"][0]["name"] == "gpt-6"
+    assert document["sourceRevision"] == 0
+    assert document["harness"] == "opencode"
     assert "api_key" not in json.dumps(document).lower()
 
 
-def test_current_default_model_must_be_in_the_fresh_cache(tmp_path):
+def test_current_default_model_need_not_be_in_the_fresh_cache(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     config.update({"model": "vendor/old"})
     config.save()
     agent = writeAgent(tmp_path, provider=providerConfig())
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("vendor", "gpt-5")], harness="opencode",
     )
     client = TestClient(create_app(config.configFile))
 
     view = _agent(client)
-    assert view["models"]["available"] is False
-    assert "vendor/old" in view["models"]["reason"]
+    assert view["models"]["available"] is True
+    assert "runtime" in view["models"]["reason"].lower()
 
     checks = {
         item["name"]: item
         for item in client.get("/api/admin/agent/checks").json()["checks"]
     }
-    assert checks["agent.models"]["status"] == "unavailable"
-    assert "vendor/old" in checks["agent.models"]["detail"]
+    assert checks["agent.models"]["status"] == "ready"
 
     candidates = client.get("/api/admin/models")
     assert candidates.status_code == 200, candidates.text
@@ -515,7 +565,7 @@ def test_invalid_current_model_can_be_cleared_and_does_not_block_saves(tmp_path)
     config.update({"model": "vendor/old"})
     config.save()
     agent = writeAgent(tmp_path, provider=providerConfig())
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("vendor", "gpt-5")], harness="opencode",
     )
     client = TestClient(create_app(config.configFile))
@@ -537,7 +587,7 @@ def test_invalid_current_model_can_be_cleared_and_does_not_block_saves(tmp_path)
 def test_foreign_agent_model_cache_is_not_exposed(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     agent = writeAgent(tmp_path)
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5")], harness="native",
     )
     client = TestClient(create_app(config.configFile))
@@ -545,18 +595,18 @@ def test_foreign_agent_model_cache_is_not_exposed(tmp_path):
     view = _agent(client)
     assert view["models"]["available"] is False
     assert view["models"]["entries"] == []
-    assert "native" in view["models"]["reason"]
+    assert "refresh" in view["models"]["reason"].lower()
 
     models = client.get("/api/admin/models")
-    assert models.status_code == 409
-    assert "discovered for 'native'" in models.json()["error"]
+    assert models.status_code == 200
+    assert models.json()["available"] is False
 
     checks = {
         item["name"]: item
         for item in client.get("/api/admin/agent/checks").json()["checks"]
     }
     assert checks["agent.models"]["status"] == "unavailable"
-    assert "native" in checks["agent.models"]["detail"]
+    assert "refresh" in checks["agent.models"]["detail"].lower()
 
 
 def test_corrupt_agent_model_cache_does_not_block_openlibr_saves(tmp_path):
@@ -566,8 +616,8 @@ def test_corrupt_agent_model_cache_does_not_block_openlibr_saves(tmp_path):
     client = TestClient(create_app(config.configFile))
 
     rejected = client.get("/api/admin/models")
-    assert rejected.status_code == 422
-    assert "cache is invalid" in rejected.json()["error"]
+    assert rejected.status_code == 200
+    assert rejected.json()["available"] is False
 
     saved = client.put("/api/admin/settings", json={
         "revision": _revision(client),
@@ -579,7 +629,7 @@ def test_corrupt_agent_model_cache_does_not_block_openlibr_saves(tmp_path):
     assert document["logging"]["level"] == "DEBUG"
     assert agent.modelsFile.read_text(encoding="utf-8") == "{broken"
 
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5")], harness="opencode",
     )
     selected = client.put("/api/admin/settings", json={
@@ -607,7 +657,7 @@ def test_corrupt_agent_model_cache_does_not_block_openlibr_saves(tmp_path):
     assert agent.modelsFile.read_text(encoding="utf-8") == "{broken"
 
 
-def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
+def test_openlibr_model_selection_accepts_manual_model_without_cache(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     agent = writeAgent(tmp_path)
     client = TestClient(create_app(config.configFile))
@@ -617,11 +667,10 @@ def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
         "revision": _revision(client),
         "patch": {"model": "openai/gpt-5"},
     })
-    assert missing.status_code == 422
-    assert "model cache" in missing.json()["error"]
-    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+    assert missing.status_code == 200, missing.text
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] == "openai/gpt-5"
 
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5")], harness="opencode",
     )
     saved = client.put("/api/admin/settings", json={
@@ -638,8 +687,7 @@ def test_openlibr_model_selection_requires_a_discovered_agent_model(tmp_path):
         "revision": _revision(client),
         "patch": {"model": "openai/gpt-6"},
     })
-    assert unknown.status_code == 422
-    assert "not a saved selector" in unknown.json()["error"]
+    assert unknown.status_code == 200, unknown.text
 
     rejected = client.put("/api/admin/settings", json={
         "revision": _revision(client),
@@ -657,7 +705,7 @@ def test_openlibr_default_model_requires_the_adapter_selector(tmp_path, monkeypa
     config.update({"harness": SelectorHarness.name})
     config.save()
     agent = writeAgent(tmp_path, harness=SelectorHarness.name)
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("vendor", "gpt-5")], harness=SelectorHarness.name,
     )
     client = TestClient(create_app(config.configFile))
@@ -666,9 +714,7 @@ def test_openlibr_default_model_requires_the_adapter_selector(tmp_path, monkeypa
         "revision": _revision(client),
         "patch": {"model": "vendor/gpt-5"},
     })
-    assert label.status_code == 422
-    assert "saved selector" in label.json()["error"]
-    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+    assert label.status_code == 200, label.text
 
     selector = client.put("/api/admin/settings", json={
         "revision": _revision(client),
@@ -685,7 +731,7 @@ def test_openlibr_default_model_requires_the_adapter_selector(tmp_path, monkeypa
 def test_openlibr_model_selection_requires_the_configured_agent_provider(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     agent = writeAgent(tmp_path, provider=providerConfig())
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5"), ModelSpec("vendor", "gpt-5")],
         harness="opencode",
     )
@@ -696,7 +742,7 @@ def test_openlibr_model_selection_requires_the_configured_agent_provider(tmp_pat
         "patch": {"model": "openai/gpt-5"},
     })
     assert mismatch.status_code == 422
-    assert "is not a configured Agent provider" in mismatch.json()["error"]
+    assert "provider" in mismatch.json()["error"].lower()
     assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
 
     saved = client.put("/api/admin/settings", json={
@@ -732,32 +778,31 @@ def test_openlibr_model_selection_requires_a_native_provider_identity(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "cacheHarness, invalidate, expected",
+    "cacheHarness, invalidate",
     [
-        ("opencode", True, "missing or stale"),
-        ("native", False, "discovered for 'native'"),
+        ("opencode", True),
+        ("native", False),
     ],
     ids=["stale", "foreign"],
 )
-def test_openlibr_model_selection_rejects_unusable_model_cache(
-    tmp_path, cacheHarness, invalidate, expected,
+def test_openlibr_model_selection_accepts_unusable_model_cache(
+    tmp_path, cacheHarness, invalidate,
 ):
     config = writeConfig(tmp_path, tmp_path / "library")
     agent = writeAgent(tmp_path)
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5")], harness=cacheHarness,
     )
     if invalidate:
-        AgentConfig.loadFrom(agent.directory).invalidateModels()
+        ModelConfig.invalidate(agent.modelsFile, harness=None)
     client = TestClient(create_app(config.configFile))
 
     rejected = client.put("/api/admin/settings", json={
         "revision": _revision(client),
         "patch": {"model": "openai/gpt-5"},
     })
-    assert rejected.status_code == 422
-    assert expected in rejected.json()["error"]
-    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] is None
+    assert rejected.status_code == 200, rejected.text
+    assert json.loads(config.configFile.read_text(encoding="utf-8"))["model"] == "openai/gpt-5"
 
 
 def test_openlibr_model_selection_requires_agent_configuration(tmp_path):
@@ -1131,7 +1176,7 @@ def test_agent_view_reports_invalid_documents_but_not_io_failures(tmp_path, monk
     assert invalid.json()["problem"]
     assert invalid.json()["values"] is None
 
-    def fail():
+    def fail(*, impl=None):
         raise ApiError(500, "Agent configuration could not be read")
 
     monkeypatch.setattr(
@@ -1146,7 +1191,7 @@ def test_agent_configuration_save_is_refused_when_the_file_is_missing(tmp_path):
     config = writeConfig(tmp_path, tmp_path / "library")
     client = TestClient(create_app(config.configFile))
     response = client.put("/api/admin/agent", json={
-        "revision": "anything",
+        "revision": "0",
         "patch": {"provider_config": {}},
     })
     assert response.status_code == 409
@@ -1160,7 +1205,7 @@ def test_null_library_keeps_runtime_writes_available_and_creates_no_library(tmp_
     config = Config(tmp_path / "config.json", values)
     config.save()
     agent = writeAgent(tmp_path)
-    AgentConfig.loadFrom(agent.directory).saveModels(
+    saveModelHistory(agent,
         [ModelSpec("openai", "gpt-5")], harness="opencode",
     )
     client = TestClient(create_app(config.configFile))

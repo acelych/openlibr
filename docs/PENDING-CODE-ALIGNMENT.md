@@ -1,43 +1,51 @@
 # Agent 设计与代码的差距
 
-核对基线：`8313950`。运行记录、工作区与显式导出的当前约定见 [AGENT](AGENT.md)，业务接入与隔离见 [WORKFLOW](WORKFLOW.md) 和 [DESIGN](DESIGN.md)。
+本轮基线：`876da16`，当前工作树包含未提交实现。以下标有提交号的观察保留其当时的代码基线，不代表当前缺陷仍然存在。运行记录、工作区与显式导出的当前约定见 [AGENT](AGENT.md)，业务接入与隔离见 [WORKFLOW](WORKFLOW.md) 和 [DESIGN](DESIGN.md)。
 
 ## 当前状态
 
-### 恢复管理终审返工（`8b73573` + 当前工作树，目标未实现）
+### 本轮交付状态与验证边界
 
-当前 `ConfigurationEditor.update` 对所有设置 PUT 使用严格 `RunLog.maintenance(config)`，它拒绝任何保留 checkpoint；因此 Agent 配置或模型导致 add 失败后，即使运行已退出，LibView 也不能修复 OpenLibr model／harness。当前 `WorkflowInvocation` 已自持 RunLog，但 `_request_key` 与 `_seed` 可在同一实例再次调用时被复用；不得沿用本节下方旧基线对公开入口现状的判断。
+当前工作树已落地静态管理 Builder、Agent 执行 cfg、模型历史缓存与实际 Harness 发现、一次性公开业务入口、受限 model／harness 修复及错误层次。最终主仓库全量测试 1043 项通过；LibView 后端上一轮全量测试 236 项通过、1 项既有警告，此后新增并从主仓库移入的最终恢复专项 3 项通过，未另跑后端全量。前端 TypeScript 检查及 25 项 settings 定向测试通过，真实 Chromium 使用模拟 HTTP API 验证界面；相关浏览器与前端记录见 [LibView 验证记录](../libview/VERIFICATION.md)。真实 sandbox 和本地替身验证执行设施与受控协作；未测试在线真实模型。受限修复测试中，原请求恢复到原任务并返回 `incomplete`，仍有工作未完成，不能作为端到端模型任务成功的证据。
+
+`_RestoredState` 结构重构及 finalize／commit 完整性已定向验证，覆盖合法结构与伪造结构的拒绝。真实 Git 收尾专项已验证 marker 指向退回提交时拒绝，且 HEAD、index 字节和 Git 对象集不变；存在 marker 时仅经 `KnowledgeLibrary.verifyCommittedIteration` 只读核验，合法祖先和无变化情形已测，只有无 marker 时才允许创建提交。
+
+两位独立 reviewer 均已同意交付：设计审查 `ses_dfbb7ec4cffe77XJilVAFVMcMG`，符合性审查 `ses_dfbb7ec81ffe5oqRpBxumLVcTE`。审查结论与上述测试分别记录，均以其实际范围为限。
+
+### 恢复管理终审返工（`8b73573` 时的观察与验收目标）
+
+该基线下 `ConfigurationEditor.update` 对所有设置 PUT 使用严格 `RunLog.maintenance(config)`，它拒绝任何保留 checkpoint；因此 Agent 配置或模型导致 add 失败后，即使运行已退出，LibView 也不能修复 OpenLibr model／harness。当时 `WorkflowInvocation` 已自持 RunLog，但 `_request_key` 与 `_seed` 可在同一实例再次调用时被复用。当前实现已改为受限修复和一次性入口，checkpoint 结构专项验证仍见上节。
 
 目标是 [WORKFLOW 1.1](WORKFLOW.md#11-全局设施的使用边界) 和 [LibView API](../libview/API.md#put-apiadminsettings)：`RunLog.maintenance(config)` 始终严格拒绝 checkpoint；现有 `ConfigurationEditor.update` 自行持有与运行相同的 state 锁，按原始 patch 的非空 model／harness 顶层键白名单执行完整受控保存，并在锁内严格只读检查真实 checkpoint、状态与库归属；拒绝混入 paths、logging 或其他字段、活跃运行、损坏和状态不明。共用低层锁及不足的状态读取／校验可由 RunLog／workflow 私有实现提供，不公开可绕过保护的上下文，不执行恢复或改写 checkpoint。保存继续使用 `Config.save(expectedRevision=revision)` 自取配置锁、两次复核 revision，候选经静态校验；锁竞争失败不等待。`SettingsView` 新增 `editableFields`，前端按字段控制并保留被阻止草稿。修复后原请求使用新实例重新预检与恢复。`WorkflowInvocation` 增加一次性消费状态，首个入口调用无论结果均消费实例，所有再次调用明确失败。
 
-验收须覆盖：活动锁下所有业务配置更新拒绝；有效非活动 checkpoint 下纯 model、纯 harness 和组合保存成功、混合 patch 连同无变化字段全部拒绝，revision 竞争不覆盖；GET 不写也不释放锁、观测不明禁用而 PUT 锁内复核；损坏 digest／封套／恢复结构、库身份不符均拒绝，合法 pending journal 不被误判，checkpoint 字节及库、路径、请求和材料不变；初始化、重置、配置创建和普通路径／日志修改仍拒绝；前端显示受限字段、可实际提交修复、冲突保留草稿；修复后新 invocation 用原请求恢复，变更材料或外部知识仍被拒绝。另验证同一实例成功、失败、错误操作或预检失败后再次调用均立即拒绝，新实例重新计算材料身份及加载 Agent 种子。仅剩 Git 收尾和 finish-only 维持原区别。上述为待实现验收，不是本次实测结果。
+验收须覆盖：活动锁下所有业务配置更新拒绝；有效非活动 checkpoint 下纯 model、纯 harness 和组合保存成功、混合 patch 连同无变化字段全部拒绝，revision 竞争不覆盖；GET 不写也不释放锁、观测不明禁用而 PUT 锁内复核；损坏 digest／封套／恢复结构、库身份不符均拒绝，合法 pending journal 不被误判，checkpoint 字节及库、路径、请求和材料不变；初始化、重置、配置创建和普通路径／日志修改仍拒绝；前端显示受限字段、可实际提交修复、冲突保留草稿；修复后新 invocation 用原请求恢复，变更材料或外部知识仍被拒绝。另验证同一实例成功、失败、错误操作或预检失败后再次调用均立即拒绝，新实例重新计算材料身份及加载 Agent 种子。仅剩 Git 收尾和 finish-only 维持原区别。这是验收依据，不逐项冒充本轮实测；最终 Git 专项与审查结果见上节。
 
 `add`／`ask` 的预检、按状态创建 Agent 和业务收尾位于 `openlibr/workflows/invocation.py`。代码入口和对象关系见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。
 
-### 业务入口终审决策与待对齐（基线 `6ac81d7` + 工作树）
+### 业务入口终审决策（基线 `6ac81d7` 时的历史观察）
 
-终审认可上游配置方向，同时发现业务入口的生命周期仍由调用方拼装：当前 `WorkflowInvocation(config, request, run=None)` 可不带 RunLog 执行 add，controller 的持久化因此可为空；CLI 另算 requestKey、打开 RunLog、bind 并 finish。现有 `prepare()` 还可能在没有 state 文件时提前检查 Agent，导致首次安装／配置／工具失败发生在业务状态建立之前。这里记录设计决策与代码差距，不把目标行为记成已实现。
+终审认可上游配置方向，同时发现当时业务入口的生命周期仍由调用方拼装：`WorkflowInvocation(config, request, run=None)` 可不带 RunLog 执行 add，controller 的持久化因此可为空；CLI 另算 requestKey、打开 RunLog、bind 并 finish。当时的 `prepare()` 还可能在没有 state 文件时提前检查 Agent，导致首次安装／配置／工具失败发生在业务状态建立之前。当前入口已按下述决策实现，历史观察保留供追溯。
 
 决定复用 `WorkflowInvocation` 承担公开整轮：`WorkflowInvocation(config, request).runAdd()`／`.runAsk()` 内部依次做无库副作用的请求／材料／受保护路径预检和身份计算、打开运行锁及恢复作用域、校验库基线、建立或恢复 controller，再按剩余业务工作准备 Agent 并执行，最后按结果 finish 和释放作用域。新 add 必须在 Agent 检查或知识写入前发布初始业务 checkpoint；已知 Agent 安装、配置、必需工具和构造失败带当前 activity／action 返回 failed 并保留 checkpoint。只有纯 Git 收尾无需 Agent；finish-only 需要 Agent。只读 ask 保留既有业务状态与日志，不增加写知识 checkpoint 的承诺。公开入口不保留可选 run／手动 bind 的绕过；受控内部内存 controller／runner 不作为生产入口。锁、checkpoint 发布或基线自身失败按现有错误规则处理，不虚报可恢复现场。
 
-代码交接验收：直接 Python 入口和 CLI 分别验证首次 add 的 Agent 安装、配置及必需工具失败均带初始阶段并保留可恢复 checkpoint；修复后同请求恢复，材料改变、不同请求及损坏 checkpoint 被拒绝；预检失败不创建或修改库；在纯 Git 收尾移除 Agent 配置仍可完成，finish-only 则实际检查并构造 Agent；ask 不写知识、不覆盖遗留 add checkpoint；记录／初始 checkpoint 发布失败不能继续写知识或报告成功。验证 CLI 不再持有 requestKey／RunLog／bind／finish，公开入口不能以空 run 绕过；保留受控内部测试边界。相关代码和调用方对齐并经定向验证前，本项保持待完成。
+代码交接验收：直接 Python 入口和 CLI 分别验证首次 add 的 Agent 安装、配置及必需工具失败均带初始阶段并保留可恢复 checkpoint；修复后同请求恢复，材料改变、不同请求及损坏 checkpoint 被拒绝；预检失败不创建或修改库；在纯 Git 收尾移除 Agent 配置仍可完成，finish-only 则实际检查并构造 Agent；ask 不写知识、不覆盖遗留 add checkpoint；记录／初始 checkpoint 发布失败不能继续写知识或报告成功。验证 CLI 不再持有 requestKey／RunLog／bind／finish，公开入口不能以空 run 绕过；保留受控内部测试边界。当前交付证据见上节。
 
 `AgentConfig` 统一管理运行资源，sandbox 按 `(Path, bool)` 在原位置授权。`AgentResult` 记录运行事实；导出临时工作区由调用方显式发起。默认模型留空时的发现行为另议。
 
-### 未通过：静态配置的读写依赖动态 cfg（`f165504`）
+### 历史未通过：静态配置的读写依赖动态 cfg（`f165504`）
 
 撤回配置职责已对齐的判断。按 [Agent API 设计哲学](AGENT.md#250-api-设计哲学)，Builder 表达静态资源配置，`build()` 产生一个 Agent 的动态资源配置 `cfg`，由 Harness 和 exec 共用。静态配置文件只记录构建输入中约定持久化的部分；读取、修改或保存这份文件，应当能在没有任何 Agent、也不构造 `cfg` 的情况下完成。文件 revision 用来判断能否覆盖某次发布，和某个 Agent 实际使用哪些资源是两个问题。
 
-当前实现将这条依赖倒置，影响的是整条配置链：
+该基线的实现将这条依赖倒置，影响的是整条配置链：
 
 - `openlibr/agent/utils/config.py`：`AgentConfig._decode` 从文件产生 `cfg`，`_encode` 又从 `cfg` 取值写回文件。创建、修改和发布静态设置都经过这个类型。删掉 `open()` 或把调用改成 `loadFrom()` 不改变归属。
 - `openlibr/agent/utils/configbuilder.py`：Builder 缺少 provider 输入时，`_providerConfigFromStore()` 先加载一个 `AgentConfig`，只取其中的 provider 配置，随后 `_compose()` 再构建真正要用的 `cfg`。
 - `openlibr/pipeline.py`、`openlibr/workflows/invocation.py`：新请求还没有 Agent，就先读出 `cfg` 再 `toBuilder()`。一次请求固定一份输入、按业务状态分别构建 Agent 的需求成立；这个需求本身不要求反向构造 Builder。
 - `libview/backend/libview/admin/agent.py` 和 `scripts/install-openlibr.sh`：查看或更新设置、检查安装后的配置文件，也依赖运行时配置类型。设置页、安装脚本和使用它们的测试都是公开契约的消费者，不能只修改 workflow 调用点。
 
-设计文本也有冲突：[AGENT 对象生命周期](AGENT.md#251-对象语义和生命周期)既把 `cfg` 定义为每个 Agent 唯一的运行时配置，又将配置文件的发布归给它；[应用装配](WORKFLOW.md#21-构造入口与所有权)及现行 UML 记录了这条调用链。图和代码相符只能证明描述了现状，不能证明这个分工成立。
+当时的设计文本也有冲突：AGENT 的对象生命周期既把 `cfg` 定义为每个 Agent 唯一的运行时配置，又将配置文件的发布归给它；WORKFLOW 的应用装配及当时的 UML 记录了这条调用链。图和代码相符只能证明描述了当时现状，不能证明这个分工成立。现行职责见 [AGENT 对象生命周期](AGENT.md#251-对象语义和生命周期)及 [应用装配](WORKFLOW.md#21-构造入口与所有权)。
 
-修复的判据是依赖方向：静态配置在 Builder 一侧完成读写和版本冲突检查；创建 Agent 时从静态输入构建它的 `cfg`；修改共享配置不会追改已构建的 Agent，关闭一个 Agent 也不会发布配置。文件格式、严格校验和原子发布仍须成立。模型发现、发现结果缓存、上下文保存各有各的生命周期，不能因为也涉及文件，就随配置 JSON 一并搬到 Builder。此项在设计、代码和实际调用方同时满足这些条件之前保持未通过。
+修复的判据是依赖方向：静态配置在 Builder 一侧完成读写和版本冲突检查；创建 Agent 时从静态输入构建它的 `cfg`；修改共享配置不会追改已构建的 Agent，关闭一个 Agent 也不会发布配置。文件格式、严格校验和原子发布仍须成立。模型发现、发现结果缓存、上下文保存各有各的生命周期，不能因为也涉及文件，就随配置 JSON 一并搬到 Builder。本轮实现与验证范围见交付状态，历史未通过结论不作为当前状态。
 
 ### 配置问题为什么通过了此前的审查
 
@@ -63,7 +71,7 @@
 
 `stateComplete` 已成立但 `stateEndConfirmed` 未成立时，finish-only 以精简上下文完成会话结束确认，避免重新提交已消费工作；它仍需执行 Agent，因而依赖配置、产品和模型发现。已进入 finalizing、只剩知识 Git 提交或版本确认的恢复则是程序收尾，不应为此构造 Agent；二者不能混为一谈。见 [WORKFLOW 4](WORKFLOW.md#4-运行期间的任务协议与-cli-交互) 及下节 Git 收尾探针。
 
-可观察的后续验收证据应包括：公开 Builder 读取同次 provider／revision 与目录，候选不 build、不重读；全部发布入口在共享目录锁下递增已有 revision，包括显式覆盖；历史候选按来源 revision 与 harness 匹配，失效失败及旧发现迟到均不能冒充新快照，旧格式提示刷新；相同 revision 与 harness 的不同 OpenCode 原生来源或独立改写不能被宣称为已验证，手工输入在无缓存时可离线静态保存，实际 Agent 构造仍实时发现并在模型缺失时失败；刷新、静态查看、检查与错误均说明历史候选的局限且不泄露凭据；两文件并发修改时只承诺本文件，运行／刷新复核组合；两个来源在同进程互不串扰，已创建 Agent 不受后续编辑影响；逐状态记录模型发现次数与失败位置；兼容 adapter 获得经业务授权的工具与资源，未知或不支持的 adapter 明确拒绝；中断恢复保留已消费结果，分别验证 finish-only 和纯 Git 收尾。相关设计、代码及调用方尚未共同满足前，本节不标记完成。
+可观察的验收依据包括：公开 Builder 读取同次 provider／revision 与目录，候选不 build、不重读；全部发布入口在共享目录锁下递增已有 revision，包括显式覆盖；历史候选按来源 revision 与 harness 匹配，失效失败及旧发现迟到均不能冒充新快照，旧格式提示刷新；相同 revision 与 harness 的不同 OpenCode 原生来源或独立改写不能被宣称为已验证，手工输入在无缓存时可离线静态保存，实际 Agent 构造仍实时发现并在模型缺失时失败；刷新、静态查看、检查与错误均说明历史候选的局限且不泄露凭据；两文件并发修改时只承诺本文件，运行／刷新复核组合；两个来源在同进程互不串扰，已创建 Agent 不受后续编辑影响；逐状态记录模型发现次数与失败位置；兼容 adapter 获得经业务授权的工具与资源，未知或不支持的 adapter 明确拒绝；中断恢复保留已消费结果，分别验证 finish-only 和纯 Git 收尾。该清单不逐项代表在线实测结果。
 
 ### 已复核的交付问题（`f165504` 工作树）
 

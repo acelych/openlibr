@@ -94,7 +94,7 @@ openlibr add "记录该观察及其条件" /absolute/path/report.txt /absolute/p
 
 **应用安装与 Agent 就绪状态分别报告。** 确定性命令行操作不需要模型。Agent 工作流使用 OpenLibr 配置 `~/.config/openlibr/config.json` 中单一 `harness` 值所选定的执行实现，并要求已验证的 OpenCode 1.19.4、Linux 上的 bwrap，以及显式的 OpenLibr 默认 `model` 或可读的原生 OpenCode 配置，才能完成 sandbox 装配。
 
-OpenLibr 业务配置保存 `harness`、`model`、`paths` 与 `logging`。加载时，应用将选中的 harness 传给 `AgentConfig`。Agent 的 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`。每个 provider 包含 `gateway`、`api_key` 与 `models`；模型的 `name` 必填，`reasoning`、`context_window`、`max_tokens` 可选。同目录的 `models.json` 缓存模型列表、发现时间、失效标记和来源 harness。
+OpenLibr 业务配置保存 `harness`、`model`、`paths` 与 `logging`。加载时，应用将选中的 harness 传给 Builder。Agent 的 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`。每个 provider 包含 `gateway`、`api_key` 与 `models`；模型的 `name` 必填，`reasoning`、`context_window`、`max_tokens` 可选。同目录的 `models.json` 缓存模型列表、发现时间、失效标记、来源 harness 与配置 revision；它是管理环境中的历史发现，Agent 构造时仍在实际环境发现模型。
 
 OpenCode 可以使用原生 provider 与认证，也可以使用 Agent 的 provider 条目；经授权的原生配置、认证与插件必须能在 sandbox 内访问。另有一个可选的 `native` harness，用于 OpenAI 兼容的非流式接口；它要求显式模型、provider 名为 `native`、gateway URL 与工具授权，API key 从 Agent provider 条目读取，sandbox 模式还要求 bwrap。该实现仅使用进程内会话。旧版 `defaultHarness`、`harnesses`、环境与执行策略键会被明确拒绝，不执行迁移。LibView 的 Agent 页面只编辑 provider 与模型条目；harness 与默认模型选择位于 OpenLibr 设置页。工作流与应用集成见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，上游执行包模型见 [docs/AGENT.md](docs/AGENT.md)。
 

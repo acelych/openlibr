@@ -36,7 +36,6 @@ import {
   InlineNotice,
   LoadingState,
 } from '../components/States';
-import { useMonitor } from '../hooks/useMonitor';
 import {
   adminFieldLabel,
   type AdminPath,
@@ -88,7 +87,6 @@ const pathFields = [
 
 export function SettingsPage(): JSX.Element {
   const queryClient = useQueryClient();
-  const { overview } = useMonitor();
   const [edits, setEdits] = useState<EditState | null>(null);
   const [flash, setFlash] = useState<Flash | null>(null);
   const [resetConfirmation, setResetConfirmation] = useState('');
@@ -192,7 +190,7 @@ export function SettingsPage(): JSX.Element {
       setFlash({
         tone: 'positive',
         title: 'OpenLibr 配置已保存',
-        body: '后续调用会读取新的业务配置和默认 model 选择。',
+        body: '后续调用会读取新的业务配置。模型在实际运行环境中尚未验证，构造 Agent 时实时发现。恢复运行时请使用原请求和材料，并以重新加载的配置创建新的 invocation 重试。',
       });
     },
   });
@@ -268,7 +266,10 @@ export function SettingsPage(): JSX.Element {
   );
   const changes = useMemo(() => flattenDiff(patch), [patch]);
 
-  const fieldsDisabled = !settings?.exists || managementPending;
+  const editableFields = settings?.editableFields ?? [];
+  const fieldDisabled = (field: string): boolean =>
+    !settings?.exists || !settings.writable || managementPending || !editableFields.includes(field);
+  const forbiddenChanges = Object.keys(patch).filter((field) => !editableFields.includes(field));
 
   const rawHarness = draft ? getValue(draft, 'harness') : null;
   const harnessValue = typeof rawHarness === 'string' ? rawHarness : '';
@@ -279,16 +280,12 @@ export function SettingsPage(): JSX.Element {
       : harnessChoices;
   const rawModel = draft ? getValue(draft, 'model') : null;
   const modelValue = typeof rawModel === 'string' ? rawModel : '';
-  const modelChoices = useMemo(() => {
-    const entries = (modelsQuery.data?.entries ?? []).map((entry) => ({
-      selector: entry.selector,
-      label: entry.label,
-    }));
-    if (modelValue && !entries.some((entry) => entry.selector === modelValue)) {
-      return [{ selector: modelValue, label: modelValue }, ...entries];
-    }
-    return entries;
-  }, [modelValue, modelsQuery.data]);
+  const modelCache = modelsQuery.data;
+  const cacheMatches = Boolean(
+    !modelsQuery.isError && modelCache?.available && !modelCache.stale &&
+    modelCache.sourceRevision != null && modelCache.harness === harnessValue,
+  );
+  const modelChoices = cacheMatches ? modelCache?.entries ?? [] : [];
   const modelsUnavailable = modelsQuery.isError;
 
   const formProblems = useMemo(() => {
@@ -307,20 +304,15 @@ export function SettingsPage(): JSX.Element {
   }, [baseline, draft]);
   const hasFormErrors = formProblems.length > 0;
 
-  const running = overview.data?.liveness.status === 'running';
   const blockedReason =
     settings?.blockedReason ??
-    (settings && !settings.writable ? '当前配置不可写。' : null) ??
-    (running ? 'OpenLibr 正在运行，配置与知识库管理写入已暂停。' : null) ??
-    (settings?.library.checkpointPresent
-      ? '知识库存在未处理 checkpoint，配置与知识库管理写入已暂停。'
-      : null);
+    (settings && !settings.writable ? '当前配置不可写。' : null);
   const localEditBlockedReason = hasFormErrors
     ? '请先修正表单中的未完成或无效输入，再管理知识库。'
     : dirty
       ? '请先保存或放弃本地配置修改，再管理知识库。'
       : null;
-  const libraryWritable = settings?.library.writable ?? settings?.writable ?? false;
+  const libraryWritable = settings?.library.writable ?? false;
   const libraryOwnBlockedReason =
     settings?.library.blockedReason ??
     (settings?.library.writable === false ? '当前知识库不可操作。' : null);
@@ -344,6 +336,8 @@ export function SettingsPage(): JSX.Element {
       edits?.revision &&
       dirty &&
       !blockedReason &&
+      forbiddenChanges.length === 0 &&
+      !(isApiError(saveMutation.error) && saveMutation.error.status === 409) &&
       !hasFormErrors &&
       !managementPending,
   );
@@ -517,9 +511,16 @@ export function SettingsPage(): JSX.Element {
           <p>{errorMessage(saveMutation.error)}</p>
           {saveConflict ? (
             <p>
-              配置可能在编辑期间被外部修改。本地编辑仍保留；请重新读取并核对后再次编辑，
-              不要直接覆盖外部版本。
+              配置或运行状态可能在编辑期间发生变化。本地草稿仍保留；请刷新状态并核对后重试。
             </p>
+          ) : null}
+          {saveConflict ? (
+            <button type="button" className="button button--ghost button--small"
+              disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch().then((result) => {
+                if (result.isSuccess) saveMutation.reset();
+              })}>
+              刷新状态并保留草稿
+            </button>
           ) : null}
         </InlineNotice>
       ) : null}
@@ -553,6 +554,28 @@ export function SettingsPage(): JSX.Element {
           icon={<ShieldAlert size={17} />}
         >
           {blockedReason}
+        </InlineNotice>
+      ) : null}
+
+      {settings.writable && (!editableFields.includes('paths') || !editableFields.includes('logging')) ? (
+        <InlineNotice tone="warn" title="配置编辑受限">
+          当前仅可编辑服务端允许的字段（{editableFields.join('、') || '无'}）；路径、日志等未开放字段及知识库操作受当前状态限制。最终保存以服务端锁内检查为准。
+        </InlineNotice>
+      ) : null}
+      {forbiddenChanges.length > 0 ? (
+        <InlineNotice tone="warn" title="草稿包含当前禁止修改的字段">
+          <p>当前不能保存：{forbiddenChanges.join('、')}。草稿已保留；请移除这些修改，或等待限制解除后再保存。</p>
+          <button type="button" className="button button--ghost button--small" onClick={() => {
+            setEdits((previous) => {
+              if (!previous) return previous;
+              let next = previous.draft;
+              for (const field of forbiddenChanges) {
+                const value = getValue(previous.baseline, field);
+                if (value !== undefined) next = setValue(next, field, cloneJson(value));
+              }
+              return { ...previous, draft: next };
+            });
+          }}>移除受限字段的修改</button>
         </InlineNotice>
       ) : null}
 
@@ -607,7 +630,7 @@ export function SettingsPage(): JSX.Element {
               onChange={(event) =>
                 updateDraft('harness', event.target.value)
               }
-              disabled={fieldsDisabled}
+              disabled={fieldDisabled('harness')}
             >
               {harnessOptions.length === 0 ? (
                 <option value={harnessValue}>
@@ -630,13 +653,13 @@ export function SettingsPage(): JSX.Element {
           <div className="form-field">
             <FieldLabel
               htmlFor="admin-default-model"
-              hint="模型下拉选项来自 Agent 模型缓存；留空使用产品原生默认模型。"
+              hint="手工输入模型 selector，或选择历史候选；留空使用产品原生默认。Native 运行前仍需要模型。"
             >
               默认 model
             </FieldLabel>
-            <select
+            <input
               id="admin-default-model"
-              className="select-input"
+              className="text-input mono"
               value={modelValue}
               onChange={(event) =>
                 updateDraft(
@@ -644,25 +667,39 @@ export function SettingsPage(): JSX.Element {
                   event.target.value === '' ? null : event.target.value,
                 )
               }
-              disabled={fieldsDisabled}
-            >
-              <option value="">使用产品原生默认</option>
+              disabled={fieldDisabled('model')}
+              placeholder="留空使用产品原生默认"
+            />
+            {modelChoices.length > 0 ? (
+            <>
+            <FieldLabel htmlFor="admin-model-candidate">历史发现候选</FieldLabel>
+            <select id="admin-model-candidate" className="select-input" value=""
+              disabled={fieldDisabled('model')}
+              onChange={(event) => updateDraft('model', event.target.value)}>
+              <option value="">选择历史候选</option>
               {modelChoices.map((model) => (
                 <option value={model.selector} key={model.selector}>
                   {model.label}
                 </option>
               ))}
             </select>
+            </>
+            ) : null}
             <p className="form-hint">
-              {modelsQuery.data
-                ? `缓存 harness：${modelsQuery.data.harness ?? '未知'} · 发现时间：${modelsQuery.data.discoveredAt ?? '未知'}`
-                : '尚未读取到模型缓存。'}
+              历史候选来自管理环境的发现，实际运行环境和模型可用性尚未验证；构造 Agent 时实时发现。
+            </p>
+            <p className="form-hint">
+              {cacheMatches
+                ? `缓存 harness：${modelCache?.harness} · revision：${modelCache?.sourceRevision} · 发现时间：${modelCache?.discoveredAt ?? '未知'}`
+                : modelCache?.harness && modelCache.harness !== harnessValue
+                  ? '缓存来源与所选 Harness 不匹配；可手工输入，或保存后前往 Agent 配置刷新模型。'
+                  : modelCache?.reason ?? '当前没有匹配的历史候选；可手工输入或前往 Agent 配置刷新模型。'}
             </p>
             {modelsUnavailable ? (
               <InlineNotice tone="warn" title="Agent 模型缓存不可用">
                 <p>
-                  {errorMessage(modelsQuery.error)}。可前往{' '}
-                  <a href="#/agent">Agent 配置</a> 刷新模型缓存后再选择。
+                  {errorMessage(modelsQuery.error)}。仍可手工输入，或前往{' '}
+                  <a href="#/agent">Agent 配置</a> 刷新模型缓存。
                 </p>
               </InlineNotice>
             ) : null}
@@ -682,7 +719,7 @@ export function SettingsPage(): JSX.Element {
               onChange={(event) =>
                 updateDraft('logging.level', event.target.value)
               }
-              disabled={fieldsDisabled}
+              disabled={fieldDisabled('logging')}
             >
               {logLevels.map((level) => (
                 <option value={level} key={level}>
@@ -709,7 +746,7 @@ export function SettingsPage(): JSX.Element {
                   onChange={(value) =>
                     updateDraft(path, value === '' ? null : value)
                   }
-                  disabled={fieldsDisabled}
+                  disabled={fieldDisabled('paths')}
                   placeholder="相对路径或绝对路径"
                   mono
                 />
@@ -804,7 +841,7 @@ export function SettingsPage(): JSX.Element {
             </Chip>
           }
         >
-          <p className="muted">提交以下字段。</p>
+          <p className="muted">当前草稿包含以下变更；只有全部允许时才能提交。</p>
           <div className="change-review">
             {patchEntries.map((entry) => (
               <div className="change-review__row" key={entry.key}>

@@ -30,7 +30,7 @@ class PathSafety:
         ``Config.getPath`` returns.  This helper only gives boundary checks an
         absolute path without following the final symlink.
         """
-        path = Path(value).expanduser()
+        path = Path(value)
         if not path.is_absolute():
             path = Path.cwd() / path
         return Path(os.path.abspath(path))

@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from openlibr import Config
-from openlibr.agent import AgentConfig
+from openlibr.agent import AgentConfigBuilder
 from openlibr.pipeline import createAgent
 
 from .dummy_harness import DummyHarness
@@ -45,8 +45,8 @@ class ConfigToAgentExample:
             FlakyDummyHarness.name: FlakyDummyHarness,
             DummyHarness.name: DummyHarness,
         }
-        AgentConfig.createFrom(
-            root / "agent", {}, impl=FlakyDummyHarness,
+        AgentConfigBuilder.createFrom(
+            root / "agent", {"provider_config": {}}, impl=FlakyDummyHarness,
         )
         self._config = Config.load(
             root / "config.json", implementations=self._implementations,
@@ -99,15 +99,15 @@ class ConfigToAgentExample:
 def main() -> None:
     with TemporaryDirectory(prefix="openlibr-config-agent-") as root:
         rootPath = Path(root)
-        previousAdapter = os.environ.get(AgentConfig.ENVIRONMENT)
-        os.environ[AgentConfig.ENVIRONMENT] = str(rootPath / "agent")
+        previousAdapter = os.environ.get("OPENLIBR_AGENT_DIR")
+        os.environ["OPENLIBR_AGENT_DIR"] = str(rootPath / "agent")
         try:
             ConfigToAgentExample(rootPath).run()
         finally:
             if previousAdapter is None:
-                os.environ.pop(AgentConfig.ENVIRONMENT, None)
+                os.environ.pop("OPENLIBR_AGENT_DIR", None)
             else:
-                os.environ[AgentConfig.ENVIRONMENT] = previousAdapter
+                os.environ["OPENLIBR_AGENT_DIR"] = previousAdapter
 
 
 if __name__ == "__main__":

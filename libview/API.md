@@ -70,7 +70,7 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 ## 管理写入口
 
-管理实现分为两个独立面：`OpenLibrAdminService` 管理业务配置、检查和知识库生命周期；`AgentSettingsService` 负责 HTTP 参数、错误映射和 DTO 投影。静态 Agent 配置及 revision 归 Builder，模型缓存归 ModelConfig。默认 adapter root 为 `~/.agents/adapter`，显式 root 原样使用。GET 和候选回调读取同一 Builder 的公开只读属性与目录接口，不构造运行 cfg、不再次读盘。Agent 创建／更新时按已读取的 OpenLibr 快照静态核对默认 model 与候选 Provider，不一致拒绝；两文件无联合事务。库路径静态保护不要求 Agent 配置有效。实现映射由应用注入。该职责为目标设计，现有实现尚需对齐。
+管理实现分为两个独立面：`OpenLibrAdminService` 管理业务配置、检查和知识库生命周期；`AgentSettingsService` 负责 HTTP 参数、错误映射和 DTO 投影。静态 Agent 配置及 revision 归 Builder，模型缓存归 ModelConfig。默认 adapter root 为 `~/.agents/adapter`，显式 root 原样使用。GET 和候选回调读取同一 Builder 的公开只读属性与目录接口，不构造运行 cfg、不再次读盘。Agent 创建／更新时按已读取的 OpenLibr 快照静态核对默认 model 与候选 Provider，不一致拒绝；两文件无联合事务。库路径静态保护不要求 Agent 配置有效。实现映射由应用注入。当前工作树已接入这些职责及受限修复；checkpoint 结构专项和验证范围见 [PENDING](../docs/PENDING-CODE-ALIGNMENT.md)。
 
 所有管理写请求必须使用 `Content-Type: application/json`，body 为 JSON 对象；非 JSON 返回 415，非法 JSON 返回 400。浏览器写入必须同源：跨源 `Origin`，或 `Sec-Fetch-Site` 不是 `same-origin`／`none`，返回 403。服务绑定一个配置，浏览器不能通过请求替换该配置路径。管理写入与 CLI 共用配置、运行状态和库锁；运行锁竞争或无法安全读取的状态返回 409。保留 checkpoint 默认阻止业务管理写入，唯一例外是下述设置 PUT 的受限恢复修复。外部改写导致 `revision` 不符也返回 409。错误正文不包含用户提交值、原生配置或认证材料。
 
@@ -80,7 +80,7 @@ memberships 是展示 DTO：仅在经验节点本身位于当前页时返回一�
 
 `values` 是经 `Config.defaults()` 合并和校验后的 OpenLibr 业务配置投影，只含 `harness`、`model`、业务 `paths` 和 `logging`。名称含 token、secret、password、credential、api/access/private key、authorization 的字段均返回 null，并在 `redactedFields` 列出点分路径；嵌套 JSON 列表中的 credential-like 字段同样脱敏。`values` 不内嵌 Agent 配置；Agent `provider_config`、模型缓存和上下文由独立端点返回。`library.exists` 表示已有至少一个知识 JSONL 文件或库自身 `.git`，不是“目录存在”：仅含 `.openlibr.lock` 或空目录为 false，可初始化；三份空 JSONL 为 true，不能覆盖；损坏 JSONL 仍为 true 且 `counts=null`，仅在无 checkpoint 等阻止条件时可安全 reset。非目录、含库外条目或 symlink 的非法资源不会被伪装成可初始化的不存在状态，此时 `library.writable=false` 并在 `library.blockedReason` 说明。`library.counts` 使用 OpenLibr 严格解析，库不存在或不可解析时为 null。`git` 表示库自身 Git 是否存在。`checkpointPresent` 表示保留的运行 checkpoint。
 
-目标 `editableFields` 是本次只读观测下可提交的顶层字段：普通可写时为 `["harness", "model", "paths", "logging"]`，确认非活动且有效的可恢复 add／merge checkpoint 时为 `["harness", "model"]`，阻止或无法确认时为空。`writable` 表示至少一项可编辑；为 true 时 `blockedReason=null`，受限模式由字段列表和页面说明表达；为 false 时 `blockedReason` 给出原因。`library.writable`／`blockedReason` 独立描述库操作，保留 checkpoint 时为 false。坏库不阻止无关配置修复，但不免除 checkpoint 的限制。GET 只读，不取得或释放写锁、不授权保存；观测不确定则保守返回空列表，PUT 在真实锁内重新裁决，可能返回 409。
+`editableFields` 是本次只读观测下可提交的顶层字段：普通可写时为 `["harness", "model", "paths", "logging"]`，确认非活动且有效的可恢复 add／merge checkpoint 时为 `["harness", "model"]`，阻止或无法确认时为空。`writable` 表示至少一项可编辑；为 true 时 `blockedReason=null`，受限模式由字段列表和页面说明表达；为 false 时 `blockedReason` 给出原因。`library.writable`／`blockedReason` 独立描述库操作，保留 checkpoint 时为 false。坏库不阻止无关配置修复，但不免除 checkpoint 的限制。GET 只读，不取得或释放写锁、不授权保存；观测不确定则保守返回空列表，PUT 在真实锁内重新裁决，可能返回 409。
 
 ### GET /api/admin/settings
 

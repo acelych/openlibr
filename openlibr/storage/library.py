@@ -493,42 +493,7 @@ class KnowledgeLibrary:
         and a stable ``message``. A retry after a crash before checkpoint
         cleanup must return the existing commit rather than create another one.
         """
-        if not isinstance(finalize, dict):
-            raise LibraryGitError("Invalid finalization checkpoint")
-        snapshot = finalize.get("snapshot")
-        base = finalize.get("baseVersion")
-        baseKnowledge = finalize.get("baseKnowledge")
-        message = finalize.get("message")
-        if not isinstance(snapshot, dict) or set(snapshot) != {
-            "tag.jsonl", "fact.jsonl", "deriv.jsonl",
-        }:
-            raise LibraryGitError("Finalization checkpoint has no knowledge snapshot")
-        if any(not isinstance(value, str) for value in snapshot.values()):
-            raise LibraryGitError("Finalization snapshot must contain text")
-        if base is not None and not isinstance(base, str):
-            raise LibraryGitError("Finalization base version must be text or null")
-        if baseKnowledge is not None and (
-            not isinstance(baseKnowledge, dict)
-            or set(baseKnowledge) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
-            or any(not isinstance(value, str) for value in baseKnowledge.values())
-        ):
-            raise LibraryGitError("Finalization base knowledge snapshot is invalid")
-        if not isinstance(message, str) or not message:
-            raise LibraryGitError("Finalization message must be nonempty text")
-        hasReservedMetadata = "reservedResourceIds" in finalize
-        reserved = finalize.get("reservedResourceIds", [])
-        if not isinstance(reserved, list) or any(
-            not isinstance(item, str) or not item for item in reserved
-        ):
-            raise LibraryGitError("Finalization reserved ids must be a string array")
-        if len(reserved) != len(set(reserved)):
-            raise LibraryGitError("Finalization reserved ids must be unique")
-        reservedIds = (
-            set(reserved)
-            if hasReservedMetadata
-            else self.graph.reservedResourceIds()
-        )
-        message = self._composeMessage(message, reservedIds)
+        snapshot, base, baseKnowledge, message = self._finalizationInputs(finalize)
         head = self.version()
         if base is not None and head is None:
             raise LibraryGitError(
@@ -594,6 +559,75 @@ class KnowledgeLibrary:
         self._assertOnlyKnowledgeTracked()
         return marker
 
+    def _finalizationInputs(self, finalize: dict) -> tuple:
+        if not isinstance(finalize, dict):
+            raise LibraryGitError("Invalid finalization checkpoint")
+        snapshot = finalize.get("snapshot")
+        base = finalize.get("baseVersion")
+        baseKnowledge = finalize.get("baseKnowledge")
+        message = finalize.get("message")
+        if not isinstance(snapshot, dict) or set(snapshot) != {
+            "tag.jsonl", "fact.jsonl", "deriv.jsonl",
+        }:
+            raise LibraryGitError("Finalization checkpoint has no knowledge snapshot")
+        if any(not isinstance(value, str) for value in snapshot.values()):
+            raise LibraryGitError("Finalization snapshot must contain text")
+        if base is not None and not isinstance(base, str):
+            raise LibraryGitError("Finalization base version must be text or null")
+        if baseKnowledge is not None and (
+            not isinstance(baseKnowledge, dict)
+            or set(baseKnowledge) != {"tag.jsonl", "fact.jsonl", "deriv.jsonl"}
+            or any(not isinstance(value, str) for value in baseKnowledge.values())
+        ):
+            raise LibraryGitError("Finalization base knowledge snapshot is invalid")
+        if not isinstance(message, str) or not message:
+            raise LibraryGitError("Finalization message must be nonempty text")
+        hasReservedMetadata = "reservedResourceIds" in finalize
+        reserved = finalize.get("reservedResourceIds", [])
+        if not isinstance(reserved, list) or any(
+            not isinstance(item, str) or not item for item in reserved
+        ):
+            raise LibraryGitError("Finalization reserved ids must be a string array")
+        if len(reserved) != len(set(reserved)):
+            raise LibraryGitError("Finalization reserved ids must be unique")
+        reservedIds = (
+            set(reserved)
+            if hasReservedMetadata
+            else self.graph.reservedResourceIds()
+        )
+        return snapshot, base, baseKnowledge, self._composeMessage(message, reservedIds)
+
+    def verifyCommittedIteration(self, finalize: dict, marker: dict) -> bool:
+        """Read-only verification of an already recorded Git outcome."""
+        snapshot, base, baseKnowledge, message = self._finalizationInputs(finalize)
+        head = self.version()
+        if self.contents() != snapshot:
+            return False
+        if head is not None:
+            self._assertOwnRepository()
+            self._assertOnlyKnowledgeTracked()
+        expected = {key: value for key, value in marker.items() if key != "committed"}
+        if marker.get("committed") is not True:
+            return False
+        if marker.get("commit") is None:
+            if head != base or baseKnowledge is None:
+                return False
+            if base is None:
+                unchanged = snapshot == baseKnowledge
+            else:
+                unchanged = all(
+                    (result := self._git(["rev-parse", "--verify", f"{base}:{name}"], check=False)).returncode == 0
+                    and result.stdout.strip() == self._blobId(name, value)
+                    for name, value in snapshot.items()
+                )
+            actual = {"commit": None, "parent": base, "tree": self._headTree() if head else None,
+                      "files": ["tag.jsonl", "fact.jsonl", "deriv.jsonl"]}
+            return unchanged and expected == actual
+        if head is None or head == base:
+            return False
+        actual = self._findCommittedIteration(head, base, message, snapshot)
+        return actual is not None and expected == actual
+
     def _findCommittedIteration(
         self, head: str, base: str | None, message: str, snapshot: dict,
     ) -> dict | None:
@@ -621,6 +655,10 @@ class KnowledgeLibrary:
             return None
         actualMessage = self._git(["log", "-1", "--format=%B", commit], check=False)
         if actualMessage.returncode != 0 or actualMessage.stdout.rstrip("\n") != message:
+            return None
+        files = self._git(["ls-tree", "-r", "--name-only", commit], check=False)
+        if (files.returncode != 0
+                or set(files.stdout.splitlines()) != set(self._knowledgeNames)):
             return None
         if blobIds is None:
             blobIds = {name: self._blobId(name, value) for name, value in snapshot.items()}

@@ -131,7 +131,7 @@ class ExecutionEnvironment:
     def __enter__(self) -> "ExecutionEnvironment":
         if self._closed:
             raise RuntimeError("ExecutionEnvironment is closed")
-        if self._active:
+        if self._active or self._root is not None:
             raise RuntimeError("ExecutionEnvironment is already active")
         temporary = TemporaryDirectory(prefix="agent-run-")
         root = Path(temporary.name)
@@ -158,13 +158,13 @@ class ExecutionEnvironment:
     def __exit__(self, *args) -> None:
         temporary = self._root
         self._active = False
+        self._run_inputs = {}
+        if temporary is not None:
+            temporary.cleanup()
         self._root = None
         self._home = None
         self._tmp = None
         self._context = None
-        self._run_inputs = {}
-        if temporary is not None:
-            temporary.cleanup()
 
     def _setRunInputs(self, values: Mapping[str, str]) -> None:
         self._run_inputs = dict(values)
@@ -256,4 +256,6 @@ class ExecutionEnvironment:
             return
         if self._active:
             raise RuntimeError("Cannot close an active execution environment")
+        if self._root is not None:
+            self.__exit__()
         self._closed = True

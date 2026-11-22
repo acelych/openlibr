@@ -258,8 +258,8 @@ export interface AdminLibrary {
   counts: Counts | null;
   git: boolean;
   checkpointPresent: boolean;
-  writable?: boolean;
-  blockedReason?: string | null;
+  writable: boolean;
+  blockedReason: string | null;
 }
 
 export interface SettingsView {
@@ -271,6 +271,7 @@ export interface SettingsView {
   library: AdminLibrary;
   writable: boolean;
   blockedReason: string | null;
+  editableFields: string[];
 }
 
 export type AdminCheckStatus = 'ready' | 'missing' | 'unsupported' | 'unavailable';
@@ -296,6 +297,7 @@ export interface AgentModelEntry {
 
 export interface AdminModels {
   harness: string | null;
+  sourceRevision: number | null;
   available: boolean;
   stale: boolean;
   discoveredAt: string | null;

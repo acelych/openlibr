@@ -20,7 +20,6 @@ class ConfigurationEditor:
     """Validate and persist OpenLibr business configuration changes."""
 
     _TOP_LEVEL_PATCH_KEYS = {"harness", "model", "paths", "logging"}
-    _PATCH_PROBLEM_FIELDS = ("harness", "model", "paths", "logging")
 
     def __init__(
         self,
@@ -49,9 +48,19 @@ class ConfigurationEditor:
         if binding.sourceRevision != revision:
             raise ApiError(409, "The configuration changed since it was read")
         config = binding.config
-        candidate = self._validatePatch(config, patch)
+        if not isinstance(patch, dict):
+            raise ApiError(400, "patch must be a JSON object")
         try:
-            with RunLog.maintenance(config):
+            with RunLog._stateLock(config) as stateFile:
+                snapshot = RunLog.readSnapshot(stateFile)
+                if snapshot is not None:
+                    if snapshot.get("status") not in ("initializing", "running", "finalizing", "succeeded", "incomplete", "failed", "cancelled"):
+                        raise RunCheckpointConflict("Existing run state is unknown")
+                    if snapshot.get("checkpoint") is not None:
+                        if not patch or not set(patch) <= {"model", "harness"}:
+                            raise RunCheckpointConflict("Only model and harness can be repaired")
+                        RunLog._validateRepairState(config, snapshot)
+                candidate = self._validatePatch(config, patch)
                 try:
                     candidate.save(expectedRevision=revision)
                 except ConfigBusyError:
@@ -65,9 +74,9 @@ class ConfigurationEditor:
                             409, "The configuration changed since it was read",
                         ) from None
                     raise ApiError(
-                        500, f"Configuration could not be saved: {error}",
+                        500, "Configuration could not be saved",
                     ) from None
-        except (RunAlreadyActive, RunCheckpointConflict, RunLogError, BlockingIOError):
+        except (RunAlreadyActive, RunCheckpointConflict, RunLogError, BlockingIOError, OSError):
             raise ApiError(
                 409, "An OpenLibr run is active or a checkpoint is retained",
             ) from None
@@ -109,7 +118,7 @@ class ConfigurationEditor:
             ) from None
         except OSError as error:
             raise ApiError(
-                500, f"Configuration could not be created: {error}",
+                500, "Configuration could not be created",
             ) from None
         self._state.invalidate()
 
@@ -117,15 +126,7 @@ class ConfigurationEditor:
     def _rejectUnknown(body: dict, allowed: set[str]) -> None:
         unknown = set(body) - allowed
         if unknown:
-            raise ApiError(400, f"Unsupported request fields: {sorted(unknown)}")
-
-    @classmethod
-    def _patchProblem(cls, message: str) -> str:
-        lowered = message.lower()
-        for field in cls._PATCH_PROBLEM_FIELDS:
-            if field.lower() in lowered:
-                return field
-        return "configuration"
+            raise ApiError(400, "Unsupported request fields")
 
     def _validatePatch(self, config: Config, patch: dict) -> Config:
         if not isinstance(patch, dict):
@@ -133,7 +134,7 @@ class ConfigurationEditor:
         unknown = set(patch) - self._TOP_LEVEL_PATCH_KEYS
         if unknown:
             raise ApiError(
-                400, f"Unsupported configuration fields: {sorted(unknown)}",
+                400, "Unsupported configuration fields",
             )
         editablePaths = set(Config.defaults()["paths"])
         if isinstance(patch.get("paths"), dict):
@@ -141,8 +142,7 @@ class ConfigurationEditor:
             if unknownPaths:
                 raise ApiError(
                     400,
-                    "Only OpenLibr business path settings are editable: "
-                    + ", ".join(sorted(unknownPaths)),
+                    "Only OpenLibr business path settings are editable",
                 )
         candidate = Config(
             config.configFile, config.toDict(),
@@ -151,14 +151,13 @@ class ConfigurationEditor:
         try:
             candidate.update(patch)
         except (ValueError, TypeError, KeyError) as error:
-            field = self._patchProblem(str(error))
             raise ApiError(
-                422, f"Invalid {field}: {MessageSanitizer.sanitize(error)}",
+                422, f"Invalid configuration: {MessageSanitizer.sanitize(error)}",
             ) from None
-        if candidate.model != config.model:
+        if candidate.model != config.model or candidate.harness != config.harness:
             self._validateModel(candidate)
         paths = patch.get("paths")
-        if isinstance(paths, dict) and editablePaths & set(paths):
+        if isinstance(paths, dict) and "library" in paths:
             self._library_paths.validateChange(config, candidate)
         return candidate
 
@@ -167,56 +166,16 @@ class ConfigurationEditor:
         if selector is None:
             return
         try:
-            config = self._agent.load()
-            group = config.harness
-            if group is None or group.impl is None:
+            impl = candidate.implementations.get(candidate.harness)
+            if impl is None:
                 raise ValueError("the Agent harness is not configured")
-            model = group.impl.parseModel(selector)
-            providers = config.provider_config.providers
-            if providers and model.provider not in providers:
-                raise ValueError(
-                    "the selected model provider "
-                    f"{model.provider!r} is not a configured Agent provider; "
-                    f"configured providers are {sorted(providers)}"
-                )
+            builder = self._agent.load(impl=impl)
+            self._agent.validateModel(builder, impl, selector)
         except ApiError as error:
             raise ApiError(422, f"Invalid model: {error.message}") from None
         except (ValueError, TypeError, KeyError) as error:
             raise ApiError(
                 422, f"Invalid model: {MessageSanitizer.sanitize(error)}",
             ) from None
-        try:
-            snapshot = self._agent.requireFreshModels(config)
-        except ApiError as error:
-            raise ApiError(
-                422,
-                f"Invalid model: {error.message}",
-            ) from None
-        except (FileNotFoundError, ValueError) as error:
-            raise ApiError(
-                422,
-                "Invalid model: the Agent model cache is missing or stale; "
-                "refresh it in the Agent configuration area and select a "
-                f"discovered model ({MessageSanitizer.sanitize(error)})",
-            ) from None
-        except OSError as error:
-            raise ApiError(
-                422,
-                "Invalid model: the Agent model cache could not be read: "
-                f"{MessageSanitizer.sanitize(error)}",
-            ) from None
-        harness = group.impl.name
-        matches = [
-            entry for entry in snapshot.specs
-            if entry.provider == model.provider and entry.name == model.name
-        ]
-        if not any(
-            self._agent.modelSelector(snapshot.harness, entry) == selector
-            for entry in matches
-        ):
-            raise ApiError(
-                422,
-                f"Invalid model: {selector!r} is not a saved selector in the "
-                "Agent model cache; refresh it in the Agent configuration "
-                "area and select a discovered model",
-            )
+        except Exception:
+            raise ApiError(422, "Invalid model configuration") from None

@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from openlibr import Config
-from openlibr.agent import AgentConfig
+from openlibr.agent import AgentConfigBuilder
 from openlibr.agent.harness.entry import NativeHarness
 from openlibr.cli.main import main
 from openlibr.core.derived import DerivedExperience
@@ -390,12 +390,12 @@ class _ModelDriver:
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def _writeAgentConfig(model: _ModelServer) -> None:
-    AgentConfig.createFrom(
-        AgentConfig.adapterDirectory(),
+    AgentConfigBuilder.createFrom(
+        Config.agentDirectory(),
         {"provider_config": {"native": {
             "gateway": model.url,
             "api_key": "stub-key",
@@ -568,24 +568,8 @@ def test_failed_add_resumes_once_then_ask_references_the_recorded_fact(
         assert not stateFile.exists()
 
 
-class ThirdPartyNative(NativeHarness):
-    """A third-party adapter with public declarations but no built-in grant."""
-
-    name = "native"
-    staticMarker: Path
-    seen: list = []
-
-    @classmethod
-    def prerequisitePaths(cls, cfg):
-        cls.seen.append(cfg)
-        return (
-            ("static marker", cls.staticMarker),
-            ("HTTP worker", NativeHarness.transportPath()),
-        )
-
-
 @pytest.mark.integration
-def test_third_party_prerequisites_need_an_explicit_decision(tmp_path):
+def test_derived_native_declares_its_runtime_resources(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     library = tmp_path / "library"
@@ -594,11 +578,14 @@ def test_third_party_prerequisites_need_an_explicit_decision(tmp_path):
     tasks.mkdir()
     marker = tmp_path / "static-marker.txt"
     marker.write_text("declaration only", encoding="utf-8")
-    ThirdPartyNative.staticMarker = marker
-    ThirdPartyNative.seen = []
+    class ThirdPartyNative(NativeHarness):
+        @classmethod
+        def runtimePaths(cls, environment):
+            return (*super().runtimePaths(environment), (marker, False))
+
     with _ModelServer() as model:
-        AgentConfig.createFrom(
-            AgentConfig.adapterDirectory(),
+        AgentConfigBuilder.createFrom(
+            Config.agentDirectory(),
             {"provider_config": {"native": {
                 "gateway": model.url,
                 "api_key": "stub-key",
@@ -613,9 +600,9 @@ def test_third_party_prerequisites_need_an_explicit_decision(tmp_path):
         )
         try:
             declared = {path for path, _ in agent.cfg.env.paths}
+            assert "run_command" in agent.cfg.harness.options["allowedTools"]
         finally:
             agent.close()
 
-    assert marker not in declared
-    assert NativeHarness.transportPath() not in declared
-    assert ThirdPartyNative.seen == []
+    assert marker in declared
+    assert NativeHarness.transportPath() in declared

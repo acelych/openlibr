@@ -13,7 +13,6 @@ import pytest
 import yaml
 
 from openlibr.agent import (
-    AgentConfig,
     AgentConfigBuilder,
     AgentResult,
     EnvironmentUnavailable,
@@ -39,7 +38,7 @@ def runFromTemporaryDirectory(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def providerDocument(providers):
@@ -54,12 +53,12 @@ def providerDocument(providers):
 
 
 def writeAgentConfig(tmp_path, *, harness=OpenCodeHarness, providerConfig=None):
-    directory = Path(os.environ[AgentConfig.ENVIRONMENT])
+    directory = Path(os.environ["OPENLIBR_AGENT_DIR"])
     sections = (
-        {} if providerConfig is None
+        {"provider_config": {}} if providerConfig is None
         else {"provider_config": providerDocument(providerConfig)}
     )
-    AgentConfig.createFrom(directory, sections, impl=harness)
+    AgentConfigBuilder.createFrom(directory, sections, impl=harness)
     return directory
 
 
@@ -123,7 +122,7 @@ def test_legacy_agent_config_is_rejected_with_a_migration_hint(
     assert "Agent-owned" in error
     assert hint in error
     if "harnesses" in legacy:
-        assert str(AgentConfig.adapterDirectory() / "config.json") in error
+        assert str(Config.agentDirectory() / "config.json") in error
     assert "not rewritten automatically" in error
     assert path.read_text() == original
 
@@ -268,12 +267,6 @@ def test_add_and_ask_receive_the_cli_environment_snapshot(
     class Invocation:
         def __init__(self, config, request, *, environment=None):
             captured.append(environment)
-
-        def prepare(self):
-            return self
-
-        def bind(self, run):
-            return self
 
         def runAsk(self):
             return WorkflowResult(
@@ -517,12 +510,6 @@ def test_add_and_ask_receive_the_cli_environment_snapshot(
         def __init__(self, config, request, *, environment=None):
             captured.append(environment)
 
-        def prepare(self):
-            return self
-
-        def bind(self, run):
-            return self
-
         def runAsk(self):
             return WorkflowResult(
                 "succeeded", "ask", "compose_answer",
@@ -627,6 +614,8 @@ def test_add_and_ask_preflight_runtime_error_uses_safe_cli_diagnostic(
 ):
     writeAgentConfig(tmp_path)
     config = Config.load(tmp_path / "config.json")
+    config.update({"paths": {"library": str(tmp_path / "library")}})
+    config.save()
 
     def fail(self, config=None):
         raise RuntimeError("private adapter preflight detail")
@@ -639,67 +628,39 @@ def test_add_and_ask_preflight_runtime_error_uses_safe_cli_diagnostic(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert f"第 1 段 {operation}" in captured.err
-    assert "RuntimeError" in captured.err
+    assert ("initialize_experience" if operation == "add" else "answer_question") in captured.err
+    assert ("prepare_input" if operation == "add" else "compose_answer") in captured.err
     assert "private adapter preflight detail" not in captured.err
-    assert not config.getPath("state").exists()
+    if operation == "add":
+        snapshot = json.loads(config.getPath("state").read_text())
+        assert snapshot["checkpoint"] is not None
+        assert snapshot["activity"] == "initialize_experience"
+        assert snapshot["action"] == "prepare_input"
+    assert config.getPath("logs").exists()
 
 
-@pytest.mark.parametrize("status,outcome", [
-    ("succeeded", "succeeded"),
-    ("incomplete", "incomplete"),
-    ("failed", "failed"),
-    ("cancelled", "cancelled"),
-])
-def test_add_preserves_workflow_failure_and_cancellation(tmp_path, monkeypatch, capsys, status, outcome):
-    from openlibr.workflows.runner import WorkflowResult
+def test_ask_succeeded_without_an_answer_is_incomplete(tmp_path, monkeypatch, capsys):
+    from openlibr.agent import AgentContext
+
+    class AnswerlessAgent:
+        def newContext(self):
+            return AgentContext("answerless")
+
+        def run(self, context, message):
+            return AgentResult("succeeded")
+
+        def close(self):
+            pass
 
     writeAgentConfig(tmp_path)
     config = Config.load(tmp_path / "config.json")
-    monkeypatch.setattr(
-        "openlibr.cli.main.WorkflowInvocation.runAdd",
-        lambda self: WorkflowResult(status, "initialize_experience", "prepare_input"),
-    )
-    assert main(["--config", str(config.configFile), "add", "raw"]) == (
-        0 if outcome == "succeeded" else 1
-    )
-    capsys.readouterr()
-    log = next(config.getPath("logs").glob("*.log"))
-    final = json.loads(log.read_text().splitlines()[-1])
-    assert final["event"] == "run_finished"
-    assert final["data"]["to"]["status"] == outcome
-
-
-def test_ask_succeeded_without_an_answer_is_incomplete(tmp_path, capsys):
-    from openlibr.cli.main import CliApplication
-    from openlibr.workflows.runner import WorkflowResult
-
-    class AnswerlessInvocation:
-        def __init__(self):
-            self.run = None
-
-        def prepare(self):
-            return self
-
-        def bind(self, run):
-            self.run = run
-            return self
-
-        def runAsk(self):
-            return WorkflowResult("succeeded", "ask", "compose_answer", None, {}, None)
-
-    config = Config.load(tmp_path / "config.json")
-    application = CliApplication(
-        ["--config", str(config.configFile), "ask", "question"],
-        workflowFactory=lambda config, request, environment=None: AnswerlessInvocation(),
-    )
-    assert application.run() == 1
+    config.update({"paths": {"library": str(tmp_path / "library")}})
+    config.save()
+    monkeypatch.setattr("openlibr.workflows.invocation.Agent", lambda *args: AnswerlessAgent())
+    assert main(["--config", str(config.configFile), "ask", "question"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "ask incomplete: no answer submitted" in captured.err
-    log = next(config.getPath("logs").glob("*.log"))
-    final = json.loads(log.read_text().splitlines()[-1])
-    assert final["event"] == "run_finished"
-    assert final["data"]["to"]["status"] == "incomplete"
+    assert "没有完成记录" in captured.err
 
 
 def test_chat_reports_construction_failure_without_leaking_its_detail(

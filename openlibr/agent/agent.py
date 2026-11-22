@@ -88,6 +88,7 @@ class Agent:
         self._run_lock = Lock()
         self._context_save_lock = Lock()
         self._closed = False
+        self._closing = False
         self._harness = None
         try:
             self._harness = self._openHarness()
@@ -140,7 +141,7 @@ class Agent:
 
     def _releaseConfiguration(self) -> None:
         """Release config-owned resources; the Agent is their sole owner."""
-        self._cfg._releaseResources()
+        self._cfg.env._releaseResources()
 
     @property
     def cfg(self) -> AgentConfig:
@@ -177,7 +178,6 @@ class Agent:
             self._run_lock.release()
 
     def _saveContextLocked(self, context: AgentContext, identifier: str) -> None:
-        self._cfg.ensureDirectory()
         directory = self._contextDirectory()
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
@@ -202,7 +202,13 @@ class Agent:
         context.setRevision(newRevision)
 
     def listContexts(self) -> list[str]:
-        return list(self._cfg.contexts())
+        directory = self._contextDirectory()
+        if not directory.exists():
+            return []
+        return sorted(
+            entry.stem for entry in directory.iterdir()
+            if entry.is_file() and not entry.is_symlink() and entry.suffix == ".json"
+        )
 
     def copyWorkspace(self, destination: str | Path) -> Path | None:
         """Export the Agent-owned temporary workspace to ``destination``."""
@@ -213,7 +219,7 @@ class Agent:
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Cannot copy the workspace while the agent is running")
         try:
-            if self._closed:
+            if self._closed or self._closing:
                 raise RuntimeError("Cannot copy the workspace of a closed agent")
             env = self._cfg.env
             if env.requested_workspace is not None:
@@ -273,7 +279,7 @@ class Agent:
             raise RuntimeError("Agent does not support overlapping runs")
         contextAcquired = False
         try:
-            if self._closed:
+            if self._closed or self._closing:
                 raise RuntimeError("Cannot run a closed agent")
             variables = context.environment()
             cancellation = context.cancellation()
@@ -340,7 +346,7 @@ class Agent:
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Cannot count tokens while the agent is running")
         try:
-            if self._closed:
+            if self._closed or self._closing:
                 raise RuntimeError("Cannot count tokens for a closed agent")
             return self._harness.tokenUsage(context, unit)
         finally:
@@ -356,11 +362,12 @@ class Agent:
         try:
             if self._closed:
                 return
+            self._closing = True
+            if self._harness is not None:
+                self._releaseHarness()
+                self._harness = None
+            self._releaseConfiguration()
             self._closed = True
-            try:
-                self._harness.close()
-            finally:
-                self._releaseConfiguration()
         finally:
             self._run_lock.release()
 

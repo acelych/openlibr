@@ -112,6 +112,7 @@ class StateFacts:
     checkpointPresent: bool
     problem: str | None
     lockHeld: bool | None
+    repairable: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.checkpointPresent, bool):
@@ -134,13 +135,16 @@ class RunStateFacts:
         statePath = binding.statePath
         snapshot = None
         problem = None
-        if statePath.exists():
-            try:
-                snapshot = RunLog.readSnapshot(statePath)
-            except RunCheckpointConflict:
-                problem = "The run state checkpoint is invalid"
-            except (OSError, ValueError, TypeError):
-                problem = "The run state file could not be read"
+        try:
+            snapshot = RunLog.readSnapshot(statePath)
+            if snapshot is not None and snapshot.get("status") not in (
+                "initializing", "running", "finalizing", "succeeded", "incomplete", "failed", "cancelled",
+            ):
+                problem = "The run state is unknown"
+        except RunCheckpointConflict:
+            problem = "The run state checkpoint is invalid"
+        except (OSError, ValueError, TypeError):
+            problem = "The run state file could not be read"
         lockHeld = None
         try:
             liveness = self._probe.observeOwner(statePath, snapshot, binding)
@@ -148,7 +152,14 @@ class RunStateFacts:
         except Exception:  # observation must not make settings unusable
             lockHeld = None
         checkpoint = snapshot.get("checkpoint") if isinstance(snapshot, dict) else None
-        return StateFacts(checkpoint is not None, problem, lockHeld)
+        repairable = False
+        if checkpoint is not None and problem is None and lockHeld is False:
+            try:
+                RunLog._validateRepairState(binding.config, snapshot)
+                repairable = True
+            except RunCheckpointConflict:
+                problem = "The run state checkpoint is invalid or belongs to another library"
+        return StateFacts(checkpoint is not None, problem, lockHeld, repairable)
 
 
 class SettingsProjector:
@@ -170,17 +181,25 @@ class SettingsProjector:
         values, redactedFields = Redaction.apply(config.toDict())
         library, libraryProblem = self._library.view(binding, config)
         blocked: list[str] = []
+        checkpointPresent = False
+        repairable = False
         if binding.config is not None:
             facts = self._run_state.observe(binding)
+            checkpointPresent = facts.checkpointPresent
+            repairable = facts.repairable
             library["checkpointPresent"] = facts.checkpointPresent
             if facts.problem is not None:
                 blocked.append(facts.problem)
-            if facts.checkpointPresent:
+            if facts.checkpointPresent and not facts.repairable and facts.problem is None:
                 blocked.append("An unfinished run checkpoint is retained")
-            if facts.lockHeld:
+            if facts.lockHeld is True:
                 blocked.append("An OpenLibr run currently holds the state lock")
+            elif facts.lockHeld is None:
+                blocked.append("The run state lock cannot be observed")
         writable = self._writable(binding, config, blocked)
         libraryBlocked = [*blocked]
+        if checkpointPresent and not any("checkpoint" in item.lower() for item in libraryBlocked):
+            libraryBlocked.append("An unfinished run checkpoint is retained")
         if binding.missing:
             libraryBlocked.append("The configuration does not exist")
         elif not binding.available:
@@ -200,6 +219,7 @@ class SettingsProjector:
             "library": library,
             "writable": writable,
             "blockedReason": "; ".join(blocked) if blocked else None,
+            "editableFields": (["harness", "model"] if repairable else ["harness", "model", "paths", "logging"]) if writable else [],
         }
 
     def _writable(

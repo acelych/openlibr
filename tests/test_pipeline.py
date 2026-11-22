@@ -8,14 +8,13 @@ import pytest
 from openlibr import Config
 from openlibr.agent import (
     Agent,
-    AgentConfig,
-    EnvConfig,
+    AgentConfigBuilder,
+    ModelConfig,
     Harness,
     ModelSpec,
 )
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.pipeline import (
-    assembleHarnessConfig,
     createAgent,
     listHarnessModels,
 )
@@ -26,11 +25,11 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def agentDirectory() -> Path:
-    return Path(os.environ[AgentConfig.ENVIRONMENT])
+    return Path(os.environ["OPENLIBR_AGENT_DIR"])
 
 
 def providerEntry(name="vendor", model="model"):
@@ -48,7 +47,8 @@ def writeAgentConfig(*, providers=None):
             if providers is None else providers
         ),
     }
-    AgentConfig.createFrom(agentDirectory(), sections, impl=OpenCodeHarness)
+    published = AgentConfigBuilder.createFrom(agentDirectory(), sections, impl=OpenCodeHarness)
+    assert published.revision == 0
     return agentDirectory()
 
 
@@ -111,8 +111,6 @@ def test_missing_agent_configuration_fails_closed(tmp_path):
     config = hostConfig(tmp_path)
     with pytest.raises(FileNotFoundError, match="Agent configuration not found"):
         createAgent(config)
-    with pytest.raises(FileNotFoundError, match="Agent configuration not found"):
-        assembleHarnessConfig(config)
 
 
 def test_openlibr_model_must_be_in_the_discovery_catalog(tmp_path, monkeypatch):
@@ -154,17 +152,6 @@ def test_workspace_priority_project_override_and_config(tmp_path, monkeypatch):
     agent.close()
 
 
-def test_assemble_harness_config_returns_the_selected_harness(tmp_path):
-    writeAgentConfig()
-    config = hostConfig(tmp_path)
-
-    assert config.harness == "opencode"
-    group = assembleHarnessConfig(config)
-
-    assert group.impl is OpenCodeHarness
-    assert group.impl.name == "opencode"
-
-
 def test_list_harness_models_refreshes_the_cache(tmp_path, monkeypatch):
     writeAgentConfig()
     monkeypatch.setattr(
@@ -175,7 +162,7 @@ def test_list_harness_models_refreshes_the_cache(tmp_path, monkeypatch):
     models = listHarnessModels(hostConfig(tmp_path))
 
     assert models == [ModelSpec("vendor", "model")]
-    cached = AgentConfig.open(impl=OpenCodeHarness).loadModels()
+    cached = ModelConfig.load(agentDirectory() / "models.json")
     assert cached.harness == "opencode"
     assert cached.stale is False
 
@@ -188,7 +175,7 @@ def test_native_provider_configuration_is_validated(tmp_path):
         createAgent(config)
 
 
-def test_list_harness_models_uses_the_complete_explicit_environment(
+def test_list_harness_models_uses_the_management_environment(
     tmp_path, monkeypatch,
 ):
     writeAgentConfig()
@@ -199,16 +186,13 @@ def test_list_harness_models_uses_the_complete_explicit_environment(
         return [ModelSpec("vendor", "model")]
 
     monkeypatch.setattr(OpenCodeHarness, "listModels", capture)
-    models = listHarnessModels(
-        hostConfig(tmp_path, "vendor/model"),
-        environment=EnvConfig(env_vals={"TOKEN": "value"}),
-    )
+    models = listHarnessModels(hostConfig(tmp_path, "vendor/model"))
     assert models == [ModelSpec("vendor", "model")]
-    assert seen == [{"TOKEN": "value"}]
+    assert seen == [{}]
 
 
 def test_create_agent_applies_environment_and_validates_product_options(tmp_path, monkeypatch):
-    AgentConfig.createFrom(
+    AgentConfigBuilder.createFrom(
         agentDirectory(),
         {"provider_config": {"native": providerEntry("native")}},
         impl=NativeHarness,
@@ -234,7 +218,7 @@ def test_standalone_native_agent_keeps_tool_authorization_empty(
         NativeHarness, "listModels",
         lambda self: [ModelSpec("native", "model")],
     )
-    AgentConfig.createFrom(
+    AgentConfigBuilder.createFrom(
         agentDirectory(),
         {"provider_config": {"native": providerEntry("native")}},
         impl=NativeHarness,
@@ -273,8 +257,8 @@ def test_create_agent_keeps_the_fixed_adapter_home(tmp_path, monkeypatch):
         lambda self: [ModelSpec("vendor", "model")],
     )
     directory = tmp_path / "custom-agent"
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(directory))
-    AgentConfig.createFrom(
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(directory))
+    AgentConfigBuilder.createFrom(
         agentDirectory(), {"provider_config": {"vendor": providerEntry("vendor")}},
         impl=OpenCodeHarness,
     )
@@ -302,8 +286,8 @@ class CustomOnlyHarness(Harness):
 
 def test_create_agent_defaults_to_the_config_implementation_mapping(tmp_path):
     directory = agentDirectory()
-    AgentConfig.createFrom(
-        agentDirectory(), {}, impl=CustomOnlyHarness,
+    AgentConfigBuilder.createFrom(
+        agentDirectory(), {"provider_config": {}}, impl=CustomOnlyHarness,
     )
     (tmp_path / "work").mkdir()
     config = Config.load(

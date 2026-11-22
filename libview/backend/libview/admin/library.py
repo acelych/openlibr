@@ -194,15 +194,15 @@ class LibraryLifecycle:
                 409, "The configuration is being changed by another writer",
             ) from None
         except LibraryBusyError as error:
-            raise ApiError(409, str(error)) from None
+            raise ApiError(409, "The library is being used by another operation") from None
         except LibraryManagementError as error:
-            raise ApiError(409, f"Library operation refused: {error}") from None
+            raise ApiError(409, "Library operation refused") from None
         except LibraryGitError as error:
-            raise ApiError(500, f"Library operation failed: {error}") from None
+            raise ApiError(500, "Library operation failed") from None
         except ValueError as error:
-            raise ApiError(409, f"Library operation refused: {error}") from None
+            raise ApiError(409, "Library operation refused") from None
         except OSError as error:
-            raise ApiError(500, f"Library operation failed: {error}") from None
+            raise ApiError(500, "Library operation failed; inspect the library state") from None
         self._state.invalidate()
         return dict(result) if isinstance(result, dict) else {}
 
@@ -210,7 +210,7 @@ class LibraryLifecycle:
     def _rejectUnknown(body: dict, allowed: set[str]) -> None:
         unknown = set(body) - allowed
         if unknown:
-            raise ApiError(400, f"Unsupported request fields: {sorted(unknown)}")
+            raise ApiError(400, "Unsupported request fields")
 
     def _revisionUnderLock(self, location: Path, revision: object) -> Config:
         if not isinstance(revision, str) or not revision:

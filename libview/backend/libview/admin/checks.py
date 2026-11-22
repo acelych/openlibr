@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import sys
 from typing import TYPE_CHECKING
-
-from openlibr.agent import AgentConfig
+from openlibr.agent import ModelConfig
 
 from ..monitor import ApiError
 from .binding import ConfigurationState
@@ -71,15 +70,17 @@ class AgentChecksService:
 
     def view(self) -> dict:
         checks: list[Check] = []
-        agentConfig = None
+        builder = None
+        impl = None
         try:
-            agentConfig = self._agent.load(validate=False)
+            business = self._agent._business()
+            impl = self._agent._implementation(business)
+            builder = self._agent.load(impl=impl)
         except ApiError as error:
             if error.status_code == 404:
                 checks.append(Check(
                     "agent", "missing",
-                    f"Agent configuration is missing: "
-                    f"{self._agent.configFile}",
+                    "Agent configuration is missing",
                 ))
             else:
                 checks.append(Check(
@@ -88,73 +89,66 @@ class AgentChecksService:
                     f"{MessageSanitizer.sanitize(error)}",
                 ))
         else:
-            validated, agentChecks = self._agentChecks(agentConfig)
-            checks.extend(agentChecks)
-            agentConfig = validated
-        checks.append(self._modelCacheCheck(agentConfig))
+            checks.extend(self._agentChecks(builder, impl))
+        checks.append(self._modelCacheCheck(builder, impl))
         return {"checks": [check.asDict() for check in checks]}
 
     def _agentChecks(
-        self, config: AgentConfig,
-    ) -> tuple[AgentConfig | None, list[Check]]:
-        group = config.harness
-        if group is None or group.impl is None:
-            return None, [Check(
+        self, builder, impl,
+    ) -> list[Check]:
+        if impl is None:
+            return [Check(
                 "agent.harness", "missing",
                 "The Agent configuration does not select a harness",
             )]
-        name = group.impl.name
+        name = impl.name
         label = f"agent.{name}"
         try:
-            config = self._agent.withEnvironment(config)
+            config = builder.build()
         except Exception as error:
-            return None, [Check(
+            return [Check(
                 label, "unavailable",
                 f"Invalid Agent settings: {MessageSanitizer.sanitize(error)}",
             )]
         checks: list[Check] = []
         try:
-            prerequisites = group.impl.prerequisitePaths(config)
+            prerequisites = impl.prerequisitePaths(config)
         except Exception as error:
             checks.append(Check(
                 label, "unavailable", MessageSanitizer.sanitize(error),
             ))
-            return config, checks
+            return checks
         for resource, path in prerequisites:
             if not path.is_file():
                 checks.append(Check(
                     label, "unavailable",
-                    f"The {resource} resource is missing",
+                    "A required Agent resource is missing",
                 ))
-                return config, checks
+                return checks
         checks.append(Check(
             label, "ready",
             f"{name} settings and installed resources are valid; "
             "no model request was made",
         ))
-        return config, checks
+        return checks
 
-    def _modelCacheCheck(self, config: AgentConfig | None) -> Check:
+    def _modelCacheCheck(self, builder, impl) -> Check:
         try:
-            snapshot = self._agent.cachedModels()
+            if ModelConfig.load(self._agent.modelsFile) is None:
+                return Check("agent.models", "missing", "The Agent model cache has not been discovered yet")
+            view = self._agent._modelsView(builder, impl)
         except Exception as error:
             return Check(
                 "agent.models", "unavailable",
                 "The Agent model cache is invalid: "
                 f"{MessageSanitizer.sanitize(error)}",
             )
-        if snapshot is None:
+        if not view["available"]:
             return Check(
-                "agent.models", "missing",
-                "The Agent model cache has not been discovered yet",
+                "agent.models", "unavailable", view["reason"],
             )
-        problem = self._agent.modelCacheProblem(
-            snapshot, config, requireSelectedModel=True,
-        )
-        if problem is not None:
-            return Check("agent.models", "unavailable", problem)
         return Check(
             "agent.models", "ready",
-            f"{len(snapshot.specs)} cached model(s), discovered "
-            f"{snapshot.discoveredAt}",
+            f"{len(view['entries'])} historical model(s), discovered "
+            f"{view['discoveredAt']}; actual runtime environment not verified",
         )

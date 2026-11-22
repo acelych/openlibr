@@ -9,7 +9,6 @@ import stat
 import pytest
 
 from openlibr import Config
-from openlibr.agent import AgentConfig
 
 
 pytestmark = pytest.mark.unit
@@ -62,7 +61,7 @@ def test_agent_migration_hint_uses_the_agent_directory(
     monkeypatch, tmp_path,
 ):
     agentRoot = tmp_path / "custom-agent"
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(agentRoot))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(agentRoot))
     path = tmp_path / "config.json"
     path.write_text(json.dumps({
         "paths": {"library": "library"},

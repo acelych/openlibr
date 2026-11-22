@@ -574,54 +574,21 @@ class CliApplication:
         request = mergeRequest(args.merge) if operation == "merge" else addRequest(args.text, args.materials)
         invocation = self.workflow_factory(
             config, request, environment=self.environment,
-        ).prepare()
-        failure: _CliError | None = None
-        with RunLog.open(
-            config, operation, checkpointKey=invocation.requestKey,
-        ) as run:
-            result = invocation.bind(run).runAdd()
-            outcome = self._workflowOutcome(result.status)
-            run.finish(
-                outcome,
-                reason=None if outcome == "succeeded" else {"code": f"workflow_{outcome}"},
-            )
-            if outcome != "succeeded":
-                failure = _CliError(
-                    result.reason or f"workflow {outcome}", command=operation,
-                )
-            else:
-                return result
-        assert failure is not None
-        raise failure
+        )
+        result = invocation.runAdd()
+        if result.status != "succeeded":
+            raise _CliError(result.reason or f"workflow {result.status}", command=operation)
+        return result
 
     def _ask(self, args: Namespace, config: Config) -> WorkflowResult:
         request = askRequest(args.question, args.materials)
         invocation = self.workflow_factory(
             config, request, environment=self.environment,
-        ).prepare()
-        failure: _CliError | None = None
-        with RunLog.open(config, "ask") as run:
-            result = invocation.bind(run).runAsk()
-            if result.status == "succeeded" and result.answer is not None:
-                run.finish("succeeded")
-                return result
-            outcome = (
-                "incomplete"
-                if result.status == "succeeded"
-                else self._workflowOutcome(result.status)
-            )
-            run.finish(outcome, reason={"code": f"workflow_{outcome}"})
-            failure = _CliError(
-                result.reason or f"ask {outcome}: no answer submitted", command="ask",
-            )
-        assert failure is not None
-        raise failure
-
-    @staticmethod
-    def _workflowOutcome(status: str) -> str:
-        if status in {"succeeded", "incomplete", "failed", "cancelled"}:
-            return status
-        return "failed" if status == "unsupported" else "incomplete"
+        )
+        result = invocation.runAsk()
+        if result.status != "succeeded":
+            raise _CliError(result.reason or f"ask {result.status}", command="ask")
+        return result
 
     def _chat(self, args: Namespace, config: Config, run: RunLog) -> AgentResult | _CliError:
         return ChatInvocation(

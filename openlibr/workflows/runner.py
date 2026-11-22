@@ -63,6 +63,10 @@ class WorkflowResult:
     @staticmethod
     def constructionReason(error: BaseException) -> str:
         """Explain a construction failure with the same safe recognizer."""
+        if isinstance(error, FileNotFoundError) and str(error).startswith(
+            "Agent configuration not found: "
+        ):
+            return "Agent 初始化失败：Agent configuration not found；请检查 Agent 配置"
         reason = WorkflowResult._safeReason(str(error))
         return "Agent 初始化失败：" + (
             reason if reason is not None
@@ -279,7 +283,7 @@ class WorkflowRunner:
             )
             self._publishConstructionFailure(run, failure, "EnvironmentUnavailable")
             return None, failure
-        except RuntimeError as error:
+        except (RuntimeError, ValueError, OSError, ImportError) as error:
             failure = WorkflowResult(
                 "failed", self.controller.activity, self.controller.action,
                 self.controller.answer, self.controller.counts(),

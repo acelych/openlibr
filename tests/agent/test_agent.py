@@ -104,7 +104,8 @@ class CloseFailHarness(NoStageHarness):
     def close(self) -> None:
         CloseFailHarness.closes.append(self.name)
         super().close()
-        raise RuntimeError("close failed")
+        if len(CloseFailHarness.closes) == 1:
+            raise RuntimeError("close failed")
 
 
 def makeConfig(tmp_path: Path) -> AgentConfigBuilder:
@@ -127,7 +128,7 @@ def userTexts(context: AgentContext) -> list[str]:
 
 @pytest.fixture(autouse=True)
 def adapterHome(tmp_path, monkeypatch):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "adapter"))
+    monkeypatch.setenv("HOME", str(tmp_path))
 
 
 @pytest.fixture(autouse=True)
@@ -164,7 +165,6 @@ def test_agent_construction_and_minimal_result(tmp_path):
     agent = Agent(config)
     try:
         assert agent.cfg.harness.impl is EchoHarness
-        assert agent.cfg.revision == 0
         result = agent.run(agent.newContext(), "hello")
 
         assert isinstance(result, AgentResult)
@@ -282,7 +282,8 @@ def test_agent_run_uses_the_atomic_harness_entry(tmp_path):
         result = agent.run(context, "hello")
 
         assert result.text == "hello"
-        assert harness.context is context
+        with pytest.raises(RuntimeError, match="only available during execution"):
+            _ = harness.context
         assert context.environment() == {}
         assert context.cancellation() is None
         assert context.observer() is None
@@ -311,7 +312,7 @@ def test_new_context_save_load_and_list(tmp_path):
         assert loaded.revision == 1
         assert not hasattr(loaded, "base")
 
-        stored = agent.cfg.adapter_home / "contexts" / f"{context.id}.json"
+        stored = agent.cfg.contextDirectory() / f"{context.id}.json"
         assert stored.is_file()
         assert stored.stat().st_mode & 0o777 == 0o600
         assert stored.parent.stat().st_mode & 0o777 == 0o700
@@ -424,16 +425,16 @@ def test_config_to_builder_keeps_the_construction_time_model(tmp_path):
         oldCfg = agent.cfg
         context = agent.newContext()
         assert oldCfg.model() == listed
-        oldCfg.saveTo(expectedRevision=None)
+        oldCfg.toBuilder().saveTo(expectedRevision=None)
         stored = json.loads(
-            (tmp_path / "adapter" / "config.json").read_text(encoding="utf-8")
+            (tmp_path / ".agents" / "adapter" / "config.json").read_text(encoding="utf-8")
         )
         assert "model" not in stored
+        assert stored["revision"] == 0
 
         other = Agent(oldCfg.toBuilder())
 
         assert other.cfg is not oldCfg
-        assert other.cfg.revision == 0
         assert other.cfg.harness.impl is EchoHarness
         assert other.model() == listed
         assert agent.cfg.harness.impl is oldCfg.harness.impl
@@ -462,7 +463,6 @@ def test_agent_construction_validates_the_configured_model(tmp_path):
     try:
         assert agent.model() == listed
         assert agent.cfg.model() == listed
-        assert agent.cfg.revision == 0
         assert agent.cfg.harness.impl is EchoHarness
     finally:
         agent.close()
@@ -521,7 +521,7 @@ def test_harness_construction_failure_releases_the_owned_workspace(
     assert not workspace.exists()
 
 
-def test_close_failure_releases_resources_and_repeat_close_is_idempotent(
+def test_close_failure_preserves_resources_until_retry(
     tmp_path, monkeypatch,
 ):
     monkeypatch.setattr(Agent, "__del__", lambda self: None)
@@ -535,9 +535,13 @@ def test_close_failure_releases_resources_and_repeat_close_is_idempotent(
     with pytest.raises(RuntimeError, match="close failed"):
         agent.close()
 
+    assert workspace.exists()
+    with pytest.raises(RuntimeError, match="closed"):
+        agent.run(agent.newContext(), "blocked")
+    agent.close()
     assert not workspace.exists()
     agent.close()
-    assert CloseFailHarness.closes == ["close-fail"]
+    assert CloseFailHarness.closes == ["close-fail", "close-fail"]
 
 
 def test_run_validation_failure_raises_before_appending_the_turn(tmp_path):
@@ -735,7 +739,7 @@ def test_load_context_rejects_mismatched_id(tmp_path):
         context.appendUser("hello")
         agent.saveContext(context)
 
-        stored = agent.cfg.adapter_home / "contexts" / f"{context.id}.json"
+        stored = agent.cfg.contextDirectory() / f"{context.id}.json"
         stored.rename(stored.with_name("other.json"))
 
         with pytest.raises(ValueError, match="id"):
@@ -907,7 +911,7 @@ def test_run_does_not_autosave_the_context(tmp_path):
         assert result.status == "succeeded"
         assert agent.listContexts() == []
         assert not (
-            agent.cfg.adapter_home / "contexts" / f"{context.id}.json"
+            agent.cfg.contextDirectory() / f"{context.id}.json"
         ).exists()
     finally:
         agent.close()
@@ -1091,7 +1095,7 @@ def test_multiple_contexts_stay_isolated_and_persist_independently(tmp_path):
         agent.saveContext(gamma)
         assert sorted(agent.listContexts()) == sorted([alpha.id, gamma.id])
         assert not (
-            agent.cfg.adapter_home / "contexts" / f"{beta.id}.json"
+            agent.cfg.contextDirectory() / f"{beta.id}.json"
         ).exists()
 
         loaded = agent.loadContext(alpha.id)

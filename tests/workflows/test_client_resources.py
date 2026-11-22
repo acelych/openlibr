@@ -11,9 +11,10 @@ import pytest
 
 from openlibr import Config
 from openlibr import pipeline
-from openlibr.agent import AgentConfig, Harness
+from openlibr.agent import AgentConfigBuilder, Harness
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.workflows.client import ClientResources
+from openlibr.workflows.invocation import WorkflowInvocation
 from openlibr.pipeline import (
     createWorkflowAgent, validateWorkflowResources,
 )
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def test_client_resources_declare_interpreter_loader_libraries_and_packages():
@@ -96,6 +97,10 @@ def test_workflow_preflight_validates_real_paths_and_workspace(tmp_path):
         name = "vendor"
 
         @classmethod
+        def commandOptions(cls):
+            return {}
+
+        @classmethod
         def _validateFixedConfig(cls, cfg):
             seen.append({
                 "mode": cfg.env.mode,
@@ -117,8 +122,8 @@ def test_workflow_preflight_validates_real_paths_and_workspace(tmp_path):
             self.complete("ok")
 
     implementations = {"vendor": _VendorHarness}
-    AgentConfig.createFrom(
-        AgentConfig.adapterDirectory(), {}, impl=_VendorHarness,
+    AgentConfigBuilder.createFrom(
+        Config.agentDirectory(), {"provider_config": {}}, impl=_VendorHarness,
     )
     config = Config.load(
         tmp_path / "config.json", implementations=implementations,
@@ -134,13 +139,15 @@ def test_workflow_preflight_validates_real_paths_and_workspace(tmp_path):
         config, (material,), library,
         workspace=workspace,
         implementations=implementations,
-        environment={"TOKEN": "value"},
+        environment={"TOKEN": "value", "OPENLIBR_AGENT_DIR": os.environ["OPENLIBR_AGENT_DIR"]},
     )
 
     assert len(seen) == 1
     validated = seen[0]
     assert validated["mode"] == "sandbox"
-    assert validated["environment"] == {"TOKEN": "value"}
+    assert validated["environment"] == {
+        "TOKEN": "value", "OPENLIBR_AGENT_DIR": os.environ["OPENLIBR_AGENT_DIR"],
+    }
     assert validated["workspace"] == workspace
     declared = dict(validated["paths"])
     assert declared[material] is False
@@ -156,15 +163,33 @@ def test_workflow_preflight_requires_the_agent_configuration(tmp_path):
         validateWorkflowResources(config, (), library)
 
 
+def test_workflow_rejects_a_harness_without_a_command_tool(tmp_path):
+    class NoCommandHarness(Harness):
+        name = "no-command"
+
+        def listModels(self):
+            return []
+
+        def execute(self):
+            self.complete("ok")
+
+    config = Config.load(
+        tmp_path / "config.json", implementations={"no-command": NoCommandHarness},
+    )
+    builder = AgentConfigBuilder().harness(NoCommandHarness)
+    with pytest.raises(ValueError, match="does not support the required command tool"):
+        WorkflowInvocation._seedFor(config, builder, {})
+
+
 def test_workflow_preflight_rejects_an_invalid_agent_document(tmp_path):
-    directory = Path(os.environ[AgentConfig.ENVIRONMENT])
+    directory = Path(os.environ["OPENLIBR_AGENT_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "config.json").write_text("{broken", encoding="utf-8")
     library = tmp_path / "library"
     library.mkdir()
     config = Config.load(tmp_path / "config.json")
 
-    with pytest.raises(ValueError, match="not valid JSON"):
+    with pytest.raises(ValueError, match="Agent configuration is invalid"):
         validateWorkflowResources(config, (), library)
 
 
@@ -341,13 +366,16 @@ def test_opencode_path_fake_cli_is_usable_inside_the_sandbox(tmp_path):
     library.mkdir()
     work = tmp_path / "work"
     work.mkdir()
-    AgentConfig.createFrom(
-        AgentConfig.adapterDirectory(), {}, impl=OpenCodeHarness,
+    AgentConfigBuilder.createFrom(
+        Config.agentDirectory(), {"provider_config": {}}, impl=OpenCodeHarness,
     )
     config = Config.load(tmp_path / "config.json")
     config.update({"model": "fake/model"})
     agent = createWorkflowAgent(
-        config, work, libraryRoot=library, environment={"PATH": str(executable.parent)},
+        config, work, libraryRoot=library, environment={
+            "PATH": str(executable.parent),
+            "OPENLIBR_AGENT_DIR": os.environ["OPENLIBR_AGENT_DIR"],
+        },
     )
     try:
         assert (executable, False) in agent.cfg.env.paths

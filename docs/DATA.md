@@ -106,6 +106,7 @@ classDiagram
         +readVersion(commit) KnowledgeGraph
         +history(target, limit, startCommit, visible = null) List~dict~
         +resolveCommit(hash) String
+        +verifyCommittedIteration(finalize, marker) bool
     }
     class GraphExperienceBuilder {
         -targetGraph : KnowledgeGraph
@@ -465,6 +466,7 @@ KnowledgeLibrary 的公开操作：
 | `version() -> Optional[str]` | 返回库自身 Git 的 HEAD，未出生时返回 None |
 | `assertIterationStart() -> void` | 新一轮更新开始前拒绝无 checkpoint 授权的未提交知识变化、外来暂存文件、非本库仓库根和其他受跟踪文件 |
 | `finalizeIteration(finalize: dict) -> dict` | 核对最终快照、基线、可选预留数组和仓库根后提交一次；只跟踪三份 JSONL。无变化不提交；已有匹配提交时在有限祖先中验证而不重建；HEAD 外移且无匹配时拒绝 |
+| `verifyCommittedIteration(finalize: dict, marker: dict) -> bool` | 只读核验已登记的提交或无变化凭据；检查 HEAD、有限祖先、提交元数据和 clean 后快照，不修改 Git 索引或创建提交 |
 
 三份 JSONL 的逐行解析、记录结构校验、资源 id 提取和图构建只有 `KnowledgeLibrary` 一个所有者；`reload`、历史读取、`parseContents`、`resourceIds` 共用同一严格解析规则，不静默跳过非法记录。controller 的 scope 校验使用 `parseContents` 返回图的公开查询方法，恢复、journal／base 快照预留把原始文本交给 `parseContents`／`resourceIds`；不保留私有 `_parseKnowledge` 或跳过非法行的平行实现。当前实现已删除 controller 的私有解析，统一使用这些公开接口。
 

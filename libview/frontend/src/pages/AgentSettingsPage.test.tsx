@@ -56,6 +56,7 @@ const agentChecks: AdminChecks = {
 
 const models: AdminModels = {
   harness: 'opencode',
+  sourceRevision: 1,
   available: true,
   stale: false,
   discoveredAt: '2026-01-01T00:00:00Z',
@@ -86,7 +87,7 @@ function makeView(overrides: Partial<AgentSettingsView> = {}): AgentSettingsView
     configPath: '/home/user/.agents/adapter/config.json',
     contextsPath: '/home/user/.agents/adapter/contexts',
     exists: true,
-    revision: 'agent-rev-1',
+    revision: '1',
     writable: true,
     blockedReason: null,
     values: makeValues(),
@@ -160,6 +161,7 @@ describe('Agent configuration page', () => {
         harness: null,
         models: {
           harness: null,
+          sourceRevision: null,
           available: false,
           stale: true,
           discoveredAt: null,
@@ -276,7 +278,7 @@ describe('Agent configuration page', () => {
     );
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save.mock.calls[0][0]).toBe('agent-rev-1');
+    expect(save.mock.calls[0][0]).toBe('1');
     expect(save.mock.calls[0][1]).toEqual({
       provider_config: {
         cannbot: {
@@ -449,6 +451,7 @@ describe('Agent configuration page', () => {
         harness: null,
         models: {
           harness: null,
+          sourceRevision: null,
           available: false,
           stale: true,
           discoveredAt: null,
@@ -506,6 +509,7 @@ describe('Agent configuration page', () => {
         harness: { name: 'native' },
         models: {
           harness: null,
+          sourceRevision: null,
           available: false,
           stale: true,
           discoveredAt: null,
@@ -547,5 +551,13 @@ describe('Agent configuration page', () => {
 
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('模型缓存已刷新')).toBeVisible();
+  });
+
+  it('does not show historical entries from a different revision', async () => {
+    vi.spyOn(api, 'adminAgentSettings').mockResolvedValue(makeView({ revision: '2' }));
+    renderPage();
+    expect(await screen.findByText('无匹配候选')).toBeVisible();
+    expect(screen.queryByText('GLM-5')).toBeNull();
+    expect(screen.getByText(/实际运行环境和模型可用性尚未验证/)).toBeVisible();
   });
 });

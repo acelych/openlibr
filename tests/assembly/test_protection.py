@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from openlibr import Config
-from openlibr.agent import AgentConfig
+from openlibr.agent import AgentConfigBuilder
 from openlibr.agent.harness.entry import NativeHarness, OpenCodeHarness
 from openlibr.workflows.client import ClientResources
 from openlibr.pipeline import validateWorkflowResources
@@ -17,15 +17,15 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(autouse=True)
 def agentHome(monkeypatch, tmp_path):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "agent"))
+    monkeypatch.setenv("OPENLIBR_AGENT_DIR", str(tmp_path / "agent"))
 
 
 def agentDirectory() -> Path:
-    return Path(os.environ[AgentConfig.ENVIRONMENT])
+    return Path(os.environ["OPENLIBR_AGENT_DIR"])
 
 
 def writeAgentConfig():
-    AgentConfig.createFrom(agentDirectory(), {}, impl=OpenCodeHarness)
+    AgentConfigBuilder.createFrom(agentDirectory(), {"provider_config": {}}, impl=OpenCodeHarness)
     return agentDirectory()
 
 

@@ -111,12 +111,11 @@ def config(
         paths.append((database, True))
     builder = AgentConfigBuilder()
     if provider_config is not None:
-        loaded = AgentConfig.createFrom(
+        builder = AgentConfigBuilder.createFrom(
             tmp_path / f"agent-{uuid4().hex}",
             {"provider_config": providerDocument(provider_config)},
             impl=OpenCodeHarness,
         )
-        builder = AgentConfigBuilder(loaded)
     builder.harness(OpenCodeHarness)
     if options is not None:
         builder.harness.options(options)

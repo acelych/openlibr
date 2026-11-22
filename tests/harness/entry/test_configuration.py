@@ -54,12 +54,11 @@ def config(
     work.mkdir(parents=True, exist_ok=True)
     builder = AgentConfigBuilder()
     if provider is not None:
-        loaded = AgentConfig.createFrom(
+        builder = AgentConfigBuilder.createFrom(
             tmp_path / "agent",
             {"provider_config": providerDocument(provider)},
             impl=impl,
         )
-        builder = AgentConfigBuilder(loaded)
     builder.harness(impl)
     if options is not None:
         builder.harness.options(options)

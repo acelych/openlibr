@@ -1,6 +1,7 @@
 """Shared Harness lifecycle with real host processes and failure paths."""
 
 import sys
+from pathlib import Path
 from threading import Event, Thread
 
 import pytest
@@ -47,6 +48,33 @@ def config(tmp_path, harness=ProbeHarness):
 
 def probe(tmp_path):
     return ProbeHarness(config(tmp_path))
+
+
+def test_product_command_declarations():
+    from openlibr.agent.harness.entry.opencode import OpenCodeHarness
+    from openlibr.agent.harness.native.runtime import NativeHarness
+
+    assert ProbeHarness.commandOptions() is None
+    assert ProbeHarness.runtimePaths({}) == ()
+    assert OpenCodeHarness.commandOptions() == {}
+    options = NativeHarness.commandOptions()
+    assert options == {"allowedTools": ["run_command"]}
+    NativeHarness._validateOptions(options)
+    options["allowedTools"].clear()
+    assert NativeHarness.commandOptions() == {"allowedTools": ["run_command"]}
+    paths = NativeHarness.runtimePaths({})
+    assert (NativeHarness.transportPath(), False) in paths
+    assert (Path(sys.executable), False) in paths
+
+
+def test_static_validation_accepts_a_candidate_without_runtime_config():
+    from types import SimpleNamespace
+
+    candidate = SimpleNamespace(
+        harness=SimpleNamespace(impl=ProbeHarness, options={}),
+        provider_config=SimpleNamespace(providers={}),
+    )
+    Harness.validate(candidate)
 
 
 def context(tmp_path, *alwaysOn):
@@ -103,7 +131,33 @@ def test_each_run_opens_and_reclaims_its_own_environment(tmp_path):
     instance.action = lambda harness: harness.complete("second")
     instance._runInContext(loaded)
     assert instance.status == "succeeded" and instance.text == "second"
-    assert instance.context is loaded
+    with pytest.raises(RuntimeError, match="only available during execution"):
+        _ = instance.context
+
+
+def test_failed_scope_cleanup_is_retried_on_close(tmp_path, monkeypatch):
+    instance = probe(tmp_path)
+    execution = instance._execution
+    instance.action = lambda harness: harness.complete("done")
+    from tempfile import TemporaryDirectory
+
+    cleanup = TemporaryDirectory.cleanup
+    attempts = []
+
+    def flaky(directory):
+        attempts.append(directory.name)
+        if len(attempts) == 1:
+            raise OSError("cleanup failed")
+        cleanup(directory)
+
+    monkeypatch.setattr(TemporaryDirectory, "cleanup", flaky)
+    instance._runInContext(context(tmp_path))
+    assert instance.status == "failed"
+    assert execution._root is not None
+    assert execution._root.name == attempts[0]
+    instance.close()
+    assert len(attempts) == 2
+    assert execution._root is None
 
 
 def test_construction_and_configuration_are_validated(tmp_path):

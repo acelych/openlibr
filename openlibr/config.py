@@ -11,7 +11,6 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .agent.harness import HarnessProducts
-from .agent.utils.config import AgentConfig
 
 
 _REVISION_UNSET = object()
@@ -44,7 +43,14 @@ class Config:
     @staticmethod
     def _agentConfigFile() -> Path:
         """Resolve the Agent configuration hint through its single owner."""
-        return AgentConfig.adapterDirectory() / "config.json"
+        return Config.agentDirectory() / "config.json"
+
+    @staticmethod
+    def agentDirectory(environment: Mapping[str, str] | None = None) -> Path:
+        """Interpret the application adapter-directory override at the boundary."""
+        values = os.environ if environment is None else environment
+        value = values.get("OPENLIBR_AGENT_DIR")
+        return Path(value) if value else Path.home() / ".agents" / "adapter"
 
     @staticmethod
     def defaults(
@@ -63,7 +69,7 @@ class Config:
             "harness": harness,
             "model": None,
             "paths": {
-                "library": "library",
+                "library": str(Path.home() / ".config" / "openlibr" / "library"),
                 "workspace": None,
                 "alwaysOn": None,
                 "temporary": "tmp",

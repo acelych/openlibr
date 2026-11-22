@@ -7,14 +7,11 @@ from collections.abc import Mapping
 import os
 from pathlib import Path
 import platform
-import shutil
 import ssl
-import stat
 import sys
 import sysconfig
 
 from openlibr import agent as agentPackage
-from openlibr.agent.harness.entry.opencode import OpenCodeHarness
 
 
 class ClientResources:
@@ -27,7 +24,6 @@ class ClientResources:
     """
 
     _DEPENDENCIES = ("yaml", "pyfiglet")
-    _OPENCODE_COMMAND = "opencode"
     _DYNAMIC_LOADERS = {
         "x86_64": "ld-linux-x86-64.so.2",
         "aarch64": "ld-linux-aarch64.so.1",
@@ -56,9 +52,8 @@ class ClientResources:
         entries: list[tuple[Path, bool]] = []
         for path in self.readOnlyPaths():
             self._append(entries, Path(path), False)
-        if impl is OpenCodeHarness:
-            for path, writable in self._opencodePaths(environment):
-                self._append(entries, path, writable)
+        for path, writable in impl.runtimePaths(environment):
+            self._append(entries, Path(path), writable)
         return entries
 
     def pythonPath(self) -> str:
@@ -188,114 +183,6 @@ class ClientResources:
             if path.exists() and path not in paths:
                 paths.append(path)
         return tuple(paths)
-
-    def _opencodePaths(
-        self, environment: Mapping[str, str],
-    ) -> list[tuple[Path, bool]]:
-        entries = self._opencodeExecutable(environment)
-        entries.extend(self._opencodeConfig(environment))
-        entries.extend(self._opencodeState(environment))
-        return entries
-
-    def _opencodeExecutable(
-        self, environment: Mapping[str, str],
-    ) -> list[tuple[Path, bool]]:
-        configured = environment.get("PATH")
-        found = (
-            shutil.which(self._OPENCODE_COMMAND, path=configured)
-            if configured is not None
-            else shutil.which(self._OPENCODE_COMMAND)
-        )
-        if found is None:
-            raise FileNotFoundError(
-                "OpenCode CLI executable is not available through the passed "
-                f"environment PATH: {self._OPENCODE_COMMAND}"
-            )
-        path = Path(found)
-        if not path.is_absolute() or not path.is_file():
-            raise FileNotFoundError(
-                "OpenCode CLI executable is not available through the passed "
-                f"environment PATH: {found}"
-            )
-        return [(path, False)]
-
-    def _opencodeConfig(
-        self, environment: Mapping[str, str],
-    ) -> list[tuple[Path, bool]]:
-        value = environment.get("OPENCODE_CONFIG")
-        if not value:
-            return []
-        path = self._absolutePath("OPENCODE_CONFIG", value)
-        if not path.exists():
-            raise FileNotFoundError(
-                f"OpenCode configuration file is missing: {path}"
-            )
-        if not path.is_file():
-            raise ValueError(
-                f"OpenCode configuration must be a regular file: {path}"
-            )
-        return [(path, False)]
-
-    def _opencodeState(
-        self, environment: Mapping[str, str],
-    ) -> list[tuple[Path, bool]]:
-        value = environment.get("OPENCODE_DB")
-        if not value or value == ":memory:":
-            return []
-        path = self._absolutePath("OPENCODE_DB", value)
-        if path.name in {"", ".", ".."}:
-            raise ValueError(f"OPENCODE_DB must name a state file: {value}")
-        directory = path.parent
-        if not directory.exists():
-            raise FileNotFoundError(
-                f"OpenCode state directory is missing: {directory}"
-            )
-        if directory.is_symlink():
-            raise ValueError(
-                f"OpenCode state directory must not be a symlink: {directory}"
-            )
-        self._rejectSymlinkAncestors("OpenCode state directory", path)
-        if not directory.is_dir():
-            raise NotADirectoryError(
-                f"OpenCode state parent must be a directory: {directory}"
-            )
-        allowed = {
-            path.name,
-            path.name + "-wal",
-            path.name + "-shm",
-            path.name + "-journal",
-        }
-        for entry in sorted(directory.iterdir()):
-            if entry.is_dir():
-                raise ValueError(
-                    f"OpenCode state directory contains a subdirectory: {entry}"
-                )
-            if entry.is_symlink() or not stat.S_ISREG(entry.lstat().st_mode):
-                raise ValueError(
-                    "OpenCode state directory contains a non-regular file: "
-                    f"{entry}"
-                )
-            if entry.name not in allowed:
-                raise ValueError(
-                    "OpenCode state directory contains an undeclared file: "
-                    f"{entry}"
-                )
-        return [(directory, True)]
-
-    @staticmethod
-    def _absolutePath(name: str, value: str) -> Path:
-        path = Path(value)
-        if not path.is_absolute():
-            raise ValueError(f"{name} must be an absolute path: {value}")
-        return path
-
-    @staticmethod
-    def _rejectSymlinkAncestors(label: str, path: Path) -> None:
-        for ancestor in Path(path).absolute().parents:
-            if ancestor.is_symlink():
-                raise ValueError(
-                    f"{label} must not have a symlink ancestor: {ancestor}"
-                )
 
     @staticmethod
     def _append(

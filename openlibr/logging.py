@@ -160,6 +160,19 @@ class RunLog:
         ``RunLog.open`` and rejects a retained checkpoint, including a damaged
         or unreadable state file. Leaving the scope only releases the lock.
         """
+        with cls._stateLock(config) as stateFile:
+            previous = cls._readSnapshot(stateFile, requireVersion=False)
+            if isinstance(previous, dict) and previous.get("checkpoint") is not None:
+                raise RunCheckpointConflict(
+                    "An unfinished workflow checkpoint is present; "
+                    "finish or recover it before maintenance"
+                )
+            yield
+
+    @classmethod
+    @contextmanager
+    def _stateLock(cls, config: Config):
+        """Acquire the nonblocking run-state lock for internal operations."""
         if not isinstance(config, Config):
             raise TypeError("maintenance requires a Config instance")
         logs = config.getPath("logs")
@@ -177,18 +190,33 @@ class RunLog:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RunAlreadyActive("This configuration already has an active run") from None
-            previous = cls._readSnapshot(stateFile, requireVersion=False)
-            if isinstance(previous, dict) and previous.get("checkpoint") is not None:
-                raise RunCheckpointConflict(
-                    "An unfinished workflow checkpoint is present; "
-                    "finish or recover it before maintenance"
-                )
-            yield
+            yield stateFile
         finally:
             try:
                 fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
                 os.close(fd)
+
+    @classmethod
+    def _validateRepairState(cls, config: Config, snapshot: dict) -> None:
+        """Validate a retained update checkpoint without changing its sources."""
+        from .workflows.controller import WorkflowController, WorkflowError
+
+        checkpoint = snapshot.get("checkpoint")
+        root = config.getPath("library")
+        request = checkpoint.get("request") if isinstance(checkpoint, dict) else None
+        if (root is None or not isinstance(checkpoint, dict)
+                or not isinstance(request, dict)
+                or snapshot.get("operation") not in ("add", "merge")
+                or snapshot.get("operation") != request.get("operation")
+                or snapshot.get("status") not in ("initializing", "running", "finalizing", *_TERMINAL)
+                or not isinstance(snapshot.get("runId"), str) or not snapshot["runId"]
+                or type(snapshot.get("pid")) is not int or snapshot["pid"] <= 0):
+            raise RunCheckpointConflict("Existing run state identity is invalid")
+        try:
+            WorkflowController.validateCheckpointStructure(checkpoint, root.expanduser().resolve())
+        except (WorkflowError, ValueError, TypeError, OSError) as error:
+            raise RunCheckpointConflict("Existing workflow checkpoint is invalid") from error
 
     @property
     def state(self) -> dict:

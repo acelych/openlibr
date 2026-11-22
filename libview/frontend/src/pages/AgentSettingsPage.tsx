@@ -1128,7 +1128,7 @@ export function AgentSettingsPage(): JSX.Element {
       setFlash({
         tone: 'positive',
         title: '模型缓存已刷新',
-        body: '模型发现结果已写入 Agent 模型缓存。',
+        body: '管理环境的历史发现已写入缓存；实际运行环境和模型可用性尚未验证。',
       });
     },
   });
@@ -1321,6 +1321,10 @@ export function AgentSettingsPage(): JSX.Element {
 
   const product = agent.products.find((item) => item.name === selectedHarness);
   const models = agent.models;
+  const cacheMatches = models.available && !models.stale &&
+    models.sourceRevision != null && String(models.sourceRevision) === agent.revision &&
+    models.harness === selectedHarness;
+  const modelEntries = cacheMatches ? models.entries : [];
   const agentChecks = checksQuery.data?.checks;
   const patchEntries = changes.map((entry) => ({
     ...entry,
@@ -1478,14 +1482,15 @@ export function AgentSettingsPage(): JSX.Element {
         }
       >
         <p className="model-cache-hint">
-          默认模型在 <a href="#/settings">OpenLibr 配置</a> 选择。
+          默认模型在 <a href="#/settings">OpenLibr 配置</a> 手工输入或选择历史候选。
+          这些候选来自管理环境的历史发现，实际运行环境和模型可用性尚未验证；构造 Agent 时实时发现。
         </p>
         <div className="model-cache-summary">
           <Chip tone="neutral">{models.harness ?? '未发现'}</Chip>
-          <span>{models.entries.length} 个模型</span>
+          <span>{modelEntries.length} 个历史候选</span>
           <span>更新于 {models.discoveredAt ?? '未发现'}</span>
-          <Chip tone={models.stale ? 'warn' : models.available ? 'positive' : 'neutral'}>
-            {models.stale ? '已失效' : models.available ? '可用' : '不可用'}
+          <Chip tone={models.stale ? 'warn' : cacheMatches ? 'positive' : 'neutral'}>
+            {models.stale ? '已失效' : cacheMatches ? '来源匹配' : '无匹配候选'}
           </Chip>
         </div>
         {models.reason ? (
@@ -1498,14 +1503,14 @@ export function AgentSettingsPage(): JSX.Element {
             {errorMessage(refreshMutation.error)}
           </InlineNotice>
         ) : null}
-        {models.entries.length > 0 ? (
+        {modelEntries.length > 0 ? (
           <div className="model-cache-table">
             <div className="model-cache-table__head">
               <span>模型</span>
               <span>推理</span>
             </div>
             <ul className="model-cache-list">
-              {models.entries.map((entry) => (
+              {modelEntries.map((entry) => (
                 <li key={entry.selector}>
                   <span className="model-cache-list__name">{entry.label}</span>
                   <span className="model-cache-list__reasoning">
@@ -1516,7 +1521,7 @@ export function AgentSettingsPage(): JSX.Element {
             </ul>
           </div>
         ) : (
-          <p className="muted">缓存中没有模型。</p>
+          <p className="muted">没有可展示的历史候选；可刷新或手工输入模型。</p>
         )}
       </Panel>
 

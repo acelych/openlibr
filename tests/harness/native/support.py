@@ -60,12 +60,11 @@ def nativeBuilder(
         )
     builder = AgentConfigBuilder()
     if len(provider):
-        loaded = AgentConfig.createFrom(
+        builder = AgentConfigBuilder.createFrom(
             tmp_path / f"agent-{uuid4().hex}",
             {"provider_config": providerDocument(provider)},
             impl=NativeHarness,
         )
-        builder = AgentConfigBuilder(loaded)
     builder.env.workspace(work)
     builder.env.mode(mode)
     builder.env.paths(tuple(paths))

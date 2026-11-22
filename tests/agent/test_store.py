@@ -1,944 +1,406 @@
-"""AgentConfig owns the Agent directory, configuration and model cache."""
+"""Published configuration snapshots and their directory-scoped lifecycle."""
 
 import json
+import errno
+import fcntl
 import stat
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from openlibr.agent import (
-    AgentConfig,
-    AgentConfigBuilder,
-    AgentConfigConflict,
-    AgentConfigRequestError,
-    EnvConfig,
-    Harness,
-    ModelConfig,
-    ModelEntry,
-    ModelSpec,
-    ProviderConfig,
-    ProviderEntry,
+    AgentConfigBuilder, AgentConfigConflict, Harness, ModelConfig, ModelSpec,
 )
 
-
-pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def isolatedAdapterHome(tmp_path, monkeypatch):
-    directory = tmp_path / "agent"
-    monkeypatch.setattr(AgentConfig, "DEFAULT_ADAPTER", directory)
-    monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
-    return directory
+pytestmark = pytest.mark.integration
 
 
 class StoreHarness(Harness):
-    """A config-only harness for exercising AgentConfig persistence."""
-
     name = "store-test"
 
     def listModels(self):
         return [ModelSpec("vendor", "model")]
 
-    def execute(self) -> None:
-        return None
+    def execute(self):
+        pass
 
 
-class ProviderStoreHarness(StoreHarness):
-    """A config-only harness with a fixed provider contract."""
-
-    name = "store-provider"
-    providerRequired = True
-    providerId = "store-provider"
+def entry(key="secret", model="model"):
+    return {"gateway": "https://example.test/v1", "api_key": key,
+            "models": [{"name": model}]}
 
 
-class DiscoveryHarness:
-    """A minimal discovery target; AgentConfig owns the cfg it receives."""
-
-    name = "store-test"
-
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.closed = False
-
-    def listModels(self):
-        return [ModelSpec("vendor", "model")]
-
-    def close(self):
-        self.closed = True
-
-
-def provider(name="vendor", model="model", api_key="secret"):
-    return ProviderConfig({
-        name: ProviderEntry(
-            "https://example.test/v1", api_key, (ModelEntry(model),),
-        ),
-    })
-
-
-def providerSections(providers):
-    sections = {}
-    for name, entry in providers.providers.items():
-        sections[name] = {
-            "gateway": entry.gateway,
-            "api_key": entry.api_key,
-            "models": [
-                {
-                    "name": model.name,
-                    **(
-                        {"reasoning": model.reasoning}
-                        if model.reasoning is not None else {}
-                    ),
-                    **(
-                        {"context_window": model.context_window}
-                        if model.context_window is not None else {}
-                    ),
-                    **(
-                        {"max_tokens": model.max_tokens}
-                        if model.max_tokens is not None else {}
-                    ),
-                }
-                for model in entry.models
-            ],
-        }
-    return sections
-
-
-def publish(directory, *, harness=StoreHarness, providers=None):
-    return AgentConfig.createFrom(
-        directory,
-        {"provider_config": providerSections(
-            provider() if providers is None else providers,
-        )},
-        impl=harness,
+def create(root, providers=None, **kwargs):
+    return AgentConfigBuilder.createFrom(
+        root, {"provider_config": providers if providers is not None else {"vendor": entry()}},
+        impl=StoreHarness, **kwargs,
     )
 
 
-def loadWith(directory, impl=None, *, providers=None):
-    publish(directory, providers=providers)
-    return AgentConfig.loadFrom(directory, impl=impl)
-
-
-def test_direct_agent_config_construction_is_rejected():
-    with pytest.raises(TypeError, match="cannot be constructed directly"):
-        AgentConfig()
-    with pytest.raises(TypeError, match="AgentConfigBuilder"):
-        AgentConfig(StoreHarness)
-
-
-def test_builder_seed_keeps_revision_zero_and_directory_identity(tmp_path):
-    first = AgentConfig.adapterDirectory(tmp_path / "first")
-    second = AgentConfig.adapterDirectory(tmp_path / "second")
-    published = publish(first)
-
-    seeded = AgentConfig.loadFrom(first, impl=StoreHarness).toBuilder().build()
-
-    assert published.revision == 1
-    assert seeded.revision == 0
-    assert seeded.adapter_home == first
-    assert seeded.adapter_home != second
-    assert seeded.provider_config.require("vendor").api_key == "secret"
-    assert seeded.env.requested_workspace is None
-    assert seeded.env.owns_workspace is False
-
-    seeded.saveModels(
-        [ModelSpec("vendor", "model")], harness=StoreHarness.name,
-    )
-    assert seeded.loadModels() is not None
-    assert not (second / "models.json").exists()
-
-
-def test_model_cache_identity_follows_the_configuration_directory(tmp_path):
-    first = AgentConfig.adapterDirectory(tmp_path / "first")
-    second = AgentConfig.adapterDirectory(tmp_path / "second")
-    firstConfig = loadWith(first, StoreHarness)
-    secondConfig = loadWith(second, StoreHarness)
-
-    firstConfig.saveModels(
-        [ModelSpec("vendor", "model")], harness=StoreHarness.name,
-    )
-
-    assert firstConfig.loadModels().specs == (ModelSpec("vendor", "model"),)
-    assert secondConfig.loadModels() is None
-
-
-def test_directory_defaults_and_explicit_root(tmp_path, monkeypatch):
-    monkeypatch.setattr(AgentConfig, "DEFAULT_ADAPTER", tmp_path / "adapter")
-    monkeypatch.delenv(AgentConfig.ENVIRONMENT, raising=False)
-    directory = AgentConfig.adapterDirectory()
-    assert directory == tmp_path / "adapter"
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    assert config.adapter_home == directory
-    assert config.configPath() == directory / "config.json"
-    assert config.modelsPath() == directory / "models.json"
-    assert config.contextDirectory() == directory / "contexts"
-
-    explicit = AgentConfig.adapterDirectory(tmp_path / "explicit")
-    assert explicit == tmp_path / "explicit"
-
-
-def test_directory_layout_constants_locate_paths_without_loading(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "absent")
-    assert AgentConfig.CONFIG_FILENAME == "config.json"
-    assert AgentConfig.MODELS_FILENAME == "models.json"
-    assert AgentConfig.CONTEXTS_DIRECTORY == "contexts"
-    assert directory / AgentConfig.CONFIG_FILENAME == (
-        tmp_path / "absent" / "config.json"
-    )
-    assert directory / AgentConfig.MODELS_FILENAME == (
-        tmp_path / "absent" / "models.json"
-    )
-    assert directory / AgentConfig.CONTEXTS_DIRECTORY == (
-        tmp_path / "absent" / "contexts"
-    )
-    assert AgentConfig.revisionOf(directory) is None
-    with pytest.raises(FileNotFoundError):
-        AgentConfig.loadFrom(directory)
-
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    assert config.configPath() == (
-        config.adapter_home / AgentConfig.CONFIG_FILENAME
-    )
-    assert config.modelsPath() == (
-        config.adapter_home / AgentConfig.MODELS_FILENAME
-    )
-    assert config.contextDirectory() == (
-        config.adapter_home / AgentConfig.CONTEXTS_DIRECTORY
+def update(root, revision, providers, **kwargs):
+    return AgentConfigBuilder.updateFrom(
+        root, {"provider_config": providers}, expectedRevision=revision,
+        impl=StoreHarness, **kwargs,
     )
 
 
-def test_environment_overrides_the_default_but_explicit_root_wins(tmp_path, monkeypatch):
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(tmp_path / "from-env"))
-    assert AgentConfig.adapterDirectory() == tmp_path / "from-env"
-    assert AgentConfig.adapterDirectory(tmp_path / "explicit") == (
-        tmp_path / "explicit"
-    )
-
-
-def test_config_round_trips_provider_values_with_the_explicit_impl(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = publish(directory)
-    target = config.configPath()
-
-    assert target == directory / "config.json"
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    document = json.loads(target.read_text(encoding="utf-8"))
-    assert set(document) == {"provider_config", "revision"}
-    assert document["revision"] == 1
-    assert "harness" not in document
-    assert "env" not in document
-    assert document["provider_config"]["vendor"] == {
-        "gateway": "https://example.test/v1",
-        "api_key": "secret",
-        "models": [{"name": "model"}],
+def test_create_load_and_snapshot_projection_without_build(tmp_path, monkeypatch):
+    created = create(tmp_path / "adapter")
+    path = created.directory() / "config.json"
+    assert created.revision == 0
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text()) == {
+        "provider_config": {"vendor": entry()}, "revision": 0,
     }
-
-    loaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert loaded.harness.impl is StoreHarness
-    assert loaded.provider_config == config.provider_config
-    assert loaded.revision == 1
-    assert loaded.adapter_home == directory
-
-
-def test_open_resolves_the_directory_and_the_explicit_impl(tmp_path, monkeypatch):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    publish(directory)
-    monkeypatch.setenv(AgentConfig.ENVIRONMENT, str(directory))
-
-    opened = AgentConfig.open(impl=StoreHarness)
-
-    assert opened.harness.impl is StoreHarness
-    assert opened.revision == 1
-    assert opened.adapter_home == directory
-
-    explicit = AgentConfig.open(tmp_path / "agent", impl=StoreHarness)
-    assert explicit.provider_config == opened.provider_config
-    assert explicit.revision == 1
-    assert explicit.adapter_home == directory
-
-
-def test_config_load_rejects_a_persisted_harness_document(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = publish(directory)
-    path = config.configPath()
-    document = json.loads(path.read_text(encoding="utf-8"))
-    document["harness"] = {"impl": StoreHarness.name}
-    path.write_text(json.dumps(document), encoding="utf-8")
-
-    with pytest.raises(ValueError, match="Unknown configuration keys"):
-        AgentConfig.loadFrom(directory, impl=StoreHarness)
-
-
-def test_missing_agent_configuration_fails_closed(tmp_path):
-    with pytest.raises(FileNotFoundError, match="Agent configuration not found"):
-        AgentConfig.loadFrom(tmp_path / "missing")
-
-
-def test_config_save_rejects_a_stale_revision_without_overwriting(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-
-    publish(directory)
-    first = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert first.revision == 1
-    with pytest.raises(ValueError, match="changed since it was read"):
-        publish(directory)
-
-    updated = AgentConfig.updateFrom(
-        directory,
-        {"provider_config": providerSections(provider(api_key="updated"))},
-        expectedRevision=first.revision,
-        impl=StoreHarness,
-    )
-    second = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert updated.revision == 2
-    assert second.revision == 2
-    assert second.provider_config.require("vendor").api_key == "updated"
-
-    with pytest.raises(ValueError, match="changed since it was read"):
-        AgentConfig.updateFrom(
-            directory,
-            {"provider_config": providerSections(provider(api_key="stale"))},
-            expectedRevision=first.revision,
-            impl=StoreHarness,
-        )
-    assert AgentConfig.loadFrom(
-        directory, impl=StoreHarness,
-    ).provider_config.require("vendor").api_key == "updated"
-
-
-def test_save_to_without_expected_revision_keeps_the_published_revision(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    publish(directory)
-    first = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert first.revision == 1
-
-    first.saveTo()
-    assert AgentConfig.loadFrom(
-        directory, impl=StoreHarness,
-    ).revision == 1
-
-    AgentConfig.updateFrom(
-        directory,
-        {"provider_config": providerSections(provider(api_key="updated"))},
-        expectedRevision=first.revision,
-        impl=StoreHarness,
-    )
-
-    loaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    loaded.saveTo()
-    reloaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert reloaded.revision == 2
-    assert reloaded.provider_config.require("vendor").api_key == "updated"
-
-
-def test_first_configuration_is_created_explicitly_through_agent_config(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    assert AgentConfig.revisionOf(directory) is None
-
-    AgentConfigBuilder().harness(StoreHarness).build().saveTo(
-        expectedRevision=None,
-    )
-
-    assert AgentConfig.revisionOf(directory) == 1
-    assert AgentConfig.loadFrom(
-        directory, impl=StoreHarness,
-    ).harness.impl is StoreHarness
-    assert AgentConfig.loadFrom(directory).configPath().is_file()
-
-
-def test_create_and_update_use_cases_publish_through_agent_config(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    sections = {
-        "provider_config": {
-            "vendor": {
-                "gateway": "https://example.test/v1",
-                "api_key": "secret",
-                "models": [{"name": "model"}],
-            },
-        },
-    }
-
-    created = AgentConfig.createFrom(
-        directory, sections, impl=StoreHarness,
-    )
-
-    assert created.revision == 1
-    assert created.harness.impl is StoreHarness
-    assert created.provider_config.require("vendor").api_key == "secret"
-
-    updated = AgentConfig.updateFrom(
-        directory,
-        {
-            "provider_config": {
-                "vendor": {
-                    "gateway": "https://example.test/v1",
-                    "api_key": "rotated",
-                    "models": [{"name": "model"}],
-                },
-            },
-        },
-        expectedRevision=created.revision,
-        impl=StoreHarness,
-    )
-
-    assert updated.revision == 2
-    assert updated.provider_config.require("vendor").api_key == "rotated"
-    with pytest.raises(AgentConfigConflict):
-        AgentConfig.updateFrom(
-            directory,
-            sections,
-            expectedRevision=created.revision,
-            impl=StoreHarness,
-        )
-
-
-def test_candidate_validator_runs_before_create_and_update_publish(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    sections = {
-        "provider_config": {
-            "vendor": {
-                "gateway": "https://example.test/v1",
-                "api_key": "secret",
-            },
-        },
-    }
-
-    def accept(candidate):
-        if "vendor" not in candidate.provider_config:
-            raise ValueError("wrong provider")
-
-    created = AgentConfig.createFrom(
-        directory,
-        sections,
-        impl=StoreHarness,
-        validateCandidate=accept,
-    )
-    before = created.configPath().read_bytes()
-
-    def reject(candidate):
-        raise ValueError("candidate rejected")
-
-    with pytest.raises(ValueError, match="candidate rejected"):
-        AgentConfig.updateFrom(
-            directory,
-            {
-                "provider_config": {
-                    "vendor": {
-                        "gateway": "https://example.test/v1",
-                        "api_key": "rotated",
-                    },
-                },
-            },
-            expectedRevision=created.revision,
-            impl=StoreHarness,
-            validateCandidate=reject,
-        )
-    assert created.configPath().read_bytes() == before
-    assert AgentConfig.revisionOf(directory) == created.revision
-
-
-def test_contexts_and_products_project_the_agent_owned_view(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    contexts = config.contextDirectory()
-    contexts.mkdir(parents=True)
-    (contexts / "second.json").write_text("{}", encoding="utf-8")
-    (contexts / "first.json").write_text("{}", encoding="utf-8")
-    (contexts / "ignored.txt").write_text("{}", encoding="utf-8")
-
-    assert config.contexts() == ["first", "second"]
-    assert AgentConfig.products({StoreHarness.name: StoreHarness}) == [{
-        "name": StoreHarness.name,
-        "description": StoreHarness.__doc__.strip().splitlines()[0],
-        "providerRequired": False,
-        "providerId": None,
-    }]
-    assert AgentConfig.products({
-        ProviderStoreHarness.name: ProviderStoreHarness,
-    }) == [{
-        "name": ProviderStoreHarness.name,
-        "description": ProviderStoreHarness.__doc__.strip().splitlines()[0],
-        "providerRequired": True,
-        "providerId": "store-provider",
-    }]
-
-
-def test_base_validate_enforces_the_declared_provider_contract(tmp_path):
-    with pytest.raises(ValueError, match="requires a provider configuration"):
-        AgentConfigBuilder().harness(ProviderStoreHarness).build()
-
-    wrongDirectory = AgentConfig.adapterDirectory(tmp_path / "wrong")
-    publish(wrongDirectory, providers=provider("other-provider"))
-    wrong = AgentConfig.loadFrom(wrongDirectory, impl=ProviderStoreHarness)
-    with pytest.raises(ValueError, match="requires provider id 'store-provider'"):
-        wrong.toBuilder().build()
-
-    validDirectory = AgentConfig.adapterDirectory(tmp_path / "valid")
-    publish(
-        validDirectory,
-        harness=ProviderStoreHarness,
-        providers=provider("store-provider"),
-    )
-    built = AgentConfig.loadFrom(
-        validDirectory, impl=ProviderStoreHarness,
-    ).toBuilder().build()
-    assert built.harness.impl is ProviderStoreHarness
-    assert built.provider_config.require(
-        "store-provider",
-    ).gateway == "https://example.test/v1"
-
-
-def test_create_from_publishes_provider_configuration_only(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    created = AgentConfig.createFrom(
-        directory,
-        {
-            "provider_config": {
-                "store-provider": {
-                    "gateway": "https://example.test/v1",
-                    "api_key": "secret",
-                },
-            },
-        },
-        impl=ProviderStoreHarness,
-    )
-
-    assert created.provider_config.require("store-provider").api_key == "secret"
-    assert set(json.loads(
-        created.configPath().read_text(encoding="utf-8"),
-    )) == {"provider_config", "revision"}
-
-    with pytest.raises(AgentConfigRequestError, match="Unsupported"):
-        AgentConfig.createFrom(
-            directory, {"harness": {"impl": ProviderStoreHarness.name}},
-            impl=ProviderStoreHarness,
-        )
-
-
-@pytest.mark.parametrize("invalidProviderId", ["bad id", "bad\tid", " "])
-def test_harness_provider_id_metadata_reuses_provider_id_rules(invalidProviderId):
-    with pytest.raises(TypeError, match="providerId"):
-
-        class InvalidProviderIdHarness(Harness):
-            name = "invalid-provider-id"
-            providerRequired = True
-            providerId = invalidProviderId
-
-            def listModels(self):
-                return []
-
-            def execute(self) -> None:
-                return None
-
-
-def test_discover_models_refreshes_the_owned_cache(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = loadWith(
-        directory, DiscoveryHarness, providers=ProviderConfig(),
-    )
-
-    snapshot = config.refreshModels()
-
-    assert snapshot.specs == (ModelSpec("vendor", "model"),)
-    assert snapshot.harness == DiscoveryHarness.name
-    assert config.models() == snapshot
-    assert config.loadModels() == snapshot
-
-
-def test_models_property_is_undiscovered_without_a_cache(tmp_path):
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-
-    assert config.models().discovered is False
-    assert config.models().stale is True
-    assert config.models().specs == ()
-
-
-def test_model_cache_refuses_to_persist_an_undiscovered_snapshot(tmp_path):
-    snapshot = ModelConfig((ModelSpec("vendor", "model"),))
-    target = tmp_path / "models.json"
-
-    assert snapshot.discovered is False
-    with pytest.raises(ValueError, match="discovery timestamp"):
-        snapshot.save(target)
-    with pytest.raises(ValueError, match="discovery timestamp"):
-        snapshot.toDocument()
-    assert not target.exists()
-
-
-def test_model_cache_document_round_trips_only_when_discovered(tmp_path):
-    snapshot = ModelConfig(
-        (ModelSpec("vendor", "model", "high"),),
-        discoveredAt="2026-11-16T00:00:00+00:00",
-        harness="store-test",
-    )
-    target = snapshot.save(tmp_path / "models.json")
-
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    assert ModelConfig.load(target) == snapshot
-    assert ModelConfig.fromDocument(snapshot.toDocument()) == snapshot
-    assert ModelConfig.requireFresh(target) == snapshot
-
-
-def test_model_cache_document_rejects_a_missing_discovery_timestamp(tmp_path):
-    target = tmp_path / "models.json"
-    target.write_text(
-        json.dumps({
-            "schemaVersion": ModelConfig.SCHEMA_VERSION,
-            "harness": None,
-            "discoveredAt": None,
-            "stale": False,
-            "models": [],
-        }),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ValueError, match="discovery timestamp"):
-        ModelConfig.load(target)
-    with pytest.raises(ValueError, match="discovery timestamp"):
-        ModelConfig.requireFresh(target)
-
-
-def test_model_cache_invalidate_preserves_discovery_and_rejects_as_stale(tmp_path):
-    snapshot = ModelConfig(
-        (ModelSpec("vendor", "model"),),
-        discoveredAt="2026-11-16T00:00:00+00:00",
-        harness="store-test",
-    )
-    target = snapshot.save(tmp_path / "models.json")
-
-    invalidated = ModelConfig.invalidate(target)
-
-    assert invalidated is not None
-    assert invalidated.discoveredAt == snapshot.discoveredAt
-    assert invalidated.stale is True
-    with pytest.raises(ValueError, match="stale"):
-        ModelConfig.requireFresh(target)
-
-
-def test_model_cache_round_trips_without_credentials(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    models = (
-        ModelSpec("vendor", "first"),
-        ModelSpec("vendor", "second", "high"),
-    )
-
-    target = config.saveModels(models, harness="store-test")
-
-    assert target == config.modelsPath()
-    document = json.loads(target.read_text(encoding="utf-8"))
-    assert document == {
-        "schemaVersion": 1,
-        "harness": "store-test",
-        "discoveredAt": document["discoveredAt"],
-        "stale": False,
-        "models": [
-            {"provider": "vendor", "name": "first", "reasoning": None},
-            {"provider": "vendor", "name": "second", "reasoning": "high"},
-        ],
-    }
-    assert "api" not in target.read_text(encoding="utf-8").lower()
-    snapshot = config.loadModels()
-    assert snapshot.specs == models
-    assert snapshot.harness == "store-test"
-    assert snapshot.stale is False
-    assert config.requireFreshModels() == snapshot
-
-
-def test_model_cache_invalidation_and_missing_errors(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    with pytest.raises(FileNotFoundError, match="not found"):
-        config.requireFreshModels()
-    assert config.invalidateModels() is None
-
-    config.saveModels(
-        [ModelSpec("vendor", "model")], harness="store-test",
-    )
-    invalidated = config.invalidateModels()
-
-    assert invalidated.stale is True
-    assert config.loadModels().stale is True
-    with pytest.raises(ValueError, match="stale"):
-        config.requireFreshModels()
-
-
-def test_malformed_model_cache_fails_closed(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    directory.mkdir(parents=True)
-    config.modelsPath().write_text(
-        '{"schemaVersion": 1, "models": [{"name": 1}]}',
-    )
-
-    with pytest.raises(ValueError, match="provider and name"):
-        config.loadModels()
-
-
-def test_model_cache_invalidation_repairs_a_corrupt_cache(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    directory.mkdir(parents=True)
-    config.modelsPath().write_text("{not json", encoding="utf-8")
-
-    invalidated = config.invalidateModels(harness="store-test")
-
-    assert invalidated is not None
-    assert invalidated.stale is True
-    assert invalidated.specs == ()
-    assert invalidated.harness == "store-test"
-    assert config.loadModels().stale is True
-
-
-def test_save_to_repairs_a_corrupt_cache_and_marks_it_stale(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    created = publish(directory)
-    config = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    config.saveModels(
-        [ModelSpec("vendor", "model")], harness=StoreHarness.name,
-    )
-    config.modelsPath().write_text("{not json", encoding="utf-8")
-
-    AgentConfig.updateFrom(
-        directory,
-        {"provider_config": providerSections(provider(api_key="second"))},
-        expectedRevision=created.revision,
-        impl=StoreHarness,
-    )
-
-    loaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert loaded.provider_config.require("vendor").api_key == "second"
-    snapshot = loaded.loadModels()
-    assert snapshot.stale is True
-    assert snapshot.specs == ()
-    assert snapshot.harness == StoreHarness.name
-
-
-def test_save_to_keeps_the_configuration_when_cache_invalidation_fails(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    created = publish(directory)
-    config = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    modelsPath = config.modelsPath()
-    modelsPath.parent.mkdir(parents=True, exist_ok=True)
-    modelsPath.mkdir()
-
-    AgentConfig.updateFrom(
-        directory,
-        {"provider_config": providerSections(provider(api_key="second"))},
-        expectedRevision=created.revision,
-        impl=StoreHarness,
-    )
-
-    loaded = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    assert loaded.provider_config.require("vendor").api_key == "second"
-    assert loaded.configPath().is_file()
-
-
-def test_config_write_failure_leaves_the_fresh_cache_unchanged(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    publish(directory)
-    config = AgentConfig.loadFrom(directory, impl=StoreHarness)
-    config.saveModels(
-        [ModelSpec("vendor", "model")], harness=StoreHarness.name,
-    )
-    before = config.loadModels()
-    configPath = config.configPath()
-    configPath.unlink()
-    configPath.mkdir()
-
-    with pytest.raises(OSError):
-        config.saveTo()
-
-    snapshot = config.loadModels()
-    assert snapshot is not None
-    assert snapshot.stale is False
-    assert snapshot.specs == before.specs
-
-
-def test_save_updates_the_configurations_own_revision(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    assert config.revision == 0
-
-    config.saveTo(expectedRevision=None)
-    assert config.revision == 1
-    config.saveTo(expectedRevision=1)
-    assert config.revision == 2
-    assert AgentConfig.revisionOf(directory) == 2
-
-
-def test_save_refuses_a_harness_less_configuration(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    publish(directory)
-    config = AgentConfig.loadFrom(directory)
-    config.configPath().unlink()
-    with pytest.raises(ValueError, match="without a harness impl"):
-        config.save()
-    assert not config.configPath().exists()
-
-
-def test_refresh_models_uses_the_explicit_environment(tmp_path):
+    loaded = AgentConfigBuilder.loadFrom(path.parent)
+    assert loaded.harness.impl() is None
+    monkeypatch.setattr(AgentConfigBuilder, "build", lambda self: pytest.fail("built cfg"))
+    path.unlink()
+    assert loaded.revision == 0
+    assert loaded.provider_config.require("vendor").api_key == "secret"
+    assert loaded.directory() == path.parent
+    assert loaded.contextDirectory() == path.parent / "contexts"
+    assert stat.S_IMODE((path.parent / ".config.lock").stat().st_mode) == 0o600
+
+
+def test_load_reads_provider_and_revision_from_one_document(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    create(tmp_path)
+    original = Path.read_bytes
+    reads = []
+
+    def read_once(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_once)
+    snapshot = AgentConfigBuilder.loadFrom(tmp_path, impl=StoreHarness)
+    assert reads == [tmp_path / "config.json"]
+    assert snapshot.revision == 0
+    assert snapshot.provider_config.require("vendor").api_key == "secret"
+
+
+def test_publication_uses_static_projection_for_product_hooks(tmp_path, monkeypatch):
     seen = []
 
-    class CapturingHarness(DiscoveryHarness):
-        def listModels(self):
-            seen.append(self.cfg)
-            return super().listModels()
+    class ProjectionHarness(StoreHarness):
+        @classmethod
+        def _validateFixedConfig(cls, cfg):
+            seen.append((cfg.harness.impl, cfg.harness.options, cfg.env.mode,
+                         dict(cfg.env.env_vals), cfg.model(), cfg.provider_config.names()))
+            with pytest.raises(TypeError):
+                cfg.env.env_vals["X"] = "changed"
 
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = loadWith(
-        directory, CapturingHarness, providers=ProviderConfig(),
+    monkeypatch.setattr(AgentConfigBuilder, "_compose", lambda self: pytest.fail("runtime cfg created"))
+    created = AgentConfigBuilder.createFrom(
+        tmp_path, {"provider_config": {"vendor": entry()}}, impl=ProjectionHarness,
     )
-    (tmp_path / "work").mkdir()
-    env = EnvConfig(tmp_path / "work", env_vals={"TOKEN": "value"}, mode="host")
-
-    snapshot = config.refreshModels(env)
-
-    assert len(seen) == 1
-    assert seen[0].env is not env
-    assert seen[0].env.requested_workspace == tmp_path / "work"
-    assert seen[0].env.env_vals == {"TOKEN": "value"}
-    assert seen[0].env.mode == "host"
-    assert (tmp_path / "work").is_dir()
-    assert snapshot.harness == CapturingHarness.name
+    AgentConfigBuilder.updateFrom(tmp_path, {"provider_config": {"vendor": entry("next")}},
+                                  expectedRevision=created.revision, impl=ProjectionHarness)
+    assert len(seen) == 2
+    assert all(item[0] is ProjectionHarness and item[2:] == ("host", {}, None, ("vendor",)) for item in seen)
+    assert AgentConfigBuilder.loadFrom(tmp_path).provider_config.require("vendor").api_key == "next"
 
 
-def test_refresh_models_releases_its_own_resources_on_success(tmp_path):
-    created = []
+def test_build_validates_the_returned_config(tmp_path):
+    seen = []
 
-    class OwnedDiscoveryHarness:
-        name = "owned-discovery"
+    class CapturingHarness(StoreHarness):
+        @classmethod
+        def _validateFixedConfig(cls, cfg):
+            seen.append(cfg)
 
-        def __init__(self, cfg):
-            self.cfg = cfg
-            self.workspace = cfg.env.workspace
-            self.closed = False
-            created.append(self)
+    builder = AgentConfigBuilder().harness(CapturingHarness)
+    cfg = builder.build()
+    assert seen == [cfg] and seen[0] is cfg
+    assert cfg.env.requested_workspace is None
+    assert not cfg.env.owns_workspace
 
-        def listModels(self):
-            return [ModelSpec("vendor", "model")]
 
+@pytest.mark.parametrize("invalid,field", [
+    ({"api_key": "secret"}, "gateway"),
+    ({"gateway": "https://example.test"}, "api_key"),
+    ({"gateway": "https://example.test", "api_key": "x", "extra": 1}, "extra"),
+    ({"gateway": "https://example.test", "api_key": "x", "models": {}}, "models"),
+    ({"gateway": "https://example.test", "api_key": "x", "models": [{"name": "m"}, {"name": "m"}]}, "duplicate"),
+])
+def test_invalid_provider_shapes_do_not_publish(tmp_path, invalid, field):
+    with pytest.raises(ValueError, match=f"(?i){field}"):
+        create(tmp_path, {"vendor": invalid})
+    assert not (tmp_path / "config.json").exists()
+
+
+def test_full_provider_values_round_trip_without_environment(tmp_path):
+    model = {"name": "m", "reasoning": "high", "context_window": 4096, "max_tokens": 100}
+    published = create(tmp_path, {"vendor": {**entry(), "models": [model]}})
+    published.env.env_vals.set("TOKEN", "transient")
+    saved = published.saveTo()
+    assert json.loads((tmp_path / "config.json").read_text()) == {
+        "provider_config": {"vendor": {**entry(), "models": [model]}}, "revision": 1,
+    }
+    assert AgentConfigBuilder.loadFrom(tmp_path).provider_config == saved.provider_config
+
+
+def test_patch_replaces_and_deletes_only_named_providers(tmp_path):
+    created = create(tmp_path, {"a": entry("a"), "b": entry("b"), "c": entry("c")})
+    seen = []
+
+    def inspect(candidate):
+        seen.append((candidate.revision, candidate.provider_config))
+
+    changed = update(tmp_path, created.revision, {"a": entry("new"), "b": None},
+                     validateCandidate=inspect)
+    assert seen[0][0] == 0
+    assert set(seen[0][1].providers) == {"a", "c"}
+    assert seen[0][1].require("a").api_key == "new"
+    assert changed.revision == 1
+    assert changed.provider_config == seen[0][1]
+    assert created.provider_config.require("b").api_key == "b"
+    with pytest.raises(ValueError):
+        update(tmp_path, 1, {"missing": None})
+    with pytest.raises(ValueError, match="gateway"):
+        update(tmp_path, 1, {"a": {"api_key": "partial"}})
+    assert AgentConfigBuilder.loadFrom(tmp_path).revision == 1
+
+
+def test_callback_cannot_mutate_published_candidate(tmp_path):
+    created = create(tmp_path)
+    before = (tmp_path / "config.json").read_bytes()
+
+    def mutate(candidate):
+        candidate.harness.impl(None)
+
+    with pytest.raises(ValueError, match="must not modify"):
+        update(tmp_path, created.revision, {"vendor": entry("new")},
+               validateCandidate=mutate)
+    assert (tmp_path / "config.json").read_bytes() == before
+
+
+def test_callback_exception_does_not_publish(tmp_path):
+    created = create(tmp_path)
+    before = (tmp_path / "config.json").read_bytes()
+
+    def reject(candidate):
+        raise ValueError("rejected")
+
+    with pytest.raises(ValueError, match="rejected"):
+        update(tmp_path, created.revision, {"vendor": entry("new")},
+               validateCandidate=reject)
+    assert (tmp_path / "config.json").read_bytes() == before
+
+
+def test_save_unconditional_overwrite_increments_and_returns_new_snapshot(tmp_path):
+    first = create(tmp_path)
+    second = first.saveTo()
+    third = first.saveTo(expectedRevision=None)
+    assert (first.revision, second.revision, third.revision) == (0, 1, 2)
+    assert AgentConfigBuilder.loadFrom(tmp_path).revision == 2
+    with pytest.raises(AgentConfigConflict):
+        first.saveTo(expectedRevision=0)
+    assert AgentConfigBuilder.loadFrom(tmp_path).revision == 2
+
+
+def test_explicit_copy_and_distinct_directories_do_not_share_identity(tmp_path):
+    first = create(tmp_path / "first")
+    second = create(tmp_path / "second", {"other": entry("other")})
+    derived = AgentConfigBuilder(first)
+    assert derived.revision is None
+    assert derived.directory() == first.directory()
+    copied = derived.saveTo(tmp_path / "copy")
+    assert copied.revision == 0
+    assert copied.directory() == tmp_path / "copy"
+    assert derived.directory() == first.directory()
+    assert second.provider_config.require("other").api_key == "other"
+    assert AgentConfigBuilder.loadFrom(first.directory()).provider_config == copied.provider_config
+
+
+def test_independent_builder_does_not_read_default_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".agents" / "adapter"
+    create(directory)
+    fresh = AgentConfigBuilder().harness(StoreHarness)
+    assert fresh.revision is None
+    assert not fresh.provider_config.providers
+    assert fresh.directory() == directory
+    assert not fresh.build().provider_config.providers
+
+
+def test_parallel_writers_allocate_distinct_revisions(tmp_path):
+    initial = create(tmp_path)
+    barrier = threading.Barrier(4)
+
+    def write(_):
+        builder = AgentConfigBuilder(initial)
+        barrier.wait(timeout=5)
+        for _ in range(1000):
+            try:
+                return builder.saveTo().revision
+            except AgentConfigConflict:
+                time.sleep(0.001)
+        pytest.fail("writers could not publish after retries")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        revisions = list(pool.map(write, range(4)))
+    assert sorted(revisions) == [1, 2, 3, 4]
+    assert AgentConfigBuilder.loadFrom(tmp_path).revision == 4
+
+
+def test_locked_publication_entries_conflict_and_can_retry(tmp_path):
+    initial = create(tmp_path)
+    before = (tmp_path / "config.json").read_bytes()
+    with (tmp_path / ".config.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for publish in (
+            lambda: create(tmp_path),
+            lambda: update(tmp_path, initial.revision, {"vendor": entry("new")}),
+            lambda: initial.saveTo(),
+        ):
+            with pytest.raises(AgentConfigConflict, match="another writer"):
+                publish()
+        assert (tmp_path / "config.json").read_bytes() == before
+
+    updated = update(tmp_path, initial.revision, {"vendor": entry("new")})
+    assert updated.revision == 1
+    assert updated.provider_config.require("vendor").api_key == "new"
+
+
+def test_publication_lock_propagates_io_errors(tmp_path, monkeypatch):
+    initial = create(tmp_path)
+    before = (tmp_path / "config.json").read_bytes()
+
+    def fail(*args):
+        raise OSError(errno.EIO, "lock I/O failure")
+
+    monkeypatch.setattr(fcntl, "flock", fail)
+    with pytest.raises(OSError, match="lock I/O failure"):
+        initial.saveTo()
+    assert (tmp_path / "config.json").read_bytes() == before
+
+
+def test_stale_update_and_duplicate_create_preserve_published_file(tmp_path):
+    initial = create(tmp_path)
+    update(tmp_path, initial.revision, {"vendor": entry("updated")})
+    before = (tmp_path / "config.json").read_bytes()
+    with pytest.raises(AgentConfigConflict):
+        update(tmp_path, initial.revision, {"vendor": entry("stale")})
+    with pytest.raises(AgentConfigConflict):
+        create(tmp_path)
+    assert (tmp_path / "config.json").read_bytes() == before
+
+
+def test_unpublished_builder_cannot_refresh_models(tmp_path):
+    published = create(tmp_path)
+    unpublished = AgentConfigBuilder(published)
+    with pytest.raises(ValueError):
+        ModelConfig.refresh(tmp_path / "models.json", unpublished)
+    assert not (tmp_path / "models.json").exists()
+
+
+def test_configuration_publish_invalidates_cache_and_failure_does_not(tmp_path):
+    first = create(tmp_path)
+    path = tmp_path / "models.json"
+    cache = ModelConfig((ModelSpec("vendor", "model"),), "now", False,
+                        StoreHarness.name, first.revision)
+    cache.save(path)
+    with pytest.raises(AgentConfigConflict):
+        update(tmp_path, first.revision + 1, {"vendor": entry("bad")})
+    assert ModelConfig.load(path) == cache
+    updated = update(tmp_path, first.revision, {"vendor": entry("new")})
+    with pytest.raises(ValueError):
+        ModelConfig.requireFresh(path, sourceRevision=updated.revision,
+                                 harness=StoreHarness.name)
+
+
+def test_atomic_config_replace_failure_preserves_config_and_cache(tmp_path, monkeypatch):
+    from openlibr.agent.utils import configbuilder
+
+    published = create(tmp_path)
+    cache = ModelConfig((ModelSpec("vendor", "model"),), "now", False,
+                        StoreHarness.name, published.revision)
+    cache.save(tmp_path / "models.json")
+    before = (tmp_path / "config.json").read_bytes()
+
+    def fail(source, target):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(configbuilder.os, "replace", fail)
+    with pytest.raises(OSError, match="replace failed"):
+        update(tmp_path, published.revision, {"vendor": entry("new")})
+    assert (tmp_path / "config.json").read_bytes() == before
+    assert ModelConfig.load(tmp_path / "models.json") == cache
+    assert not list(tmp_path.glob(".config-*"))
+
+
+def test_actual_refresh_publishes_models_and_closes_harness(tmp_path):
+    closed = []
+
+    class DiscoveryHarness(StoreHarness):
         def close(self):
-            self.closed = True
+            closed.append(True)
+            super().close()
 
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = loadWith(
-        directory, OwnedDiscoveryHarness, providers=ProviderConfig(),
+    published = AgentConfigBuilder.createFrom(
+        tmp_path, {"provider_config": {"vendor": entry()}}, impl=DiscoveryHarness,
     )
-
-    snapshot = config.refreshModels()
-
-    assert len(created) == 1
-    assert created[0].closed is True
-    assert not created[0].workspace.exists()
-    assert config.env.owns_workspace is False
-    assert snapshot.specs == (ModelSpec("vendor", "model"),)
-
-
-def test_refresh_models_releases_resources_when_construction_fails(tmp_path):
-    workspaces = []
-
-    class BrokenDiscoveryHarness:
-        name = "broken-discovery"
-
-        def __init__(self, cfg):
-            self.workspace = cfg.env.workspace
-            workspaces.append(self.workspace)
-            raise RuntimeError("construction failed")
-
-        def listModels(self):
-            return []
-
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = loadWith(
-        directory, BrokenDiscoveryHarness, providers=ProviderConfig(),
-    )
-
-    with pytest.raises(RuntimeError, match="construction failed"):
-        config.refreshModels()
-
-    assert len(workspaces) == 1
-    assert not workspaces[0].exists()
+    path = tmp_path / "models.json"
+    cache = ModelConfig.refresh(path, published)
+    assert closed == [True]
+    assert cache.specs == (ModelSpec("vendor", "model"),)
+    assert ModelConfig.requireFresh(path, sourceRevision=0, harness=DiscoveryHarness.name) == cache
+    assert "secret" not in path.read_text()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_refresh_models_releases_resources_when_discovery_fails(tmp_path):
-    created = []
+def test_refresh_failure_closes_harness_and_preserves_cache(tmp_path):
+    closed = []
 
-    class FailingDiscoveryHarness(DiscoveryHarness):
-        def __init__(self, cfg):
-            super().__init__(cfg)
-            self.workspace = cfg.env.workspace
-            created.append(self)
-
+    class FailingHarness(StoreHarness):
         def listModels(self):
             raise RuntimeError("discovery failed")
 
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = loadWith(
-        directory, FailingDiscoveryHarness, providers=ProviderConfig(),
-    )
-
-    with pytest.raises(RuntimeError, match="discovery failed"):
-        config.refreshModels()
-
-    assert len(created) == 1
-    assert created[0].closed is True
-    assert not created[0].workspace.exists()
-
-
-def test_refresh_models_surfaces_cleanup_failure(tmp_path, monkeypatch):
-    from openlibr.agent.utils import config as configModule
-
-    class OwnedDiscoveryHarness:
-        name = "cleanup-discovery"
-
-        def __init__(self, cfg):
-            self.cfg = cfg
-            self.workspace = cfg.env.workspace
-
-        def listModels(self):
-            return [ModelSpec("vendor", "model")]
-
         def close(self):
-            return None
+            closed.append(True)
+            super().close()
 
-    def refuse(path):
-        raise OSError("cannot remove discovery workspace")
-
-    monkeypatch.setattr(configModule.shutil, "rmtree", refuse)
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = loadWith(
-        directory, OwnedDiscoveryHarness, providers=ProviderConfig(),
+    published = AgentConfigBuilder.createFrom(
+        tmp_path, {"provider_config": {"vendor": entry()}}, impl=FailingHarness,
     )
-
-    with pytest.raises(OSError, match="cannot remove discovery workspace"):
-        config.refreshModels()
-
-
-def test_agent_config_copy_is_rejected_in_favour_of_to_builder(tmp_path):
-    import copy
-
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-
-    with pytest.raises(TypeError, match="toBuilder"):
-        copy.copy(config)
-    with pytest.raises(TypeError, match="toBuilder"):
-        copy.deepcopy(config)
+    path = tmp_path / "models.json"
+    cache = ModelConfig((ModelSpec("vendor", "model"),), "now", False,
+                        FailingHarness.name, published.revision)
+    cache.save(path)
+    with pytest.raises(RuntimeError, match="discovery failed"):
+        ModelConfig.refresh(path, published)
+    assert closed == [True]
+    assert ModelConfig.load(path) == cache
 
 
-def test_to_builder_derives_static_inputs_without_the_live_workspace(tmp_path):
-    directory = AgentConfig.adapterDirectory(tmp_path / "agent")
-    config = AgentConfigBuilder().harness(StoreHarness).build()
-    liveWorkspace = config.env.workspace
-    assert config.env.owns_workspace is True
+def test_cache_invalidation_failure_does_not_undo_publication(tmp_path, monkeypatch):
+    published = create(tmp_path)
 
-    derived = config.toBuilder().build()
+    def fail(*args, **kwargs):
+        raise OSError("cache unavailable")
 
-    assert derived is not config
-    assert derived.env.requested_workspace is None
-    assert derived.env.owns_workspace is False
-    assert derived.adapter_home == config.adapter_home
+    monkeypatch.setattr(ModelConfig, "invalidate", fail)
+    updated = update(tmp_path, published.revision, {"vendor": entry("new")})
+    assert updated.revision == 1
+    assert AgentConfigBuilder.loadFrom(tmp_path).provider_config.require("vendor").api_key == "new"
 
-    config._releaseResources()
-    assert not liveWorkspace.exists()
+
+def test_cache_errors_and_corrupt_invalidation(tmp_path):
+    path = tmp_path / "models.json"
+    with pytest.raises(FileNotFoundError):
+        ModelConfig.requireFresh(path, sourceRevision=0, harness=StoreHarness.name)
+    with pytest.raises(ValueError, match="timestamp"):
+        ModelConfig((ModelSpec("vendor", "model"),)).save(path)
+    path.write_text("{bad json")
+    with pytest.raises(ValueError, match="invalid"):
+        ModelConfig.load(path)
+    repaired = ModelConfig.invalidate(path, harness=StoreHarness.name)
+    assert repaired.stale and repaired.specs == ()
+    with pytest.raises(ValueError, match="stale"):
+        ModelConfig.requireFresh(path, sourceRevision=0, harness=StoreHarness.name)

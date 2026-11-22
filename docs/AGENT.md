@@ -2,7 +2,7 @@
 
 本文讨论通用 Agent 执行包的参与者、用例、功能边界与结构模型。它协调调用方任务、上下文、模型执行和系统工具，业务流程由调用方管理。`openlibr.agent` 下的 agent、harness、exec 集中在同一 Python 包，执行依赖方向为 **agent → harness → exec**；具体 Harness 实现继承公共基类。
 
-**范围与状态：本文是 `openlibr.agent` 的目标设计基线；本轮修订的配置管理、产品 hook 和生命周期接口是目标，尚不代表代码已经实现。** Agent 是工作对象，持有配置和所选 Harness；调用方持有上下文实例。包入口为 `openlibr.agent`；OpenLibr 通过应用装配模块 pipeline 转换 Config 和资源声明后调用该入口。独立 Builder 默认选择 Native，另一实现为 OpenCode；OpenLibr 从业务配置的 `harness` 读取已选产品，并经 `HarnessProducts` 由应用边界映射为具体类。默认 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`；OpenLibr 业务配置保存 `harness`、默认 model 选择、业务路径与 logging。
+**范围与状态：本文是 `openlibr.agent` 的设计基线。** 静态管理 Builder、运行 cfg、产品 hook 和生命周期接口已在当前工作树落地；验证边界及仍待专项验证的事项见 [PENDING](PENDING-CODE-ALIGNMENT.md)。Agent 是工作对象，持有配置和所选 Harness；调用方持有上下文实例。包入口为 `openlibr.agent`；OpenLibr 通过应用装配模块 pipeline 转换 Config 和资源声明后调用该入口。独立 Builder 默认选择 Native，另一实现为 OpenCode；OpenLibr 从业务配置的 `harness` 读取已选产品，并经 `HarnessProducts` 由应用边界映射为具体类。默认 `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`；OpenLibr 业务配置保存 `harness`、默认 model 选择、业务路径与 logging。
 
 **建模目标：明确执行包的共同能力、接口职责和产品扩展方式。** [调研](research/harness-products-and-modeling-evidence.md) 记录产品机制与差异。产品目标与扩展接口见 1.0、1.3，结构模型见第 3 节。
 
@@ -447,6 +447,9 @@ classDiagram
             +requireFresh(path, sourceRevision, harness) ModelConfig
             +refresh(path, builder) ModelConfig
         }
+        class ModelConfigDiscoveryError["ModelConfig.DiscoveryError"]
+        class ModelConfigCloseError["ModelConfig.CloseError"]
+        class ModelConfigPublicationError["ModelConfig.PublicationError"]
         class ModelSpec {
             +provider : String
             +name : String
@@ -568,6 +571,21 @@ classDiagram
         class ToolCall
     }
     namespace Construction {
+        class _StaticInputs {
+            <<protected value>>
+            +harness : HarnessConfig
+            +env : _StaticEnvironment
+            +provider_config : ProviderConfig
+            +model() Optional~ModelSpec~
+        }
+        class _StaticEnvironment {
+            <<protected value>>
+            +workspace : Optional~Path~
+            +paths : Tuple
+            +env_vals : Mapping
+            +mode : String
+            +fromBuilder(builder) _StaticEnvironment
+        }
         class AgentConfigBuilder {
             +AgentConfigBuilder(source)
             +env : EnvConfigBuilder
@@ -683,6 +701,9 @@ classDiagram
     ProviderConfig *-- "0..*" ProviderEntry : entries
     ProviderEntry *-- "0..*" ModelEntry : models
     ModelConfig ..> Harness : refresh 使用实际实例
+    ModelConfig ..> ModelConfigDiscoveryError : 构建或发现失败
+    ModelConfig ..> ModelConfigCloseError : 资源回收失败
+    ModelConfig ..> ModelConfigPublicationError : 缓存发布 I/O 失败
     ModelConfig *-- "0..*" ModelSpec : specs
     AgentConfig o-- "0..1" ModelSpec : 构造期固定模型（不持久化）
     Agent ..> ModelSpec : 构造时验证发现结果
@@ -692,6 +713,8 @@ classDiagram
     AgentConfigBuilder ..> AgentConfig : 构建时静态校验
     AgentConfigBuilder ..> ModelConfig : 发布后失效缓存
     AgentConfigBuilder ..> Harness : validate(cfg)
+    AgentConfigBuilder ..> _StaticInputs : 发布校验的只读快照
+    _StaticInputs *-- _StaticEnvironment : env
     AgentConfigBuilder ..> EnvConfig : env() 快照
     AgentConfigBuilder *-- EnvConfigBuilder : env
     EnvConfigBuilder *-- EnvValsBuilder : env_vals
@@ -726,6 +749,8 @@ classDiagram
 Utils 对应 `openlibr.agent.utils` 的配置、持久化与上下文；Construction 对应 `openlibr/agent/utils/configbuilder.py`；Orchestration、HarnessLayer、Execution 分别对应 agent、harness、exec。Builder 构造并冻结静态字段。`HarnessConfig` 保存实现类值与自由 JSON options；配置公共层校验 JSON 形状并冻结独立副本，不导入执行类。产品规则由 Harness 在构建时校验，`validateExecutionPolicy` 在构造 Harness 时校验执行条件，详见 3.2。`prepare` 是可选入口，不属于 OpenLibr 生产构造路径。`ModelSpec` 是 `ModelConfig.specs` 的元素，也是 `AgentConfig` 在构造期持有、不写入配置文档的模型值。
 
 Builder 拥有静态配置的读取、候选与发布；ModelConfig 拥有缓存，Agent 上下文仓库使用 cfg 的只读目录。管理视图与产品映射属于应用边界，不属于运行 cfg 或 Builder。具体事务、冲突和缓存契约见 3.2.1。
+
+`_StaticInputs` 与 `_StaticEnvironment` 是 Builder 内部的不可变发布校验视图，由 Builder 冻结静态输入，不创建运行 cfg 或工作区。`build()` 则先组成一个 AgentConfig，调用 `validate(cfg)` 校验该对象并返回同一对象。
 
 ### 3.1 调用与完成接口
 
@@ -769,7 +794,7 @@ Builder 拥有静态配置的读取、候选与发布；ModelConfig 拥有缓存
 
 ### 3.2.1 静态配置管理和模型缓存
 
-以下均为目标接口。目录参数 `root: str | Path | None` 的 None 在类级加载／创建／更新中表示默认 adapter 目录；实例 `saveTo` 的默认目标按下文确定。其他路径原样使用。`loadFrom(root=None, *, impl=None) -> AgentConfigBuilder` 只读取一次并返回同一文档的值与 revision；缺失、损坏或格式不符直接报错。Builder 的只读属性 `provider_config: ProviderConfig` 返回不可变快照，`revision: int | None` 为该快照发布身份，None 表示无发布身份；`directory() -> Path` 返回当前关联的 adapter 目录，`contextDirectory() -> Path` 返回其下 `contexts/`，均不读盘。无来源 Builder 使用默认目录。加载时不自行选择产品，构建前必须显式绑定 impl。`AgentConfigBuilder(source)` 复制构建输入与关联目录，不复制 revision 或发布身份；`toBuilder()` 同样如此。目录只是定位而非发布身份，构建所得 cfg 使用该目录下的 `contexts/`；显式跨目录发布返回的 Builder 改用目标目录，原对象不变。GET 和候选回调直接读取同一 Builder 的公开属性，不 build、不再读文件、不访问私有字段。候选的 revision 为其编辑基线，不能把已修改候选当作该 revision 的已发布内容。
+Builder 用受保护的 `_StaticInputs` 与 `_StaticEnvironment` 只读投影把静态字段交给统一 Harness 校验，不分配运行配置或工作区；其字段沿用 cfg 风格。目录参数 `root: str | Path | None` 的 None 在类级加载／创建／更新中表示默认 adapter 目录；实例 `saveTo` 的默认目标按下文确定。其他路径原样使用。`loadFrom(root=None, *, impl=None) -> AgentConfigBuilder` 只读取一次并返回同一文档的值与 revision；缺失、损坏或格式不符直接报错。Builder 的只读属性 `provider_config: ProviderConfig` 返回不可变快照，`revision: int | None` 为该快照发布身份，None 表示无发布身份；`directory() -> Path` 返回当前关联的 adapter 目录，`contextDirectory() -> Path` 返回其下 `contexts/`，均不读盘。无来源 Builder 使用默认目录。加载时不自行选择产品，构建前必须显式绑定 impl。`AgentConfigBuilder(source)` 复制构建输入与关联目录，不复制 revision 或发布身份；`toBuilder()` 同样如此。目录只是定位而非发布身份，构建所得 cfg 使用该目录下的 `contexts/`；显式跨目录发布返回的 Builder 改用目标目录，原对象不变。GET 和候选回调直接读取同一 Builder 的公开属性，不 build、不再读文件、不访问私有字段。候选的 revision 为其编辑基线，不能把已修改候选当作该 revision 的已发布内容。
 
 `createFrom(root, sections, *, impl, validateCandidate=None) -> AgentConfigBuilder` 要求目标文件不存在，构造候选、执行静态校验及可选 `validateCandidate(builder)`，成功后以 revision 0 发布并返回已发布 Builder。`updateFrom(root, patch, *, expectedRevision, impl, validateCandidate=None) -> AgentConfigBuilder` 读取一次快照、校验期待 revision、在副本上应用 patch、执行同样校验；发布时重新核对目标 revision，相同才以 revision 加一发布并返回新 Builder。回调在发布前调用，可读取候选但不得修改它；异常阻止发布。sections 是仅含 `provider_config` 的完整映射；patch 也只允许 `provider_config`，其中每个 provider 的完整条目替换同名条目，值为 null 删除同名条目，省略的 provider 保持不变；删除不存在的名称报错。revision、运行字段、未知键及不完整条目均拒绝。读取端与候选校验不创建文件或运行 Harness。
 

@@ -144,11 +144,13 @@ else:
         print(f"Created {launcher}; add {local_bin} to PATH using your shell's ({shell}) syntax.")
     print("Direct command: " + shlex.quote(str(launcher)))
 
-from openlibr.agent import AgentConfig
+from openlibr import Config
+from openlibr.agent import AgentConfigBuilder
 
-agentConfigFile = AgentConfig.adapterDirectory() / "config.json"
+agentDirectory = Config.agentDirectory()
+agentConfigFile = agentDirectory / "config.json"
 try:
-    AgentConfig.open()
+    AgentConfigBuilder.loadFrom(agentDirectory)
 except FileNotFoundError:
     print(
         "Agent configuration missing: create it in LibView -> Agent 配置 "

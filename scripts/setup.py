@@ -103,7 +103,7 @@ def reset_configurations(python: str) -> None:
     candidates = [Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "openlibr" / "config.json"]
     try:
         result = subprocess.run(
-            [python, "-c", "from openlibr.agent import AgentConfig; print(AgentConfig.adapterDirectory() / 'config.json')"],
+            [python, "-c", "from openlibr import Config; print(Config.agentDirectory() / 'config.json')"],
             capture_output=True, text=True, check=True,
         )
         agent_path = Path(result.stdout.strip()) if result.stdout.strip() else None
