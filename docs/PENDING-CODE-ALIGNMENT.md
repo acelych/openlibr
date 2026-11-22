@@ -4,6 +4,14 @@
 
 ## 当前状态
 
+### 恢复管理终审返工（`8b73573` + 当前工作树，目标未实现）
+
+当前 `ConfigurationEditor.update` 对所有设置 PUT 使用严格 `RunLog.maintenance(config)`，它拒绝任何保留 checkpoint；因此 Agent 配置或模型导致 add 失败后，即使运行已退出，LibView 也不能修复 OpenLibr model／harness。当前 `WorkflowInvocation` 已自持 RunLog，但 `_request_key` 与 `_seed` 可在同一实例再次调用时被复用；不得沿用本节下方旧基线对公开入口现状的判断。
+
+目标是 [WORKFLOW 1.1](WORKFLOW.md#11-全局设施的使用边界) 和 [LibView API](../libview/API.md#put-apiadminsettings)：`RunLog.maintenance(config)` 始终严格拒绝 checkpoint；现有 `ConfigurationEditor.update` 自行持有与运行相同的 state 锁，按原始 patch 的非空 model／harness 顶层键白名单执行完整受控保存，并在锁内严格只读检查真实 checkpoint、状态与库归属；拒绝混入 paths、logging 或其他字段、活跃运行、损坏和状态不明。共用低层锁及不足的状态读取／校验可由 RunLog／workflow 私有实现提供，不公开可绕过保护的上下文，不执行恢复或改写 checkpoint。保存继续使用 `Config.save(expectedRevision=revision)` 自取配置锁、两次复核 revision，候选经静态校验；锁竞争失败不等待。`SettingsView` 新增 `editableFields`，前端按字段控制并保留被阻止草稿。修复后原请求使用新实例重新预检与恢复。`WorkflowInvocation` 增加一次性消费状态，首个入口调用无论结果均消费实例，所有再次调用明确失败。
+
+验收须覆盖：活动锁下所有业务配置更新拒绝；有效非活动 checkpoint 下纯 model、纯 harness 和组合保存成功、混合 patch 连同无变化字段全部拒绝，revision 竞争不覆盖；GET 不写也不释放锁、观测不明禁用而 PUT 锁内复核；损坏 digest／封套／恢复结构、库身份不符均拒绝，合法 pending journal 不被误判，checkpoint 字节及库、路径、请求和材料不变；初始化、重置、配置创建和普通路径／日志修改仍拒绝；前端显示受限字段、可实际提交修复、冲突保留草稿；修复后新 invocation 用原请求恢复，变更材料或外部知识仍被拒绝。另验证同一实例成功、失败、错误操作或预检失败后再次调用均立即拒绝，新实例重新计算材料身份及加载 Agent 种子。仅剩 Git 收尾和 finish-only 维持原区别。上述为待实现验收，不是本次实测结果。
+
 `add`／`ask` 的预检、按状态创建 Agent 和业务收尾位于 `openlibr/workflows/invocation.py`。代码入口和对象关系见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。
 
 ### 业务入口终审决策与待对齐（基线 `6ac81d7` + 工作树）

@@ -804,7 +804,7 @@ OpenLibr 配置的 `harness` 与 Agent `config.json` 的 `provider_config` 由�
 
 LibView 的 Agent 区读取 Agent 配置、模型缓存与上下文，OpenLibr 区展示 harness、业务路径、logging 和默认 model 选择；管理面目标接口见 [LibView 设计](../libview/DESIGN.md)和 [API](../libview/API.md)，现有代码尚需对齐。普通 OpenLibr 表单不编辑 Agent 的 `agent`、`promptMode`、`permissions`；通用 CLI 仍提供产品选项。
 
-管理写入按范围分区：配置文件是否可写及运行锁／未处理 checkpoint 的全局保护决定配置保存能力；知识库初始化／重置等库操作能力另行判断。库路径未配置、库损坏、含外来条目或 symlink 指向，不阻止默认 model 和无关应用设置的保存；只有本次补丁修改 `paths.library` 时才验证对应路径范围，Agent 配置与原生配置路径由 Agent 区单独校验。新的安全库路径可以替换旧的坏库或外来库指向，旧目录保持原样。显式把已配置库改为 null 仍拒绝；原本为 null 且本次未编辑时，通用设置保存允许。字段细节和展示 DTO 由 LibView 第 11 节说明。
+管理写入按范围分区：配置保存受运行锁与 checkpoint 保护；知识库初始化／重置等库操作能力另行判断。目标例外是非活动、有效可恢复 add checkpoint 下，仅现有设置 PUT 可持同一运行锁修复 model／harness；其余配置字段和库操作仍被阻止，具体校验见 WORKFLOW 1.1。库路径未配置、库损坏、含外来条目或 symlink 指向，在无上述阻止条件时不阻止默认 model 和无关应用设置的保存；只有本次补丁修改 `paths.library` 时才验证对应路径范围，Agent 配置与原生配置路径由 Agent 区单独校验。新的安全库路径可以替换旧的坏库或外来库指向，旧目录保持原样。显式把已配置库改为 null 仍拒绝；原本为 null 且本次未编辑时，通用设置保存允许。字段细节和展示 DTO 由 LibView 第 11 节说明。
 
 执行包随 OpenLibr 一同安装，应用配置通过 Config 统一持久化。上游读取配置转换结果，应用默认路径和业务资源由下游声明。执行包的 JsonValue 定义在 openlibr.agent.utils，领域类型别名属于经验接口。上下文组合、默认值、环境命名、资源挂载与包初始化的职责见 AGENT 第 7 节。
 
@@ -988,7 +988,7 @@ RunLog.open(config, operation, *, checkpointKey=None) 创建上下文管理器�
 
 `KnowledgeLibrary.compareContents(before, after, *, visible=None) -> list[dict]` 用 `parseContents` 构建两个独立只读图，并复用 `history` 使用的 `_changesBetween` 变更定义；返回与历史同形的 `kind=experience/tag`、`change=created/updated/deleted` 记录，标签记录带 `name`，`visible` 过滤隐藏派生。它是纯函数，不读写文件、不生成 id，也不改变当前 graph 或历史状态。
 
-`RunLog.maintenance(config)` 是与 `RunLog.open` 共用同一 `.<state 文件名>.lock` 的管理互斥上下文：它非阻塞取得真实运行锁，锁内读取状态快照并在发现任何保留 checkpoint（含损坏、不可读或 digest 不符）时拒绝，不创建 runId、日志或 state.json，也不发布状态或写日志；锁文件的创建及状态父目录是可允许的互斥设施。退出只释放锁。管理操作不得改用只读活性采样代替该互斥。实际调用次序为：配置 GET 稳定读取原始字节并绑定 sourceRevision；配置 PUT 匹配 binding／请求 revision、构造并验证候选 Config，再进入 `RunLog.maintenance`，最后调用 `Config.save(expectedRevision=revision)`，配置锁只由 save 自行取得并两次复核；库操作仍在外层 `Config.lockFile` 内重新读取并匹配 revision，再进入 maintenance 调用库方法。
+`RunLog.maintenance(config)` 是与 `RunLog.open` 共用同一 `.<state 文件名>.lock` 的管理互斥上下文：非阻塞取得真实运行锁，锁内读取状态快照并在发现任何保留 checkpoint（含损坏、不可读或 digest 不符）时拒绝，不创建 runId、日志或 state.json，也不发布状态或写日志；锁文件的创建及状态父目录是可允许的互斥设施。退出只释放锁。管理操作不得改用只读活性采样代替该互斥。目标恢复修复由 `ConfigurationEditor.update` 持有完整受控操作，不改变 maintenance 合同；锁、原始 patch 和只读资格校验见 WORKFLOW 1.1，当前代码尚不支持恢复修复。配置 GET 稳定读取原始字节并绑定 sourceRevision；配置 PUT 匹配 binding／请求 revision、构造并验证候选 Config，在 state 锁内调用 `Config.save(expectedRevision=revision)`，配置锁只由 save 自行取得并两次复核；库操作仍在外层 `Config.lockFile` 内重新读取并匹配 revision，再进入严格 maintenance 调用库方法。锁均非阻塞，竞争直接失败。
 
 `KnowledgeLibrary.initialize(root)` 只接受不存在或仅含 `.openlibr.lock` 的空目录，建立三份空 JSONL，不初始化 Git、不创建空提交，已有任何知识文件或 `.git` 时拒绝；`reset(root)` 在保留同一 `.openlibr.lock` inode 和库根目录的前提下删除旧三份 JSONL 与库自身 `.git`，再建立新的空库，不归档、不保留历史或身份预留。两者都返回 `{path, status, counts:{facts,derived,tags}, git:false}`，其中状态为 `initialized` 或 `reset`；都通过公开 `KnowledgeLibrary.lockRoot(root)` 取得库锁，实例 `lock()` 复用该实现。管理入口先做专用目录白名单校验（除三份 JSONL、`.git`、`.openlibr.lock` 外不得有其他顶层资源），拒绝危险根路径、符号链接祖先或知识文件、外部 gitdir／common-dir／linked worktree 登记及跟踪非知识文件的仓库；核心承担库范围基本校验，配置、日志、state 和会话的资源重叠由后端结合 Config 继续检查。重置不依赖严格 JSONL 解析，因此损坏库仍可安全重置；删除后初始化失败必须报告实际剩余现场，不伪装回滚成功。这些是库级生命周期操作，不是把初始化／reset 变成普通知识 CRUD。
 

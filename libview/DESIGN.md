@@ -172,8 +172,6 @@ classDiagram
         +update(request) AgentView
         +models(refresh) ModelsView
         +refreshModels() ModelsView
-        +cachedModels() Optional~ModelConfig~
-        +requireFreshModels() ModelConfig
         +products() Product[]
         +contexts() String[]
     }
@@ -215,6 +213,7 @@ classDiagram
         +library : JsonObject
         +writable : Boolean
         +blockedReason : String
+        +editableFields : String[]
     }
     class ChecksView {
         <<HTTP DTO>>
@@ -400,8 +399,8 @@ classDiagram
     AgentSettingsService ..> Harness : impl 元数据／parseModel
     Harness ..> ModelSpec : parseModel／发现
     AgentSettingsService ..> ModelConfig : 模型缓存视图
-    AgentSettingsService ..> Harness : 刷新时构造并关闭实例
-    AgentSettingsService ..> MessageSanitizer : 错误脱敏
+    ModelConfig ..> Harness : 刷新时构造并关闭实例
+    AgentSettingsService ..> MessageSanitizer : 固定错误映射
     AgentSettingsService ..> AgentView : 投影
     AgentSettingsService ..> ModelsView : models()
     AgentSettingsService ..> Product : products()
@@ -440,6 +439,8 @@ classDiagram
 静态配置由 `AgentConfigBuilder.loadFrom(root, impl=impl)` 一次读取：视图的 provider 内容与 revision 必须来自同一 Builder。`createFrom`／`updateFrom` 校验并发布，跨配置的默认 model／provider 校验经只读 `validateCandidate(builder)` 注入；上游不依赖 OpenLibr Config。HTTP 整体替换 provider 映射时，应用根据同一 revision 的快照生成逐 provider 替换及删除 patch，并以该 revision 调用 `updateFrom`；冲突必须拒绝，不能以新快照静默重试。发布后 Builder best-effort 失效缓存。
 
 `ModelConfig` 按显式 `models.json` 路径加载、失效和要求新鲜；`refresh(path, builder)` 从同一已发布 Builder 快照构造并关闭实际 Harness，记录 `sourceRevision` 与 harness，详情见 AGENT 3.2.1。只读 GET 和候选回调使用 Builder 的 `provider_config`、`revision`、`directory()`、`contextDirectory()`，不 build、再读或访问私有字段。上下文目录来自同一 adapter root；运行 cfg 只读携带该目录，Agent 仓库方法读写上下文。默认 root 为 `~/.agents/adapter`，显式 root 原样使用，与 OpenLibr 配置目录无关。两个管理面不混合 patch 或互相写回。
+
+管理错误、检查失败和不可用原因只使用固定文本或已知校验错误的受控映射；不回显提交值、路径或第三方异常原文。成功视图仍按 API 契约返回可编辑配置、路径和模型值。
 
 `MonitorSnapshot`、`SettingsView`、`ChecksView`、`ModelsView`、`AgentView`、`Product`、`LibraryAdminResult` 等返回值是 LibView HTTP 展示 DTO，不是新的 OpenLibr 领域对象或公开 Python 实体，也不是 checkpoint schema 或状态机。监控路径不继承 controller，不调用业务推进、恢复、保存、加写锁或 finalize 接口；管理路径只经第 11 节公开入口保存配置、初始化和重置库，不推进 controller 业务状态。
 
@@ -742,7 +743,7 @@ libview/
 
 ## 11. 配置与知识库管理
 
-观测页面只读，配置和知识库管理使用显式写入口。以下 Agent 配置管理是目标设计，代码尚需对齐；初始化和 reset 是库级生命周期操作。
+观测页面只读，配置和知识库管理使用显式写入口。以下 Agent 配置管理和 checkpoint 期间受限修复是目标设计，代码尚需对齐；初始化和 reset 是库级生命周期操作。
 
 ### 11.1 页面与能力
 
@@ -779,13 +780,14 @@ OpenLibr 保存改变后的非空 model 或切换 harness 后保留非空 model 
 ### 11.2 配置保存与生效
 
 - 页面绑定服务当前监控的 OpenLibr 配置；Agent root 独立选择，默认为 `~/.agents/adapter`，不从 OpenLibr 配置目录推导。浏览器不传任意路径。库路径不得与应用资源或默认／显式 adapter root 重叠；该保护是静态检查，不要求 Agent 配置可读，也不构成运行隔离。
-- 可写性是两个独立结论：顶层 `settings.writable`／`blockedReason` 只表示配置文件是否可写，并仍受运行锁和未处理 checkpoint 的全局保护；`library.writable`／`blockedReason` 只表示知识库初始化／重置等库操作是否可用。两者不互相冒充。
+- 可写性是两个独立结论：`settings.writable` 表示至少一个配置字段可编辑，`editableFields` 列出允许的顶层字段，完全阻止时为空且 `blockedReason` 说明原因；部分可写时 `blockedReason=null`，页面另行说明恢复修复限制。`library.writable`／`blockedReason` 只表示库操作是否可用。普通可写时开放四个配置顶层字段；确认非活动有效可恢复 add／merge checkpoint 时只开放 model／harness，库操作仍禁用。运行锁占用、状态不明、损坏或不可信时全部禁用。
 - 库路径为 None、库已损坏、包含外来条目或 symlink 指向，只影响库操作和本次涉及库路径的变更，不阻止模型、日志或其他无关应用设置的保存。知识库初始化／重置仍按库自身条件严格校验。
 - 只有本次补丁明确修改 `paths.library` 时才验证库路径范围；保存模型、日志或其他无关设置时不因当前库不可用而失败。改为非空模型时只进行上述静态校验。新的安全库路径可以替换旧的坏库、外来条目或 symlink 指向，旧目录保持原样，不被删除、清理或迁移。
 - 用户显式把已配置的库路径改为 null 或空字符串仍拒绝；原本为 null 且本次未编辑库路径时，通用设置保存允许。未配置库只使库操作保持禁用，并提示先在应用分区填写并保存路径。
 - OpenLibr 区与 Agent 区使用独立 patch，分别保存业务配置和 provider 配置。Agent 保存以前述候选回调核对默认 model，发布成功后由 Builder best-effort 失效模型缓存；失败不回滚已发布配置。模型缓存缺失或损坏不阻止模型及其他业务设置保存。
 - GET 稳定读取原始配置字节并绑定 `sourceRevision`；`SettingsView` 只投影 OpenLibr 业务 `harness`、默认 `model`、业务 `paths` 与 `logging`，不内嵌 Agent 配置；凭据类字段按既有设置投影返回 null 并列入脱敏字段。PUT 基于该读取结果构造候选配置，只替换明确提交的字段；改变为非空 model 或切换 harness 后保留非空 model 时按上述快照静态校验。
-- 实际保存次序是：PUT 先比较 binding／请求 revision，验证候选 Config，再进入 `RunLog.maintenance` 取得 state 互斥并拒绝保留 checkpoint，最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核 revision。调用方不得在 `save` 外再嵌套 `Config.lockFile`，避免同一 flock 自冲突。
+- 目标保存次序是：`ConfigurationEditor.update` 接收原始 patch，先比较 binding／请求 revision 并验证候选 Config，再自行非阻塞取得与运行相同的 state 锁；锁内按 WORKFLOW 1.1 判定真实 checkpoint、状态与归属，有 checkpoint 时只接受顶层键非空且全为 model／harness 的原始 patch，任何夹带字段均不可部分保存。最后由 `Config.save(expectedRevision=revision)` 自行取得配置锁并在锁内两次复核 revision，state 锁持有到保存结束。共用保护锁和读取可由所属对象的私有原语提供，不提供宽松的公开上下文；普通 `RunLog.maintenance` 始终拒绝 checkpoint。调用方不得在 `save` 外再嵌套 `Config.lockFile`，避免同一 flock 自冲突。库操作顺序相反，但锁均非阻塞，竞争直接失败。运行锁竞争和不可信状态失败关闭；修复不改变 state、库、请求、材料或路径。
+- GET 只做只读观测，不解锁、不授予写入；观测不足以确认时禁用，最终以后端锁内判定为准。前端按 `editableFields` 禁用路径、日志和库操作，同时允许编辑 model／harness；保存只发送用户改动且属于允许集合的字段，若现有草稿含被禁止字段则提示移除或另存，不能静默丢弃后提交。409 保留草稿并要求刷新；保存成功提示用原请求及材料、重新加载的配置创建新 invocation 重试。
 - 配置保存影响后续调用，不在线更换当前 Agent 的 harness、model 或权限。锁竞争、revision 不符或文件被外部改写都明确失败并保留原文件。
 - 观测页面仍保持只读；管理操作走显式写入口。同源保存成功后重新读取实际配置、失效相关采样／图／历史缓存并返回最新 `SettingsView`。
 
@@ -799,7 +801,7 @@ OpenLibr 保存改变后的非空 model 或切换 harness 后保留非空 model 
 
 执行前应展示目标库及将删除其 Git 历史的结果；只处理经校验的专用知识库目录（顶层只允许三份 JSONL、`.git` 和 `.openlibr.lock`），不能因为配置的路径包含其他资源就一并删除。拒绝危险根路径、符号链接祖先或知识文件、外部 gitdir／common-dir／linked worktree 登记及跟踪非知识文件的仓库。配置、认证、日志、会话与 checkpoint 不因“重置知识库”被顺带删除。删除后初始化失败必须如实报告实际剩余现场，不能宣称已恢复旧库或重置成功；核心不回滚成假成功。
 
-管理写入必须与 CLI 共享 OpenLibr 的运行／库互斥规则；只读活性采样不是写锁。库被占用或存在未处理 checkpoint 时不直接覆写现场。公开入口已经收拢在 OpenLibr：`RunLog.maintenance` 复用 CLI 的 state 锁并拒绝 checkpoint，`KnowledgeLibrary.lockRoot` 复用 CLI 的 `.openlibr.lock`；LibView 不自行取得或替换这些锁。
+管理写入必须与 CLI 共享 OpenLibr 的运行／库互斥规则；只读活性采样不是写锁。库被占用或存在未处理 checkpoint 时不直接覆写现场。`RunLog.maintenance` 复用 CLI 的 state 锁并始终拒绝 checkpoint；设置修复由 `ConfigurationEditor.update` 使用相同底层锁完成受控操作，不能将锁本身当作授权。`KnowledgeLibrary.lockRoot` 复用 CLI 的 `.openlibr.lock`。
 
 ### 11.4 实施顺序与验证
 
@@ -818,9 +820,9 @@ OpenLibr 保存改变后的非空 model 或切换 harness 后保留非空 model 
 | `Config.revision(configFile)` | 返回原始文件字节的 sha256；文件不存在返回 None |
 | `Config.lockFile(configFile)` | 在 `.<config 文件名>.lock` 上非阻塞独占；竞争以 `ConfigBusyError` 失败 |
 | `Config.save(*, expectedRevision=未传)` | 始终在配置锁内以 0600 原子替换；给定 revision 时在入锁和发布前两次比较原始文件，不符抛 ValueError 并保留原文件；None 使用 createOnly 链接语义要求文件仍不存在 |
-| `RunLog.maintenance(config)` | 取得与 CLI 相同的 `.<state 文件名>.lock`，锁内读取快照并拒绝任何保留 checkpoint（损坏也拒绝）；可创建锁文件及父目录作为互斥设施，但不创建运行、日志或 state，退出只释放锁 |
+| `RunLog.maintenance(config)` | 取得与 CLI 相同的 `.<state 文件名>.lock`，锁内拒绝任何保留 checkpoint（损坏也拒绝）；可创建锁文件及父目录作为互斥设施，但不创建运行、日志或 state，退出只释放锁。恢复修复由 `ConfigurationEditor.update` 受控执行，目标规则见 WORKFLOW 1.1；尚未实现 |
 | `KnowledgeLibrary.initialize(root)` | 只接受不存在或仅含锁文件的空目录，创建三份空 JSONL，不建 Git；返回 `{path, status:"initialized", counts:{facts:0,derived:0,tags:0}, git:false}` |
 | `KnowledgeLibrary.reset(root)` | 保留库根与 `.openlibr.lock` inode，删除旧三份 JSONL 和库自身 `.git`，建立新空库；返回 `status:"reset"` 的同形结果 |
 | `KnowledgeLibrary.lockRoot(root)` | 不加载 graph 的公开库锁；实例 `lock()` 复用同一实现 |
 
-实际调用次序如下。配置 GET 稳定读取原始字节，把 `sourceRevision` 绑定到当前配置；配置 PUT 先匹配 binding／请求 revision，构造并验证候选 Config，再进入 `RunLog.maintenance(config)`，最后调用 `Config.save(expectedRevision=revision)`；配置锁只由 `save` 取得并在锁内两次复核 revision。库操作仍在外层 `Config.lockFile(boundConfigPath)` 内重新读取配置并匹配 revision，随后进入 `RunLog.maintenance(config)`，最后调用 `KnowledgeLibrary.initialize`／`reset`，由库方法取得同一 `.openlibr.lock`。checkpoint 保护和锁竞争都直接失败，不排队、不覆写。无效目标、已有库或不安全目录抛 ValueError（后端映射为拒绝），删除或新库写入失败抛 OSError 并附实际剩余现场。管理与日常 CRUD 分开，初始化／reset 不进入普通经验编辑接口。
+当前实现的配置 PUT 对任何 checkpoint 均拒绝；目标受限修复次序见 11.2。库操作仍在外层 `Config.lockFile(boundConfigPath)` 内重新读取配置并匹配 revision，随后进入严格的 `RunLog.maintenance(config)`，最后调用 `KnowledgeLibrary.initialize`／`reset`，由库方法取得同一 `.openlibr.lock`。库操作的 checkpoint 保护和锁竞争都直接失败，不排队、不覆写。无效目标、已有库或不安全目录抛 ValueError（后端映射为拒绝），删除或新库写入失败抛 OSError 并附实际剩余现场。管理与日常 CRUD 分开，初始化／reset 不进入普通经验编辑接口。

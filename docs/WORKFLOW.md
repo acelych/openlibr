@@ -29,7 +29,9 @@ Config、RunLog、知识库、业务 controller 与 checkpoint 属于 OpenLibr�
 
 `WorkflowInvocation` 为公开 add／ask 调用拥有 `RunLog` 作用域；chat 由 `CliApplication` 在 Config.load 后打开并关闭顶层运行作用域，`ChatInvocation` 只在该作用域内发布阶段、调用 Agent 和请求结果收尾；独立 chat 的 Python 调用方显式建立作用域。一次 runId 可以包含多个 runner invocationId。Agent 与 Harness 不打开或修改 state.json；运行日志不能作为提交回执。workflow runner 已记录任务消费、状态／阶段／对象计时和推进；Agent／Harness／exec 内部事件尚未接入日志。
 
-配置 GET 的 sourceRevision 绑定读取的原始字节。PUT 先检查 binding／请求 revision、验证候选 Config，再进入 `RunLog.maintenance` 的真实 state 锁，拒绝保留 checkpoint；`Config.save(expectedRevision)` 自行取得配置锁并在锁内复核，调用方不重复嵌套配置锁。库初始化／重置在外层配置锁内复核 revision，再取 maintenance 与同一 `.openlibr.lock`。maintenance 不创建运行、日志或 state，只允许建立锁及其父目录；活性采样不能代替真实锁。
+配置 GET 的 sourceRevision 绑定读取的原始字节。普通 PUT 先检查 binding／请求 revision、验证候选 Config，再进入 `RunLog.maintenance` 的真实 state 锁并拒绝保留 checkpoint。设置 PUT 的恢复修复由 `ConfigurationEditor.update` 执行下述受控操作。`Config.save(expectedRevision)` 自行取得配置锁并在锁内复核，调用方不重复嵌套配置锁。库初始化／重置在外层配置锁内复核 revision，再取 maintenance 与同一 `.openlibr.lock`。配置保存按 state 锁→配置锁，库操作按配置锁→state 锁；两种锁均非阻塞，竞争直接失败，不等待形成死锁。maintenance 不创建运行、日志或 state，只允许建立锁及其父目录；活性采样不能代替真实锁。
+
+恢复修复目标契约：现有 `ConfigurationEditor.update` 接收原始请求及 patch，并负责从校验到保存的完整受控操作，不向调用方交出允许任意写入的上下文。它非阻塞取得与运行完全相同的 state 锁并一直持有至配置保存结束；锁竞争一律拒绝，不能根据 PID、status 或 GET 推断运行已停止。锁内无 checkpoint 时按普通设置保存；有 checkpoint 时原始 patch 顶层键必须非空且全部属于 `model`、`harness`，混入任何其他字段（包括值不变的 paths／logging）均整体拒绝。锁内必须只读严格验证真实 state 封套、版本、digest、add／merge 身份、必要恢复结构及其与绑定配置的库身份一致，无法确认、损坏或不可信均拒绝。此检查不运行恢复、不安装 journal、不修改 state，也不代替重试时对原请求、材料、知识、Git 基线和完整 controller 的校验；待安装的合法 journal 不因存在而自动视为损坏。共用锁原语和必要的状态读取／校验可归 RunLog／workflow 所有者的私有实现，不复制解析，不把低层锁发布为授权公共 API，也不以 digest 单独证明可恢复。候选配置按原始 patch 构造并静态校验，保存由 `Config.save(expectedRevision=revision)` 在 state 锁内取得配置锁并两次复核原始文件 revision；竞争失败不覆盖。保存只改变业务配置的 model／harness，保留库、所有路径、请求、材料及 checkpoint 原文。修复后用原请求和材料、新加载配置创建新的 `WorkflowInvocation` 重试；恢复仍可能因基线或实际 Agent 发现失败而拒绝。`RunLog.maintenance(config)` 始终保持严格合同，不增加可绕过 checkpoint 的开关或等价公开上下文。
 
 ### 1.2 模块责任与唯一业务基线
 
@@ -151,7 +153,7 @@ controller 与 WorkflowTask 由 OpenLibr 持有。业务任务通过下游提供
 
 `environment` 是本次 workflow 的完整装配环境；两个入口省略时都在应用边界取进程环境，作为 `EnvConfig.env_vals` 的覆盖来源，不参与运行可见范围。
 
-CLI 和 Python 调用方均以 `WorkflowInvocation(config, request).runAdd()` 或 `.runAsk()` 发起整轮，接收 `WorkflowResult`。调用方不计算 requestKey、不打开或绑定 RunLog，也不负责 finish；公开构造不接受可选 run 或其他绕过持久化的入口。方法与请求操作须一致，错误请求失败关闭。
+CLI 和 Python 调用方均以 `WorkflowInvocation(config, request).runAdd()` 或 `.runAsk()` 发起整轮，接收 `WorkflowResult`。调用方不计算 requestKey、不打开或绑定 RunLog，也不负责 finish；公开构造不接受可选 run 或其他绕过持久化的入口。方法与请求操作须一致，错误请求失败关闭。每实例只允许一次入口调用：第一次调用进入方法即原子消费实例，包括参数／操作不符、预检失败、异常、取消及成功；并发或此后任一 `runAdd()`／`runAsk()` 均立即明确报错，不能复用缓存的 requestKey、材料校验或 Agent 种子。重试须以当前配置和原请求新建实例并重新预检。
 
 调用的顺序和失败边界由同一个 `WorkflowInvocation` 负责：
 
@@ -175,6 +177,7 @@ classDiagram
     direction LR
     class WorkflowInvocation {
         +WorkflowInvocation(config, request)
+        -_consumed : bool
         +runAdd() WorkflowResult
         +runAsk() WorkflowResult
     }
