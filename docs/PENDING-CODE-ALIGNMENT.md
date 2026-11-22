@@ -8,6 +8,63 @@
 
 `AgentConfig` 统一管理运行资源，sandbox 按 `(Path, bool)` 在原位置授权。`AgentResult` 记录运行事实；导出临时工作区由调用方显式发起。默认模型留空时的发现行为另议。
 
+### 未通过：静态配置的读写依赖动态 cfg（`f165504`）
+
+撤回配置职责已对齐的判断。按 [Agent API 设计哲学](AGENT.md#250-api-设计哲学)，Builder 表达静态资源配置，`build()` 产生一个 Agent 的动态资源配置 `cfg`，由 Harness 和 exec 共用。静态配置文件只记录构建输入中约定持久化的部分；读取、修改或保存这份文件，应当能在没有任何 Agent、也不构造 `cfg` 的情况下完成。文件 revision 用来判断能否覆盖某次发布，和某个 Agent 实际使用哪些资源是两个问题。
+
+当前实现将这条依赖倒置，影响的是整条配置链：
+
+- `openlibr/agent/utils/config.py`：`AgentConfig._decode` 从文件产生 `cfg`，`_encode` 又从 `cfg` 取值写回文件。创建、修改和发布静态设置都经过这个类型。删掉 `open()` 或把调用改成 `loadFrom()` 不改变归属。
+- `openlibr/agent/utils/configbuilder.py`：Builder 缺少 provider 输入时，`_providerConfigFromStore()` 先加载一个 `AgentConfig`，只取其中的 provider 配置，随后 `_compose()` 再构建真正要用的 `cfg`。
+- `openlibr/pipeline.py`、`openlibr/workflows/invocation.py`：新请求还没有 Agent，就先读出 `cfg` 再 `toBuilder()`。一次请求固定一份输入、按业务状态分别构建 Agent 的需求成立；这个需求本身不要求反向构造 Builder。
+- `libview/backend/libview/admin/agent.py` 和 `scripts/install-openlibr.sh`：查看或更新设置、检查安装后的配置文件，也依赖运行时配置类型。设置页、安装脚本和使用它们的测试都是公开契约的消费者，不能只修改 workflow 调用点。
+
+设计文本也有冲突：[AGENT 对象生命周期](AGENT.md#251-对象语义和生命周期)既把 `cfg` 定义为每个 Agent 唯一的运行时配置，又将配置文件的发布归给它；[应用装配](WORKFLOW.md#21-构造入口与所有权)及现行 UML 记录了这条调用链。图和代码相符只能证明描述了现状，不能证明这个分工成立。
+
+修复的判据是依赖方向：静态配置在 Builder 一侧完成读写和版本冲突检查；创建 Agent 时从静态输入构建它的 `cfg`；修改共享配置不会追改已构建的 Agent，关闭一个 Agent 也不会发布配置。文件格式、严格校验和原子发布仍须成立。模型发现、发现结果缓存、上下文保存各有各的生命周期，不能因为也涉及文件，就随配置 JSON 一并搬到 Builder。此项在设计、代码和实际调用方同时满足这些条件之前保持未通过。
+
+### 配置问题为什么通过了此前的审查
+
+**文档写错了职责。** Builder 描述静态资源配置，`cfg` 是为一个 Agent 构建的动态资源配置；这条分界适用于所有 `XxxConfig`。但 `AGENT.md` 的对象生命周期表又把静态配置持久化交给 `AgentConfig`，`DESIGN.md` 的应用装配说明甚至点名调用 `AgentConfig.open(impl=...)`。不能把这项具体规定当成设计哲学的佐证；它本身就和原则冲突。
+
+**执行照着错误的细则做了。** 新请求还没有 Agent，却先得到 `cfg`，随即调用 `toBuilder()` 才拿到真正需要的构建输入。实现走到这一步时，就该报告文档冲突。已有 Agent 派生新 Builder 是合理用法，首次加载静态设置却需要同样的往返，是两件不同的事。
+
+**审查把主代理自检当成了设计判断。** UML、实现和测试都沿用了同一个错误前提，它们互相匹配不是三份独立证据。按已有的[审查者提示词](../AGENTS.md#审查者提示词)，即使没有用户点名某个方法或目录，审查也应从下游的目的出发，判断整条调用链的职责和生命周期是否讲得通。此次独立判断本应是：用户只想读取构建输入，却必须先拿到构建结果；因此结构不通过。用户指出的例子解释了问题，不能据此把审查范围缩到这个例子。
+
+### 独立设计审查记录与待决问题（代码 `f165504`）
+
+第三轮独立盲审会话为 `ses_dfbf19222ffePHtf5qTGpBVa4O`，审查角色提示词单独提交于 `8b42b31`。本节按用户提供的审查要点记录并结合仓库调用链定位；当前未取得该会话原文，不能作为逐字引述或补充归因。前两轮的相关观点与已有记录合并在对应问题中。下节主代理探针是另行取得的实测证据，不能反过来充当盲审输入或盲审实测。
+
+生产调用方的目的只是提交一次 `add`，让程序按业务状态完成工作。`WorkflowInvocation._settingsForRequest` 先以 `config.harnessImplementation(implementations)` 选出 `impl`，再以 `AgentConfig.open(impl=impl)` 读取 `settings`；`_seedFor` 调用 `settings.toBuilder()` 得到种子，补 sandbox、环境、模型及业务工具授权；每个状态从种子准备自己的 builder，`Agent(builder)` 再调用 `build()` 得到该 Agent 的 `cfg`。证据见 `openlibr/workflows/invocation.py`、`openlibr/agent/agent.py`。从存储设置构造 cfg 再还原 builder 的往返没有新增业务信息，新增的信息是之后的模型、授权与运行资源；静态 JSON／revision 的读写和每个 Agent 生效快照／资源的生命周期应分开。静态设置修改不能追改已启动的 Agent。
+
+盲审提出过 `store.load → with_execution → Agent(execution)` 作为说明职责分离的可选写法，这是审查建议，不是已批准接口；用户明确的构造方向仍是 **Builder → cfg**。同一进程嵌入不同配置来源时也需要能分别指定来源，不能靠全局 `OPENLIBR_AGENT_DIR` 切换；当前上游读取该环境变量见 `openlibr/agent/utils/config.py`。来源身份、revision 与生效资源怎样表达须在设计中解决，不能仅改名或增加隐式全局状态。
+
+每个业务状态新建 Agent，而 [AGENT](AGENT.md#250-api-设计哲学) 及构造契约要求每次构造实时发现模型、发现失败即构造失败。由此静态推断，模型目录暂时不可用会阻断后续状态，即使所选模型先前已通过发现；状态数也会放大对目录服务可用性的依赖。这是设计权衡，不是本轮在线故障实测。留空模型的发现策略此前已搁置；是否复用经过约束的发现结果或调整发现时机属于审查建议，尚未批准，也不能把当前明确的构造契约描述成已经改变。
+
+业务要求 Agent 能调用 task／seek CLI 并只访问授权材料，授权语义由 OpenLibr 决定，产品适配负责表达所需工具和运行资源。`_seedFor` 对 Native 精确类型设置 `run_command`，`ClientResources.runtimePaths` 对 OpenCode 精确类型添加产品路径：源码表明继承实现不会命中相应分支，下节 Native 子类探针另有实测；OpenCode 子类受影响是代码推断。一般 adapter 的能力／资源声明如何与应用授权组合仍待设计；未知 adapter 或无法落实所需能力时应明确失败、说明缺失，不能静默扩大权限或宣称可执行。通用 `provider_config` 的 gateway、api_key、models 形状适合现有约束下的接入，不能据此认定它可表达所有产品的认证、凭据来源和传输方式；扩展前应确定适用边界及敏感信息归属。
+
+值得保留的设计是：controller 持有业务进度，提交即时校验和消费，跨状态另行确认；失败时保留真实轮次；工作区由 Agent 管理而 context 由调用方持有。这些边界让使用者区分提交、会话结束和业务完成。checkpoint 恢复的是已提交的业务现场、任务与回执，不保证重放 Agent 本地中间产物或产品会话；因此恢复后仍需依据已保存的业务状态继续，而不能假定此前临时文件和上下文历史存在。
+
+`stateComplete` 已成立但 `stateEndConfirmed` 未成立时，finish-only 以精简上下文完成会话结束确认，避免重新提交已消费工作；它仍需执行 Agent，因而依赖配置、产品和模型发现。已进入 finalizing、只剩知识 Git 提交或版本确认的恢复则是程序收尾，不应为此构造 Agent；二者不能混为一谈。见 [WORKFLOW 4](WORKFLOW.md#4-运行期间的任务协议与-cli-交互) 及下节 Git 收尾探针。
+
+可观察的后续验收证据应包括：公开 Builder 读取同次 provider／revision 与目录，候选不 build、不重读；全部发布入口在共享目录锁下递增已有 revision，包括显式覆盖；历史候选按来源 revision 与 harness 匹配，失效失败及旧发现迟到均不能冒充新快照，旧格式提示刷新；相同 revision 与 harness 的不同 OpenCode 原生来源或独立改写不能被宣称为已验证，手工输入在无缓存时可离线静态保存，实际 Agent 构造仍实时发现并在模型缺失时失败；刷新、静态查看、检查与错误均说明历史候选的局限且不泄露凭据；两文件并发修改时只承诺本文件，运行／刷新复核组合；两个来源在同进程互不串扰，已创建 Agent 不受后续编辑影响；逐状态记录模型发现次数与失败位置；兼容 adapter 获得经业务授权的工具与资源，未知或不支持的 adapter 明确拒绝；中断恢复保留已消费结果，分别验证 finish-only 和纯 Git 收尾。相关设计、代码及调用方尚未共同满足前，本节不标记完成。
+
+### 已复核的交付问题（`f165504` 工作树）
+
+以下结论针对该提交交付的系统，不等同于这些缺陷均由该提交引入。复核沿独立包、配置编辑、请求装配、Agent 运行及 checkpoint 收尾检查公开调用和结果；未使用在线模型。这不是对仓库其余代码的无缺陷保证。
+
+| 影响 | 证据与可观察结果 | 应由哪条契约处理 |
+| --- | --- | --- |
+| LibView 可接受过期编辑，覆盖另一位编辑者的设置 | `libview/backend/libview/admin/agent.py` 的 `view()` 分别调用 `load()` 和 `revision()`。在两次读取间发布 revision 2，实际得到 revision 1 的 provider 内容和 revision 2 的版本号；按该表单保存被接受，产生 revision 3。前端保留并提交 GET 返回的 revision，不能识别错配。双读在 `35c72a8` 已存在。 | 编辑基线与 revision 必须取自同一份已读取的配置。写入时仍要检查版本冲突。 |
+| 知识库只剩 Git 收尾时，恢复依赖无关的 Agent 安装和配置 | `openlibr/cli/main.py` 的 `_add()` 在 `RunLog.open()` 之前执行 `prepare()`；`WorkflowInvocation` 在看见 `finalize` checkpoint 之前就要求有效的 Agent 配置。以替身完成业务、模拟提交失败后，临时移走 Agent 配置，重试报 `FileNotFoundError`；还原配置后重试成功，Agent 构造次数为 0。现场未丢，但恢复被错误阻断。 | 先校验请求身份、材料和 checkpoint，再依实际剩余活动决定是否需要 Agent。纯 Git 收尾仍须检查知识基线和提交身份。 |
+| 正常的构造失败可能没有业务执行结果 | `openlibr/agent/agent.py` 在所选模型未被发现时抛 `ValueError`，`openlibr/workflows/runner.py` 的 `_createAgent()` 只将 `RuntimeError` 与 `EnvironmentUnavailable` 转成失败结果。用真正的 `Agent(builder)` 和离线 harness 选择一个未列出的模型，`prepare_input` 时异常直接从 `WorkflowRunner.run()` 逸出。已有构造失败测试主要由工厂主动抛出另一种异常。 | 已知构造失败应保留当前活动、阶段和失败原因；不能由异常类型偶然决定调用方拿到结果还是异常。 |
+| 兼容 harness 继承了实现，却得不到业务执行必需的资源 | `openlibr/workflows/invocation.py` 用 `impl is NativeHarness` 设置 `run_command`，`openlibr/workflows/client.py` 用 `impl is OpenCodeHarness` 选择产品路径。在真实 sandbox 设施下，经 `createWorkflowAgent` 构造仅替换模型发现的 Native 子类，构造成功，`allowedTools` 却为空，没有执行 task CLI 所需的命令工具。 | OpenLibr 拥有业务授权，adapter 解释产品选项。支持替换应体现在业务请求的能力、资源和明确失败上，不应取决于具体类对象是否相同。 |
+| 资源释放结果和对象状态不一致 | `openlibr/agent/agent.py` 的 `close()` 先置 `_closed`，后释放资源。让第一次删除自有工作区暂时失败，再次 `close()` 正常返回，目录仍在且 `owns_workspace` 为真。这一关闭顺序见 `f165504`。另有 `openlibr/agent/harness/base.py` 的上下文借用问题：用离线适配器执行一次失败的 run，调用方释放 context 后弱引用仍然存活，下一次改用新 context 后才消失。对上一次 context 的强引用早于本次提交。 | 停止接受新工作和完成资源回收是不同的事实；调用一次结束也应结束对调用方 context 的借用，包括失败路径。 |
+
+目录方面，`openlibr/assembly/harness.py` 只再导出 `HarnessProducts`，仓内 Python 无调用，构建的 wheel 仍携带该文件；它现在是旧导入路径，不是一个装配层。独立从 wheel 导入 `Agent` 未反向加载业务配置、workflow、storage 或 CLI；但上游 `AgentConfig` 仍直接解释下游命名的 `OPENLIBR_AGENT_DIR`。包导入独立，不等于运行配置也与下游无关。
+
+验收顺序：先防止设置被过期编辑覆盖，允许已完成业务的 checkpoint 完成收尾；配置读写随 Builder／cfg 职责纠正。再分别验证构造失败、产品替换、调用结束和关闭失败时各自的公开契约。旧导入路径是否迁移是独立的兼容性决定；删除目录不能修复上述行为。
+
 ## 原始核对（`05b335f`）
 
 下表保留当时的代码证据与验收目标，不是当前实现状态。

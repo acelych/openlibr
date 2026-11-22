@@ -87,6 +87,8 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 
 ## 设置页所有权分区与结构化表单重构（2026-11-01 补充）
 
+本节是当时实现和验收的历史记录，不证明当前 Builder 侧静态配置目标已经实现；其中关于 `AgentConfig` 管理配置、目录或缓存的旧表述不作为现行设计。现行目标见 [DESIGN.md](DESIGN.md) 和 [API.md](API.md)。
+
 本轮最终范围同时包含 LibView 前端设置页和 LibView 管理后端；不改变三份 JSONL 约定。**下列“后端能力调整”和浏览器断言记录的是当时实现。后续配置所有权调整已把 harness 移到 OpenLibr 配置，并移除 Agent 文档中的 harness、`schemaVersion`、paths、environment、exec、config_file、executable 与 options；这些历史断言不再表示现行行为。**
 
 现行配置所有权：
@@ -95,7 +97,7 @@ python -m pytest -q tests/workflows/test_end_to_end.py -m "e2e and fake_model"
 - Agent `~/.agents/adapter/config.json` 只保存 `provider_config` 与 `revision`；不保存 harness、`schemaVersion`、paths、environment、exec、config_file、executable、options、headers 或 api_key_env。
 - `AgentConfig` 仍在内存持有 harness，由 OpenLibr 选中的 `impl` 注入；`HarnessProducts` 位于 `openlibr.agent.harness`，`openlibr.assembly.harness` 只再导出。
 - Agent 页编辑 provider/model；OpenLibr 设置页选择 harness 与默认 model；Agent create/update 请求不接受 harness。
-- `models.json` 是模型发现缓存，含来源 harness。
+- `models.json` 是模型发现缓存，目标格式含来源 harness 和已发布配置 `sourceRevision`；这一目标尚待实现及验证。
 
 后端能力调整（当时）：
 

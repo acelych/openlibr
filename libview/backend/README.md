@@ -8,8 +8,8 @@ and initialize or reset the library using OpenLibr's locks and validation.
 
 `libview.admin.OpenLibrAdminService` and `AgentSettingsService` are two
 independent administration surfaces. `AgentSettingsService` is a thin HTTP,
-error-mapping and DTO adapter that uses `openlibr.agent.AgentConfig` public
-methods directly; model cache state is owned by `ModelConfig` and model
+error-mapping and DTO adapter that uses the static Builder configuration
+boundary; model cache state is owned by `ModelConfig` and model
 discovery is delegated to `Harness.listModels()`. Their package keeps the
 responsibilities bounded:
 
@@ -17,8 +17,8 @@ responsibilities bounded:
 - `binding.py` reads the monitor-bound configuration and invalidates its caches;
 - `settings.py` projects redacted settings and retained run-state facts;
 - `configuration.py` validates patches and performs create/save;
-- `agent.py` presents settings, cached models, contexts and Agent-owned file
-  locations through the `AgentConfig` interface;
+- `agent.py` presents static settings, cached models, contexts and their
+  independently managed locations;
 - `checks.py` composes OpenLibr application checks and the independent Agent
   static checks from `version.py` (`VersionProbe`, `PathProbe`) and the Harness
   contract;
@@ -27,7 +27,7 @@ responsibilities bounded:
 
 The services use the public `Config`, `RunLog`, `KnowledgeLibrary` and Harness
 interfaces. Adapter assembly errors fail the corresponding Agent checks and saves.
-Library path overlap checks use `AgentConfig.adapterDirectory` plus OpenLibr's
+Library path overlap checks use the adapter directory plus OpenLibr's
 business resources without loading the Agent configuration, so a missing or
 malformed Agent configuration does not block them.
 
@@ -98,14 +98,16 @@ the monitor switches to the new source and drops old snapshot, graph, HEAD and
 history caches.
 
 Configuration ownership is split into two directories and two services.
-`AgentConfig` is the single owner of `~/.agents/adapter/config.json` and its
-`models.json` cache entry (model list, discovery time, source harness, stale
-flag; no credentials), and it exposes the `contexts/` location. The Agent
+The Builder side reads, edits, validates and publishes
+`~/.agents/adapter/config.json`; its contents and revision come from the same
+snapshot. The `models.json` cache and `contexts/` have independent lifecycles;
+the runtime config carries only the read-only context directory. Viewing settings
+does not construct an Agent or runtime config. The Agent
 document contains only `provider_config` and `revision`. Provider entries contain `gateway`,
 `api_key` and `models`; each model requires `name`, with optional `reasoning`,
 `context_window` and `max_tokens`. `AgentSettingsService` maps those public
-methods to HTTP, `ModelConfig` owns the cache state and
-`AgentConfig.refreshModels` performs discovery through `Harness.listModels()`;
+operations to HTTP, `ModelConfig` owns the cache state and
+model refresh performs discovery through `Harness.listModels()`;
 `OpenLibrAdminService` reads and writes only `~/.config/openlibr/config.json`
 business values: `harness`, `model`, `paths` and `logging`.
 `PUT /api/admin/agent` and `PUT /api/admin/settings` use
@@ -115,34 +117,39 @@ saves also read the OpenLibr default `model` at the application boundary: when
 one is configured, the candidate harness parses it and its provider must be one
 of the candidate provider names when providers exist, otherwise the save returns
 422 without writing the Agent configuration. That cross-configuration check enters
-`AgentConfig.createFrom`/`updateFrom` as a generic `validateCandidate`
-callback, so `AgentConfig` never depends on the OpenLibr Config. Harness
+the Builder-side candidate validation, so the Agent configuration boundary
+never depends on the OpenLibr Config. Harness
 products declare `providerRequired`/`providerId`; the `products` DTO exposes
 both and the frontend does not branch on product names. A failed
 config write leaves the cache unchanged, and a failed invalidation does not roll
-back the published config. `AgentConfig.saveTo` without `expectedRevision`
-keeps the published revision; the HTTP revision is the decimal text of the
+back the published config. The HTTP revision is the decimal text of the
 published integer. A missing Agent configuration is not created by
 reads or arbitrary saves; create the first one explicitly through
-`POST /api/admin/agent` (or `AgentConfig.saveTo(expectedRevision=None)` in
-code). The endpoint
-prepares and validates the candidate before touching the filesystem, creates the
-Agent directory with 0700 permissions, then locks and writes; invalid input
-returns 422 without leaving a config file, directory or lock file. It selects
+`POST /api/admin/agent`. The endpoint uses `AgentConfigBuilder.createFrom`
+to validate and publish the candidate; invalid input returns 422 without
+publishing a config file. It selects
 the implementation from the OpenLibr `harness` value, applies the same
 `Harness.validate` contract and returns 409 if the file already exists.
-`AgentConfig.open` resolves the Agent directory and loads the stored
-configuration; the document owns no workspace, environment, exec or harness
-installation fields.
-OpenLibr model saves require the selected provider/name to be present in the
-fresh Agent model cache only when the patch actually changes the default
-`model`. When the Agent configuration has providers, the parsed model provider
+`AgentConfigBuilder.loadFrom(root=None, *, impl=None)` loads the stored
+configuration as a Builder; the document owns no workspace, environment, exec or harness
+installation fields. The default adapter root is independent of the OpenLibr
+configuration directory; an explicit root is used as supplied. The implementation
+still requires alignment with this target design.
+OpenLibr model saves statically validate the selector when the patch changes to
+a non-null model or changes the harness while retaining one. Users can enter a
+selector manually or choose a historical candidate; saving requires neither a
+cache nor a network request. Historical candidates are shown only when the
+cache matches both the published Agent revision and selected harness. Even then,
+the actual execution environment is unverified. When the Agent configuration has providers, the parsed model provider
 must be one of those configured provider names; Native's provider id is fixed
 to `native` by Agent static validation, while OpenCode without a provider keeps
-the native-config semantics. A missing, stale, corrupt or other-harness cache,
-or a provider/model mismatch, fails closed then but does not block unrelated
-`harness`/`logging`/`paths` saves. Model options come only from Harness discovery (manual
-add is not offered); `reasoning` is a display/execution parameter and does not
+the native-config semantics. A provider/model static mismatch fails with a
+specific error; a missing, stale, corrupt or other-harness cache prompts refresh
+or manual input and does not block saving. Cross-file validation uses the other file's already
+read snapshot; each save guarantees only its own file, and runtime and refresh
+recheck the actual combination. Discovery uses the service process's default
+Builder environment and product-native settings; independent OpenCode native
+configuration changes are not tracked. `reasoning` is a display/execution parameter and does not
 participate in default-model selection, and `contextWindow` stays null because
 it is not provided. Agent checks and Agent saves
 consume the Harness contract: a failing adapter is `unavailable` in checks
@@ -152,11 +159,15 @@ installed prerequisites are driven by the Harness contract
 (`validate(cfg)`, `prerequisitePaths`, `parseModel`,
 `formatModel`); the implementation mapping held by `AgentSettingsService`
 is the only source used by update, product listing, model formatting and
-refresh, so a custom adapter needs no global registry. Model refresh calls
-`listModels()` and atomically repairs a missing or corrupt cache. A missing or
-malformed Agent configuration and a missing, corrupt or stale model cache fail
-closed for Agent checks and saves. The pipeline never reads `models.json`; Agent construction discovers
-models live through the Harness. `/api/admin/checks` returns only
+refresh, so a custom adapter needs no global registry. `ModelConfig.refresh(path, builder)` constructs
+and closes an actual Harness from the same published Builder snapshot;
+discovery atomically repairs a missing or corrupt cache. A missing or malformed
+Agent configuration blocks Agent checks and configuration saves; a missing,
+corrupt or stale model cache is reported by checks and does not block model or
+provider configuration saves. A matching cache check reports historical discovery,
+not verified execution. The pipeline never reads `models.json`; Agent construction discovers
+models live through the Harness in the actual environment and reports discovery
+failure or an absent selected model. `/api/admin/checks` returns only
 OpenLibr application checks; `/api/admin/agent/checks` returns only Agent checks.
 The frontend separates `#/agent` (Agent provider/model configuration, model
 cache, contexts and Agent checks) from `#/settings` (OpenLibr `harness` and

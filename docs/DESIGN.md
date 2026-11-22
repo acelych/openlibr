@@ -200,7 +200,7 @@ flowchart TB
 
 ### 3.4 更新交互时序
 
-程序按业务状态通过工厂创建并启动一个承担该状态的 Agent；同一状态内的阶段切换和对象循环保持在原会话中，状态推进后必须由工厂创建下一个 Agent，不能复用上一状态的实例。程序先非阻塞取得知识库写锁，再重新读取知识并确定基线；锁被占用立即报错，不等待。程序提供任务和对象定位，知识通过 CLI 查询；CLI 负责格式说明与校验，将提交转交业务状态处理，并在响应中返回后续工作。资源不足或记录失败直接停止并保留现场。图中省略重复查询与逐次 checkpoint 写入，不在结束后追加 LLM 自检。
+程序按业务状态通过工厂创建并启动一个承担该状态的 Agent；同一状态内的阶段切换和对象循环保持在原会话中，状态推进后必须由工厂创建下一个 Agent，不能复用上一状态的实例。程序先非阻塞取得知识库写锁，再重新读取知识并确定基线；锁被占用立即报错，不等待。需要 Agent 时一次请求加载静态 Builder 种子并逐状态复制构造；已知构造失败返回包含当前活动、阶段及安全原因的失败结果，保留 checkpoint 和已消费工作。恢复到状态工作已完成但结束未确认时，finish-only 仍需构造 Agent；仅剩 Git 提交或确认时按 8.4 核验基线后直接收尾。程序提供任务和对象定位，知识通过 CLI 查询；CLI 负责格式说明与校验，将提交转交业务状态处理，并在响应中返回后续工作。资源不足或记录失败直接停止并保留现场。图中省略重复查询与逐次 checkpoint 写入，不在结束后追加 LLM 自检。
 
 同一 Agent 换阶段时，提交响应返回的新 WorkflowTask.instruction 携带该 action 已授权的完整方法与边界，以及该阶段的任务说明；`nextTask` 与随后 `task --get` 显示同一快照，旧回执作为不可变快照保留原文，并由 checkpoint 保存。AgentContext 的 always-on section 只保留 system 与状态内稳定的辅助／工具文本，不重复方法与边界，也不冻结随任务返回的当前权限值。runner 选择已授权来源与启动数据，经下游 prompts 读取 `prompts/startup.md`／`finish.md` 并组合消息；随后通过 AgentContext 的公开接口设置稳定来源，并调用 `run(context, message)` 交付消息。阶段提示随任务交付，不重启模型；会话结束后只核对执行结果与状态完成记录，不追加 LLM 自检或评估。
 
@@ -427,7 +427,7 @@ checkpoint 保存 activity、action、当前任务、队列、已查集合、标
 
 CLI 的终端输出只由一个统一出口负责：handler 返回现有的 WorkflowTask、SubmissionResult、WorkflowResult、AgentResult、Config 等实例，不自行 print、safe_dump 或组织排版；查询链的 `@` 把实例传给下游，没有下游时由终端出口统一 safe_dump 到 stdout。单命令也按长度 1 的执行链处理。中途任一段失败都写 stderr 并以非零退出，信息带命令段索引、命令和具体问题，stdout 不保留部分成功结果。channel 只把实际对象编码为 HTTP JSON，runner／controller 不导入 YAML、不拼终端文本；服务端的查询链在段间保持同一批实例，不经过 YAML／JSON 往返。命令行业务输出不做 JSON：`config`、`chat`、`add`、`ask` 用 YAML 或平实文本，`task`、`seek`、`hist`、`trace` 用平实文本／Markdown／YAML，YAML 采用规整缩进。JSON 只用于明确标注的提交格式说明；`task --get` 的示例必须以明确的 JSON 字符串声明，示例对象不得呈现为命令输出。提交答案仍为 JSON；本机 HTTP 请求／响应、JSONL、日志和 `config.json` 内部仍是 JSON。`ask` 的 `abstract`／`reference` 以 YAML 输出，内部 `compose_answer` 的提交使用相同字段结构的 JSON。复用现有类型，不新增通用 Command 基类／框架、命令注册表、执行框架、根目录输出模块或临时业务属性；PyYAML 为正式运行时依赖，只在终端出口使用。
 
-CLI 由有界协作者承担，不建立命令类族或执行框架：`CliApplication` 持有本次 argv／环境快照、显式分派、退出／错误翻译、命令编排及版本／banner 呈现；`CliParser` 持有 argparse 树、材料路径校验回调、全局选项拆分、查询链语法／校验、链式帮助与错误段定位及命令推断；私有 `_Parser` 只实现 argparse 帮助／错误和按命令懒加载的 epilog 来源，不写终端流；`TerminalOutlet` 是唯一 stdout／stderr 出口，只做 YAML／文本投影并在序列化失败时抛出 CLI 自有异常，不做业务判断；`WorkflowClient` 持有 task／查询的环境快照、HTTP 访问和 taskId 绑定；`WorkflowInvocation` 持有 add／ask 的 prepare／bind 生命周期，在打开 RunLog 前完成资源校验并缓存已解析材料与请求 key，再与 controller、runner、finalize 协作；`ChatInvocation` 持有 chat 的上下文装配、Agent 调用、作用域内 RunLog 阶段发布和结果收尾。`CliApplication` 在 Config.load 后打开并关闭顶层 chat RunLog，`ChatInvocation` 不建立该作用域。`openlibr/cli` 不保留模块级私有 `def _xxx()`，模块级只允许 `main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery` 这些稳定的薄入口／适配函数。查询链在进程内以 `list[dict]` 段描述传递，不包装成 QueryChain 对象。CLI 仍是薄客户端，业务状态、队列、权限和提交校验归控制面，终端只经唯一出口输出。
+CLI 由有界协作者承担，不建立命令类族或执行框架：`CliApplication` 持有本次 argv／环境快照、显式分派、退出／错误翻译、命令编排及版本／banner 呈现；`CliParser` 持有 argparse 树、材料路径校验回调、全局选项拆分、查询链语法／校验、链式帮助与错误段定位及命令推断；私有 `_Parser` 只实现 argparse 帮助／错误和按命令懒加载的 epilog 来源，不写终端流；`TerminalOutlet` 是唯一 stdout／stderr 出口，只做 YAML／文本投影并在序列化失败时抛出 CLI 自有异常，不做业务判断；`WorkflowClient` 持有 task／查询的环境快照、HTTP 访问和 taskId 绑定；`WorkflowInvocation` 持有 add／ask 的 prepare／bind 生命周期，在打开 RunLog 前校验材料并缓存请求 key，在校验 checkpoint 后按剩余工作检查 Agent 资源，再与 controller、runner、finalize 协作；`ChatInvocation` 持有 chat 的上下文装配、Agent 调用、作用域内 RunLog 阶段发布和结果收尾。`CliApplication` 在 Config.load 后打开并关闭顶层 chat RunLog，`ChatInvocation` 不建立该作用域。`openlibr/cli` 不保留模块级私有 `def _xxx()`，模块级只允许 `main`、`runAdd`、`runAsk`、`taskGet`、`taskSet`、`runQuery` 这些稳定的薄入口／适配函数。查询链在进程内以 `list[dict]` 段描述传递，不包装成 QueryChain 对象。CLI 仍是薄客户端，业务状态、队列、权限和提交校验归控制面，终端只经唯一出口输出。
 
 检索复用同一控制面：`task --get` 返回 `answer_question / compose_answer`；`seek` 只读；`task --set` 只提交一次最终 `abstract`／`reference` 回答。`locate_entry`、`explore`、`compose_answer` 表示同一 Agent 的认知方法顺序，不是三个可分别提交的控制面任务，也不要求中间提交。检索没有队列，完成一次有效提交后即告知任务完成。
 
@@ -749,14 +749,14 @@ load 是类方法；getPath 可返回 None，表示资源交由调用方或原�
 
 配置保存的并发协议是“锁内比较后替换”，不是让读改写变成事务：`revision(configFile)` 只读原始文件字节并计算 sha256（不存在返回 None），`lockFile(configFile)` 使用与配置文件同目录的 `.<config 文件名>.lock` 取得非阻塞独占锁，竞争立即失败。每次正常 `save()` 都在该锁内执行；调用方若传入 `expectedRevision`，进入锁时先计算一次当前 revision，并在临时文件完整写完、发布前再次计算，与请求值不符时抛明确的 ValueError、保留外部原文并清理临时文件。传 None 表示要求文件仍不存在，此时以现有 createOnly 的 `os.link` 语义发布，竞争出现的文件不会被覆盖而是报冲突。两次检查把外部手工编辑的窗口收窄到最终 replace 之前的极短区间，但该协议仍不宣称原子 compare-and-swap，也不声称对抗绕过该锁的外部写者或提供跨文件事务。Config.load 的首次创建原语保持不变，仍不覆盖并发创建的文件。
 
-当前默认配置全文如下：
+默认配置示例如下；其中 `/home/user/.config/openlibr/library` 表示以当前用户的 OpenLibr 默认配置目录生成的库路径，具体值随用户目录而定：
 
 ```json
 {
   "harness": "opencode",
   "model": null,
   "paths": {
-    "library": "library",
+    "library": "/home/user/.config/openlibr/library",
     "workspace": null,
     "alwaysOn": null,
     "temporary": "tmp",
@@ -768,9 +768,11 @@ load 是类方法；getPath 可返回 None，表示资源交由调用方或原�
 }
 ```
 
-paths 支持额外的命名资源路径，值为非空路径字符串或 null；library 是知识库根位置，alwaysOn 是可选的默认 UTF-8 上下文源文件，temporary 是运行临时根，artifacts 是显式产物导出根。路径值按调用方提供的形态使用；相对值保持相对 Path，由操作系统／Path 按 cwd 处理，不自动展开 `~`、不 `resolve`、不 `abspath`，也不按配置目录拼接。`paths.workspace` 是应用侧项目目录输入，装配时写入 `EnvConfig.workspace`；运行工作目录只来自 `EnvConfig.workspace`，不由进程当前目录回填。`paths.temporary` 与 `paths.artifacts` 保留为应用资源，不是 Agent 配置。默认只创建 OpenLibr `config.json`，不立即创建 library、Agent 目录、sessions 或上下文文件。知识库的 Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`；配置、日志、认证、会话和 checkpoint 不在该仓库内，也不自动提交 OpenLibr 源码仓库。
+paths 支持额外的命名资源路径，值为非空路径字符串或 null；默认 library 是用户 OpenLibr 配置目录下的 `library`。该默认值是目标设计，现有代码仍使用相对 `library`，尚需对齐。alwaysOn 是可选的默认 UTF-8 上下文源文件，temporary 是运行临时根，artifacts 是显式产物导出根。配置中的路径值按调用方提供的形态使用；相对值由操作系统／Path 按 cwd 处理，不自动展开 `~`、不 `resolve`、不 `abspath`，也不按配置目录拼接。`paths.workspace` 是应用侧项目目录输入，装配时写入 `EnvConfig.workspace`；运行工作目录只来自 `EnvConfig.workspace`，不由进程当前目录回填。`paths.temporary` 与 `paths.artifacts` 保留为应用资源，不是 Agent 配置。默认只创建 OpenLibr `config.json`，不立即创建 library、Agent 目录、sessions 或上下文文件。知识库的 Git 仓库只管理 `tag.jsonl`、`fact.jsonl` 和 `deriv.jsonl`；配置、日志、认证、会话和 checkpoint 不在该仓库内，也不自动提交 OpenLibr 源码仓库。
 
-Agent 自有 `~/.agents/adapter/config.json` 不含 `schemaVersion`，只保存 `provider_config` 与 `revision`；harness 由 OpenLibr 业务配置的 `harness` 选中并在加载时作为显式 `impl` 注入，不写入该文档。`provider_config` 是按 provider 名索引的映射，条目只含 `gateway`、`api_key` 与 `models`，不保存 `headers` 或 `api_key_env`。workspace、paths、env_vals 与 mode 是应用运行输入，不写入该文档。模型发现缓存由同目录 `models.json` 保存，包含模型列表、发现时间、stale 标记和来源 harness，不含凭据；上下文由 `contexts/` 保存。`AgentConfig` 的 `adapter_home` 默认 `~/.agents/adapter`，在 open／load 初始化时固定为只读；没有构造参数、builder 入口或 setter，`saveTo`、`refreshModels`、`toBuilder` 与 contexts 都不能改写它。该目录不由 OpenLibr `configDirectory` 推导或覆盖。`AgentConfig.save`／`AgentConfig.saveTo` 接受 `expectedRevision`：`None` 只在文件缺失时创建，整数要求已发布 revision 匹配，冲突不覆盖；不带该参数的 save 才是显式覆盖。JSON 读写只作为 load／saveTo 内部实现；同目录 `models.json` 的缓存状态（`specs`、发现时间、`stale`、来源 harness）与原子替换归同级 `ModelConfig`。模型缓存只服务 LibView，pipeline 与 Agent 构造不读取。Agent 构造实时发现并验证模型，缓存损坏只影响 LibView 模型展示／选择与 Agent checks，显式 refresh 原子修复。`model` 是 OpenLibr 保存的默认模型选择，可为 null；pipeline 在构造 Agent 时把它经 adapter 的 `parseModel` 写入 builder，Agent 层不保存该选择。
+Agent 自有 `~/.agents/adapter/config.json` 不含 `schemaVersion`，只保存 `provider_config` 与 `revision`；harness 由 OpenLibr 业务配置选中并作为显式 `impl` 注入，不写入该文档。`provider_config` 按 provider 名索引，条目只含 `gateway`、`api_key` 与 `models`；workspace、paths、env_vals 与 mode 是运行输入，不写入文档。静态 JSON 的读取、编辑、校验和 revision 冲突检查与原子发布属于 Builder 一侧：`AgentConfigBuilder.loadFrom(root=None, *, impl=None)` 返回含同次读取内容和 revision 的 Builder；root 可显式选择来源，默认 Agent 目录不由 OpenLibr `configDirectory` 覆盖。同进程不同来源互不串扰。读取和编辑设置不构造 Agent 或运行 cfg；保存先验证候选，在锁内比较已发布 revision 并原子发布，创建只在文件缺失时成功，冲突保留原文件。
+
+同目录 `models.json` 由 ModelConfig 管理，记录模型列表、发现时间、stale、来源 harness 与已发布配置 `sourceRevision`，不含凭据；两项来源均匹配当前读取快照才可展示历史候选，匹配不能证明实际运行环境一致或模型可用。旧格式及不匹配缓存提示刷新，管理面仍允许手工输入模型并仅做静态保存校验。刷新在管理环境使用同源 Builder 构造实际 Harness；并发或失效失败不能使旧来源冒充当前快照，具体协议见 AGENT 3.2.1。运行 cfg 只读持有上下文目录，Agent 仓库方法使用该目录下的 `contexts/`。缓存供 LibView 展示历史候选和检查，pipeline 与 Agent 构造不读取；Agent 每次在实际环境实时发现并验证模型。`model` 是 OpenLibr 保存的默认模型选择，可为 null；pipeline 将选择经 adapter 解析后写入 Builder，不写入 Agent 静态文档。两份配置独立修改，保存只承诺本文件，对方仅按已读取快照静态检查，不承诺跨文件一致；运行和刷新重新读取实际组合并失败关闭。上述职责是目标设计，现有实现尚需对齐。
 
 每个 Agent 的运行时配置和资源统一由 `AgentConfig` 管理。Harness 和 exec 使用同一份 `cfg`：`cfg.env.workspace` 指定工作目录，`mode` 和 `paths` 决定执行模式与额外访问权限。本次调用的环境变量覆盖 `cfg.env.env_vals` 中的同名项，覆盖范围限于本次调用。单次临时资源随运行结束释放；Agent 自有的临时工作区跨运行保留，可通过 `Agent.copyWorkspace(destination)` 显式导出。应用装配见 WORKFLOW 第 2 节。
 
@@ -778,16 +780,16 @@ Agent 自有 `~/.agents/adapter/config.json` 不含 `schemaVersion`，只保存 
 
 #### 8.1.1 Agent 执行系统配置与 OpenLibr 应用配置
 
-OpenLibr 选择执行产品和默认模型，Agent 管理 provider 配置与运行资源。pipeline 在一次装配中读取一份业务 Config，将 `harness` 映射为实现类，再用 `AgentConfig.open(impl=...)` 打开已保存的配置。独立调用使用调用方指定的工作区，workflow 使用自己的工作区。装配和隔离流程见 [WORKFLOW 第 2 节](WORKFLOW.md#2-应用配置与执行装配)。
+OpenLibr 选择执行产品和默认模型；pipeline 将 `harness` 映射为实现类并直接加载静态 Builder。一个请求固定一份种子，每个业务状态复制种子并构造自己的 Agent 和运行 cfg，不经运行 cfg 再 `toBuilder()`。独立调用使用调用方指定的工作区，workflow 使用自己的工作区。装配和隔离流程见 [WORKFLOW 第 2 节](WORKFLOW.md#2-应用配置与执行装配)。
 
 | 分区 | 配置项 | 所有者与使用者 |
 | --- | --- | --- |
-| Agent 区 | `~/.agents/adapter/config.json`、`models.json`、`contexts/`：provider_config、revision、模型发现缓存、上下文 | 由 `AgentConfig`、模型发现装配、Agent 和 Harness 使用；harness 由 OpenLibr 配置选中并在加载时注入，不写入 Agent 文档；LibView `AgentSettingsService` 只做 HTTP／DTO 适配，OpenLibr 只读取并以默认 model 覆盖构造期选择，不把 Agent 配置写回 OpenLibr Config |
+| Agent 区 | `~/.agents/adapter/config.json`、`models.json`、`contexts/`：provider_config、revision、模型发现缓存、上下文 | Builder 侧管理静态配置与 revision，缓存和上下文各自管理；harness 由 OpenLibr 配置选中并注入，不写入 Agent 文档。LibView 做 HTTP／DTO 适配，不把 Agent 配置写回 OpenLibr Config |
 | OpenLibr 区 | `harness`、`model`、`logging`，以及知识库、state、日志、临时／产物等业务设施路径（`paths.*`） | 由 RunLog、KnowledgeLibrary、workflow 和 LibView 管理界面使用；harness 选择在此保存并经 `HarnessProducts` 校验，不因通用 Agent 调用自动创建资源 |
 
 `paths.library` 是 OpenLibr 的知识库位置。独立的 `createAgent` 可以在未配置知识库时用于开发任务。`add`／`ask` 由 `WorkflowInvocation` 准备 sandbox、材料和客户端工具，通过 `WorkflowRunner` 为每个业务状态创建 Agent。预检与公开创建入口见 [WORKFLOW 2.1](WORKFLOW.md#21-构造入口与所有权)。
 
-adapter 仓库由 cfg.save/saveContext 显式保存。产品会话 id 与上下文 revision 定位通用对话及其文件版本；业务队列与阶段权限由 state.json 恢复，知识库 Git 只管理三份知识 JSONL。adapter 的默认位置、格式与并发保护见 AGENT 第 7 节。
+静态设置由 Builder 显式发布，上下文由调用方显式保存。产品会话 id 与上下文 revision 定位通用对话及其文件版本；业务队列与阶段权限由 state.json 恢复，知识库 Git 只管理三份知识 JSONL。上游接口及并发边界见 AGENT 3.2.1 和第 7 节。
 
 OpenLibr 配置的 `harness` 与 Agent `config.json` 的 `provider_config` 由所选产品解释：
 
@@ -796,7 +798,7 @@ OpenLibr 配置的 `harness` 与 Agent `config.json` 的 `provider_config` 由�
 - OpenLibr 顶层 `model` 是默认 model 选择；业务 Agent、业务状态和管理员身份由 workflow 调度。
 - workspace、paths、env_vals 与 mode 由应用运行输入提供，不写入 Agent 配置。
 
-LibView 的 Agent 区读取 Agent 配置、模型缓存与上下文，OpenLibr 区只展示业务路径、logging 和默认 model 选择；前端导航、Agent 配置编辑表单、模型刷新和两个独立检查入口均已实现，与 [LibView 设计](../libview/DESIGN.md)、[API](../libview/API.md) 和 [README](../libview/README.md) 一致。普通 OpenLibr 表单不编辑 Agent 的 `agent`、`promptMode`、`permissions`；HTTP API 和通用 CLI 的产品选项仍保留这些底层能力。
+LibView 的 Agent 区读取 Agent 配置、模型缓存与上下文，OpenLibr 区展示 harness、业务路径、logging 和默认 model 选择；管理面目标接口见 [LibView 设计](../libview/DESIGN.md)和 [API](../libview/API.md)，现有代码尚需对齐。普通 OpenLibr 表单不编辑 Agent 的 `agent`、`promptMode`、`permissions`；通用 CLI 仍提供产品选项。
 
 管理写入按范围分区：配置文件是否可写及运行锁／未处理 checkpoint 的全局保护决定配置保存能力；知识库初始化／重置等库操作能力另行判断。库路径未配置、库损坏、含外来条目或 symlink 指向，不阻止默认 model 和无关应用设置的保存；只有本次补丁修改 `paths.library` 时才验证对应路径范围，Agent 配置与原生配置路径由 Agent 区单独校验。新的安全库路径可以替换旧的坏库或外来库指向，旧目录保持原样。显式把已配置库改为 null 仍拒绝；原本为 null 且本次未编辑时，通用设置保存允许。字段细节和展示 DTO 由 LibView 第 11 节说明。
 
@@ -926,7 +928,7 @@ DEBUG 用于受控的实现诊断；INFO 记录生命周期、活动转换、成
 
 - operation 说明顶层入口，例如 add、merge、ask、chat。activity 对应同一 Agent 承担的业务状态，action 记录其中的任务阶段；status 是运行及结束情况的描述值，不能代替 activity，也不对应业务状态图中的节点。尚未进入业务状态时 activity 为 null，结束时保留最后的业务状态。
 - current 为业务控制器提供的工作项 JSON 元数据，RunLog 不解释业务含义。invocationId 关联当前状态的 Agent；同一 Agent 换经验不换此 ID，当前经验通过 itemId 及循环计数区分。`state_advanced` 记录发生在下一状态 Agent 启动前，此时 invocationId 为空；实际会话启动后才分配新的 invocation ID。运行状态和是否已消费当前项来自实际处理记录，不能由会话曾经收到过回执推断。
-- 更新收尾由 CLI 编排在动作前发布 `status=finalizing`，`current.processingStage` 依次为 `preparing_commit`（固定收尾 checkpoint 前）、`committing_knowledge`（提交或核验已有 Git 版本前）、`confirming_commit`（登记版本凭据前）；trigger 使用同名值。activity／action 保留最后业务位置，progress 保留本轮计数，current 不沿用已结束 Agent 的 invocation、对象或时钟。只补提交的恢复在请求与库身份校验后直接进入 committing_knowledge，再进入 confirming_commit，不重跑准备或 Agent。RunLog 允许 finalizing 内继续发布阶段元数据，但不允许回到 running；任何阶段发布失败都阻止随后动作。
+- 更新收尾由 CLI 编排在动作前发布 `status=finalizing`，`current.processingStage` 依次为 `preparing_commit`（固定收尾 checkpoint 前）、`committing_knowledge`（提交或核验已有 Git 版本前）、`confirming_commit`（登记版本凭据前）；trigger 使用同名值。activity／action 保留最后业务位置，progress 保留本轮计数，current 不沿用已结束 Agent 的 invocation、对象或时钟。只补提交的恢复在请求、材料清单、checkpoint、库身份和知识基线校验后直接进入 committing_knowledge，再进入 confirming_commit，不依赖 Agent 配置、产品安装、模型发现或运行资源；Git 仍核验版本和提交身份。RunLog 允许 finalizing 内继续发布阶段元数据，但不允许回到 running；任何阶段发布失败都阻止随后动作。
 - stateEnteredAt、actionStartedAt、itemStartedAt、processingStage 和 scopeIteration 由业务控制面和 runner 提供，不是 RunLog 自动推断的字段。current.elapsed 的 state、action、item 分别为对应状态、阶段和当前对象区间自开始以来的秒数，使用程序单调时钟计算，时间戳用于展示与关联；itemId 为空时，item 计时对应没有当前对象的区间，不表示某条经验的处理耗时。重放回执不重置时钟。
 - scopeIteration 是本次成功消费的质疑判断数，等于 checkedFactCount，不是遍历轮次。pendingFactCount 只计仍在队列中的待查项，不含 CLI 已返回给 Agent 的当前项；checkedFactCount 在该项经校验且成功消费后增加，不等整个 Agent 会话结束，仅收到格式合法的提交仍不足以增加计数。任务消费由 CLI 请求路径实时写入日志。
 - progress 只记录适用入口的统计；不保存完整标签、队列、材料或 payload。检索／chat 没有事实队列时使用空对象，不把活动编号换算成完成百分比。
